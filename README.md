@@ -8,11 +8,15 @@ the product.
 
 ## Status
 
-This repository is a skeleton. It has no database function yet.
+The work on the first version (the MVP) is in progress. The crate cannot run
+SQL yet. The version is `0.0.0` and the crate is not published.
 
-The crate has one constant and one function that recognize the first 16 bytes
-of a SQLite 3 database file. The version is `0.0.0` and the crate is not
-published.
+What exists:
+
+- The parser of the database header, and a page reader that gives the bytes of
+  page N of a database file.
+- The differential test harness. It runs SQL in the `sqlite3` program of the
+  reference version and gives the result to a test.
 
 ## Goal (draft)
 
@@ -36,15 +40,18 @@ This goal is a draft. The owner can change it.
 
 ## Not there yet
 
-- No page reader, no B-tree reader and no record decoder.
+- No B-tree reader and no record decoder.
 - No SQL parser, no planner and no execution.
-- No write path, no journal and no write-ahead log (WAL).
+- No write path, no journal and no write-ahead log (WAL). A database with a WAL
+  file that is not empty does not open.
 - No locks and no access from more than one process.
-- No differential test harness.
 - No coverage baseline.
 
-The first milestone, `rsqlite@0.1.0`, is a read-only slice: open an existing
-database file and return all rows of one table. See the
+The first milestone, `rsqlite@0.1.0`, is the MVP: read a database file that
+SQLite 3.54.1 wrote, `SELECT` with `WHERE`, `ORDER BY` and `LIMIT` by a full
+scan of one table, `CREATE TABLE`, `INSERT`, `DELETE` and `UPDATE` with
+rollback-journal transactions, and a small command-line program. Indexes,
+joins, aggregates and WAL are not in the MVP. See the
 [issues](https://github.com/faberline/rsqlite/issues).
 
 ## Names and other projects
