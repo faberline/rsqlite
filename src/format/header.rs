@@ -8,6 +8,10 @@ pub const SQLITE3_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 /// The size of the database header in bytes.
 pub const HEADER_SIZE: usize = 100;
 
+/// The version number of the reference version, SQLite 3.54.1, as the header
+/// stores it.
+pub const REFERENCE_VERSION_NUMBER: u32 = 3_054_001;
+
 /// Returns `true` when `bytes` starts with the SQLite 3 magic string.
 pub fn has_sqlite3_magic(bytes: &[u8]) -> bool {
     bytes.starts_with(SQLITE3_MAGIC)
@@ -74,6 +78,34 @@ fn be32(bytes: &[u8], at: usize) -> u32 {
 }
 
 impl Header {
+    /// The header of a database with `database_size` pages that rsqlite
+    /// makes: UTF-8 text, schema format 4 and a rollback journal.
+    pub fn new(page_size: u32, database_size: u32) -> Header {
+        Header {
+            page_size,
+            write_version: 1,
+            read_version: 1,
+            reserved_space: 0,
+            max_payload_fraction: 64,
+            min_payload_fraction: 32,
+            leaf_payload_fraction: 32,
+            change_counter: 1,
+            database_size,
+            first_freelist_trunk: 0,
+            freelist_pages: 0,
+            schema_cookie: 0,
+            schema_format: 4,
+            default_cache_size: 0,
+            largest_root_page: 0,
+            text_encoding: TextEncoding::Utf8,
+            user_version: 0,
+            incremental_vacuum: 0,
+            application_id: 0,
+            version_valid_for: 1,
+            sqlite_version: REFERENCE_VERSION_NUMBER,
+        }
+    }
+
     /// Parse the header from the first bytes of a database file.
     pub fn parse(bytes: &[u8]) -> Result<Header> {
         if bytes.len() < HEADER_SIZE {
@@ -221,6 +253,13 @@ mod tests {
             version_valid_for: 7,
             sqlite_version: 3_054_001,
         }
+    }
+
+    #[test]
+    fn a_new_header_is_valid() {
+        let header = Header::new(4096, 1);
+        assert_eq!(Header::parse(&header.to_bytes()).unwrap(), header);
+        assert_eq!(header.sqlite_version, 3_054_001);
     }
 
     #[test]

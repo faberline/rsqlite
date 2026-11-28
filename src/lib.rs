@@ -2,15 +2,20 @@
 //!
 //! See `README.md` for the goal and for the parts that exist.
 
+mod btree;
 mod error;
 mod format;
 mod storage;
 mod value;
 
+pub use btree::{
+    local_payload_size, page_header_offset, read_payload, InteriorCell, LeafCell, TableCursor,
+    TablePage,
+};
 pub use error::{Error, Result};
 pub use format::{
     decode_record, has_sqlite3_magic, read_varint, varint_len, write_varint, Header, TextEncoding,
-    HEADER_SIZE, SQLITE3_MAGIC,
+    HEADER_SIZE, REFERENCE_VERSION_NUMBER, SQLITE3_MAGIC,
 };
 pub use storage::{FileStorage, MemStorage, Pager, Storage};
 pub use value::Value;

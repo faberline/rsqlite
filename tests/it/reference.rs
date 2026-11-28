@@ -29,6 +29,17 @@ impl fmt::Display for Val {
     }
 }
 
+/// An rsqlite value as a harness value, for a comparison.
+pub fn to_val(value: &rsqlite::Value) -> Val {
+    match value {
+        rsqlite::Value::Null => Val::Null,
+        rsqlite::Value::Integer(i) => Val::Int(*i),
+        rsqlite::Value::Real(r) => Val::Real(*r),
+        rsqlite::Value::Text(t) => Val::Text(t.clone()),
+        rsqlite::Value::Blob(b) => Val::Blob(b.clone()),
+    }
+}
+
 /// The reference version, for example `3.54.1`.
 pub fn reference_version() -> String {
     env_value(REFERENCE_ENV, "SQLITE3_REF_VERSION").expect("the env file names the version")
