@@ -64,6 +64,11 @@ impl Pager {
         self.page_count
     }
 
+    /// The bytes of a page that hold content.
+    pub fn usable_size(&self) -> usize {
+        self.header.usable_size() as usize
+    }
+
     /// The bytes of page `number`. The first page has the number 1.
     pub fn read_page(&mut self, number: u32) -> Result<Vec<u8>> {
         if number == 0 || number > self.page_count {
@@ -84,33 +89,10 @@ impl Pager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::TextEncoding;
     use crate::storage::MemStorage;
 
     fn header(page_size: u32, database_size: u32) -> Header {
-        Header {
-            page_size,
-            write_version: 1,
-            read_version: 1,
-            reserved_space: 0,
-            max_payload_fraction: 64,
-            min_payload_fraction: 32,
-            leaf_payload_fraction: 32,
-            change_counter: 1,
-            database_size,
-            first_freelist_trunk: 0,
-            freelist_pages: 0,
-            schema_cookie: 0,
-            schema_format: 4,
-            default_cache_size: 0,
-            largest_root_page: 0,
-            text_encoding: TextEncoding::Utf8,
-            user_version: 0,
-            incremental_vacuum: 0,
-            application_id: 0,
-            version_valid_for: 1,
-            sqlite_version: 3_054_001,
-        }
+        Header::new(page_size, database_size)
     }
 
     /// A database of `pages` pages. Each byte after the header holds the
@@ -135,6 +117,7 @@ mod tests {
         let mut pager = pager(image(&h, 3)).unwrap();
         assert_eq!(pager.header(), &h);
         assert_eq!(pager.page_count(), 3);
+        assert_eq!(pager.usable_size(), 512);
         let first = pager.read_page(1).unwrap();
         assert_eq!(first.len(), 512);
         assert_eq!(first[..HEADER_SIZE], h.to_bytes());
