@@ -34,6 +34,18 @@ pub struct Pager {
     saved: Option<(Header, u32)>,
     /// A commit failed. The storage can hold a part of a transaction.
     failed: bool,
+    /// Tells whether the master journal that a journal names exists.
+    master_exists: fn(&str) -> bool,
+}
+
+/// A master journal is taken as there: a storage has no file names.
+fn always_exists(_: &str) -> bool {
+    true
+}
+
+/// A master journal is there when its file exists.
+fn file_exists(name: &str) -> bool {
+    Path::new(name).exists()
 }
 
 impl Pager {
@@ -63,7 +75,7 @@ impl Pager {
             ));
         }
         let journal = FileStorage::journal(Path::new(&beside("-journal")));
-        Pager::with_journal(Box::new(storage), Box::new(journal))
+        Pager::build(Box::new(storage), Box::new(journal), file_exists)
     }
 
     /// Open a database that is in `storage`, with a journal in memory.
@@ -73,6 +85,16 @@ impl Pager {
 
     /// Open a database that is in `storage`, with its journal in `journal`.
     pub fn with_journal(storage: Box<dyn Storage>, journal: Box<dyn Storage>) -> Result<Pager> {
+        Pager::build(storage, journal, always_exists)
+    }
+
+    /// Open a pager. `master_exists` tells whether a master journal that a
+    /// journal names is there.
+    fn build(
+        storage: Box<dyn Storage>,
+        journal: Box<dyn Storage>,
+        master_exists: fn(&str) -> bool,
+    ) -> Result<Pager> {
         let mut pager = Pager {
             storage,
             journal,
@@ -83,6 +105,7 @@ impl Pager {
             statement: None,
             saved: None,
             failed: false,
+            master_exists,
         };
         pager.load(false)?;
         Ok(pager)
@@ -96,7 +119,11 @@ impl Pager {
             if !locked {
                 self.storage.lock()?;
             }
-            let result = roll_back(self.storage.as_mut(), self.journal.as_mut());
+            let result = roll_back(
+                self.storage.as_mut(),
+                self.journal.as_mut(),
+                &self.master_exists,
+            );
             if !locked {
                 self.storage.unlock();
             }
