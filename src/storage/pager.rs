@@ -3,6 +3,7 @@
 
 use super::file::{FileStorage, MemStorage, Storage};
 use super::journal::{roll_back, write_journal};
+use super::savepoint::Undo;
 use crate::error::{Error, Result};
 use crate::format::{Header, TextEncoding, HEADER_SIZE, REFERENCE_VERSION_NUMBER};
 use std::collections::BTreeMap;
@@ -26,7 +27,9 @@ pub struct Pager {
     /// The number of pages of the database that is in the storage.
     disk_pages: u32,
     /// The changed pages of the transaction.
-    dirty: BTreeMap<u32, Vec<u8>>,
+    pub(super) dirty: BTreeMap<u32, Vec<u8>>,
+    /// The undo of the statement that runs now.
+    pub(super) statement: Option<Undo>,
     /// The header and the page count from before the transaction.
     saved: Option<(Header, u32)>,
     /// A commit failed. The storage can hold a part of a transaction.
@@ -77,6 +80,7 @@ impl Pager {
             page_count: 1,
             disk_pages: 0,
             dirty: BTreeMap::new(),
+            statement: None,
             saved: None,
             failed: false,
         };
@@ -236,6 +240,9 @@ impl Pager {
             let message = format!("a page of {} bytes cannot be written", page.len());
             return Err(Error::Corrupt(message));
         }
+        if let Some(undo) = &mut self.statement {
+            undo.keep(number, &self.dirty);
+        }
         self.dirty.insert(number, page);
         Ok(())
     }
@@ -253,6 +260,7 @@ impl Pager {
 
     /// Drop the changes of the transaction.
     pub fn rollback(&mut self) {
+        self.statement = None;
         if let Some((header, page_count)) = self.saved.take() {
             self.header = header;
             self.page_count = page_count;
@@ -267,6 +275,7 @@ impl Pager {
     /// the journal holds the old pages. Each later operation gives an error.
     /// The next open of the database puts the old pages back.
     pub fn commit(&mut self) -> Result<()> {
+        self.statement = None;
         let Some((header, page_count)) = self.saved.take() else {
             return Ok(());
         };

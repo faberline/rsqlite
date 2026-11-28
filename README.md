@@ -9,8 +9,9 @@ the product.
 ## Status
 
 The work on the first version (the MVP) is in progress. The crate reads a
-database file and runs `SELECT` on one table. `CREATE TABLE` and `INSERT`
-change a database. The version is `0.0.0` and the crate is not published.
+database file and runs `SELECT` on one table. `CREATE TABLE`, `INSERT`,
+`DELETE` and `UPDATE` change a database, with transactions. The version is
+`0.0.0` and the crate is not published.
 
 What exists:
 
@@ -49,6 +50,13 @@ What exists:
   overflow pages. Tests examine each written file with `PRAGMA
   integrity_check` of the reference version and compare the content with a
   file that the reference version wrote from the same statements.
+- `DELETE` and `UPDATE` with `WHERE`, by a full table scan. `UPDATE` can
+  change the rowid. A table that loses all its rows gives its pages to the
+  list of free pages, and later rows use them again.
+- `BEGIN`, `COMMIT` (or `END`) and `ROLLBACK`. The changes of a transaction
+  are in the database file only after `COMMIT`. A statement that gives an
+  error in a transaction changes nothing, and the earlier statements of the
+  transaction stay.
 - The differential test harness. It runs SQL in the `sqlite3` program of the
   reference version and gives the result to a test.
 
@@ -74,8 +82,14 @@ This goal is a draft. The owner can change it.
 
 ## Not there yet
 
-- `SELECT`, `CREATE TABLE` and `INSERT` run. The parser reads `DELETE`,
-  `UPDATE`, `BEGIN`, `COMMIT` and `ROLLBACK`, and nothing runs them yet.
+- No `DROP TABLE`, no `ALTER TABLE`, no `CREATE INDEX`, no `SAVEPOINT` and
+  no `PRAGMA`.
+- `DELETE` and `UPDATE` have no `ORDER BY`, no `LIMIT` and no `RETURNING`.
+- `DELETE` does not merge pages that have few rows. The file is correct, and
+  it can be larger than the file that the reference version makes.
+- A transaction keeps its changed pages in memory until `COMMIT`.
+- `BEGIN IMMEDIATE` and `BEGIN EXCLUSIVE` are the same as `BEGIN`: the first
+  change of the transaction takes the write lock.
 - A table is read-only when it has an index, a trigger, a `UNIQUE` or `CHECK`
   constraint, a primary key that is not `INTEGER PRIMARY KEY`,
   `AUTOINCREMENT`, or a default that is an expression. `CREATE TABLE`

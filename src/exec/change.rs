@@ -1,0 +1,110 @@
+//! `DELETE` and `UPDATE`: a full scan of one table, then a change to each
+//! row that the `WHERE` keeps.
+
+use super::compare::{apply_affinity, truth};
+use super::expr::{bind, eval, Bound, Row, ROWID_NAMES};
+use super::insert::unique_error;
+use super::table::Table;
+use crate::btree::{delete_row, insert_row, TableCursor};
+use crate::error::{Error, Result};
+use crate::format::{decode_record, encode_record};
+use crate::schema::read_schema;
+use crate::sql::{Affinity, Delete, Expr, Update};
+use crate::storage::Pager;
+use crate::value::Value;
+
+/// The rows of `table` that `filter` keeps: the rowid and the values of the
+/// columns. The scan is complete before the first change.
+fn matching(
+    pager: &mut Pager,
+    table: &Table,
+    filter: &Option<Expr>,
+) -> Result<Vec<(i64, Vec<Value>)>> {
+    let filter = match filter {
+        Some(expr) => Some(bind(expr, Some(table))?),
+        None => None,
+    };
+    let encoding = pager.header().text_encoding;
+    let mut cursor = TableCursor::new(table.root_page);
+    let mut rows = Vec::new();
+    while let Some((rowid, payload)) = cursor.next_row(pager)? {
+        let values = table.row(rowid, decode_record(&payload, encoding)?)?;
+        let row = Row {
+            rowid,
+            values: &values,
+        };
+        let keep = |f: &Bound| truth(&eval(f, &row)) == Some(true);
+        if filter.as_ref().is_none_or(keep) {
+            rows.push((rowid, values));
+        }
+    }
+    Ok(rows)
+}
+
+/// Run a `DELETE`.
+pub(crate) fn run_delete(pager: &mut Pager, delete: &Delete) -> Result<()> {
+    let table = Table::find(&read_schema(pager)?, &delete.table)?;
+    table.check_writable()?;
+    for (rowid, _) in matching(pager, &table, &delete.where_clause)? {
+        delete_row(pager, table.root_page, rowid)?;
+    }
+    Ok(())
+}
+
+/// Run an `UPDATE`. Each expression of `SET` sees the row from before the
+/// statement.
+pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<()> {
+    let table = Table::find(&read_schema(pager)?, &update.table)?;
+    table.check_writable()?;
+    // The target of each assignment: a column, or `None` for the rowid.
+    let mut sets = Vec::new();
+    for (name, expr) in &update.assignments {
+        let target = match table.column_index(name) {
+            Some(index) if table.rowid_alias == Some(index) => None,
+            Some(index) => Some(index),
+            None if ROWID_NAMES.iter().any(|r| name.eq_ignore_ascii_case(r)) => None,
+            None => return Err(Error::Sql(format!("no such column: {name}"))),
+        };
+        sets.push((target, bind(expr, Some(&table))?));
+    }
+    for (rowid, old) in matching(pager, &table, &update.where_clause)? {
+        let row = Row {
+            rowid,
+            values: &old,
+        };
+        let mut new = old.clone();
+        let mut new_rowid = Value::Integer(rowid);
+        for (target, expr) in &sets {
+            match target {
+                Some(index) => {
+                    new[*index] = apply_affinity(eval(expr, &row), table.columns[*index].affinity)
+                }
+                None => new_rowid = apply_affinity(eval(expr, &row), Affinity::Integer),
+            }
+        }
+        let Value::Integer(new_rowid) = new_rowid else {
+            return Err(Error::Sql("datatype mismatch".to_string()));
+        };
+        for index in sets.iter().filter_map(|(target, _)| *target) {
+            let column = &table.columns[index];
+            if new[index] == Value::Null && column.not_null {
+                let message = format!("NOT NULL constraint failed: {}.{}", table.name, column.name);
+                return Err(Error::Sql(message));
+            }
+        }
+        // The record has NULL in the place of the column that is the rowid.
+        if let Some(alias) = table.rowid_alias {
+            new[alias] = Value::Null;
+        }
+        let record = encode_record(&new);
+        if new_rowid == rowid {
+            delete_row(pager, table.root_page, rowid)?;
+            insert_row(pager, table.root_page, rowid, &record)?;
+        } else if insert_row(pager, table.root_page, new_rowid, &record)? {
+            delete_row(pager, table.root_page, rowid)?;
+        } else {
+            return Err(unique_error(&table));
+        }
+    }
+    Ok(())
+}

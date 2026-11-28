@@ -80,7 +80,7 @@ impl Twins {
 }
 
 /// A text of `length` characters that is different for each `seed`.
-fn text(seed: u64, length: usize) -> String {
+pub fn text(seed: u64, length: usize) -> String {
     let letters = b"abcdefghijklmnopqrstuvwxyz";
     let letter = |i: usize| letters[(seed as usize + i * 7) % 26] as char;
     (0..length).map(letter).collect()
@@ -185,6 +185,7 @@ fn the_parts_that_rsqlite_cannot_keep_correct_are_unsupported() {
         "CREATE TABLE n(a DEFAULT (1 + 1))",
         "CREATE TABLE n(a PRIMARY KEY) WITHOUT ROWID",
         "DELETE FROM g",
+        "UPDATE w SET a = 1",
     ];
     for statement in statements {
         let error = run(&twins.ours, statement).unwrap_err();

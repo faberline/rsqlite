@@ -65,6 +65,15 @@ fn explicit_rowid(value: Value) -> Result<Option<i64>> {
     }
 }
 
+/// The error for a rowid that is in the table.
+pub(super) fn unique_error(table: &Table) -> Error {
+    let alias = table
+        .rowid_alias
+        .map(|alias| table.columns[alias].name.as_str());
+    let column = alias.unwrap_or("rowid");
+    Error::Sql(format!("UNIQUE constraint failed: {}.{column}", table.name))
+}
+
 /// Run an `INSERT`.
 pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<()> {
     let table = Table::find(&read_schema(pager)?, &insert.table)?;
@@ -112,11 +121,7 @@ pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<()> {
             },
         };
         if !insert_row(pager, table.root_page, rowid, &encode_record(&record))? {
-            let column = table
-                .rowid_alias
-                .map_or("rowid", |alias| &table.columns[alias].name);
-            let message = format!("UNIQUE constraint failed: {}.{column}", table.name);
-            return Err(Error::Sql(message));
+            return Err(unique_error(&table));
         }
     }
     Ok(())
