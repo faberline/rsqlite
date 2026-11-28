@@ -453,6 +453,17 @@ mod tests {
         assert_eq!(arith(BinaryOp::BitAnd, text("abc"), int(7)), int(0));
         assert_eq!(arith(BinaryOp::BitAnd, Value::Null, int(1)), Value::Null);
         assert_eq!(arith(BinaryOp::BitOr, int(1), Value::Null), Value::Null);
+        // A text or a blob with a sign, and a blob, are cut to their prefix.
+        assert_eq!(arith(BinaryOp::BitAnd, text("-12"), int(0xff)), int(244));
+        assert_eq!(arith(BinaryOp::BitOr, text("+5"), int(0)), int(5));
+        assert_eq!(
+            arith(BinaryOp::BitOr, Value::Blob(b"-1".to_vec()), int(0)),
+            int(-1)
+        );
+        assert_eq!(
+            arith(BinaryOp::BitAnd, Value::Blob(b"9".to_vec()), int(7)),
+            int(1)
+        );
     }
 
     #[test]
