@@ -11,6 +11,7 @@ mod table;
 
 pub(crate) use change::{run_delete, run_update};
 pub(crate) use compare::number_to_text;
+pub(crate) use compare::{compare_values, convert_for_affinity};
 pub(crate) use create::run_create_table;
 pub(crate) use insert::run_insert;
 pub(crate) use select::run_select;

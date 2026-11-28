@@ -110,6 +110,16 @@ fn convert(value: Value, conversion: Conversion) -> Value {
     converted.unwrap_or(value)
 }
 
+/// The probe value of an index search, after the affinity of the column.
+pub(crate) fn convert_for_affinity(value: Value, affinity: Affinity) -> Value {
+    let conversion = match affinity {
+        Affinity::Integer | Affinity::Real | Affinity::Numeric => Conversion::Numeric,
+        Affinity::Text => Conversion::Text,
+        Affinity::Blob => Conversion::None,
+    };
+    convert(value, conversion)
+}
+
 /// The result of a comparison operator: 1, 0 or NULL.
 pub(crate) fn compare(op: CompareOp, left: Value, right: Value, conversion: Conversion) -> Value {
     let null_aware = matches!(op, CompareOp::Is | CompareOp::IsNot);
