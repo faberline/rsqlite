@@ -55,11 +55,58 @@ pub(crate) fn write_journal(
     journal.sync()
 }
 
+/// The master journal that the end of a journal names, with the number of
+/// bytes of the tail that holds the name. The tail is `len + 20` bytes: 4
+/// bytes of any value, the name, its length, its checksum (the wrapping sum
+/// of the name bytes) and the magic. The numbers are big-endian. `None` when
+/// the journal has no valid tail.
+pub(crate) fn master_name(journal: &mut dyn Storage, size: u64) -> Result<Option<(String, u64)>> {
+    if size < 28 {
+        return Ok(None);
+    }
+    let mut end = [0u8; 8];
+    journal.read_at(size - 8, &mut end)?;
+    if end != MAGIC {
+        return Ok(None);
+    }
+    let mut fields = [0u8; 8];
+    journal.read_at(size - 16, &mut fields)?;
+    let len = u32::from_be_bytes([fields[0], fields[1], fields[2], fields[3]]);
+    let sum = u32::from_be_bytes([fields[4], fields[5], fields[6], fields[7]]);
+    if len == 0 || u64::from(len) + 20 > size {
+        return Ok(None);
+    }
+    let mut name = vec![0u8; len as usize];
+    journal.read_at(size - 16 - u64::from(len), &mut name)?;
+    if name
+        .iter()
+        .fold(0u32, |total, byte| total.wrapping_add(u32::from(*byte)))
+        != sum
+    {
+        return Ok(None);
+    }
+    Ok(String::from_utf8(name)
+        .ok()
+        .map(|name| (name, u64::from(len) + 20)))
+}
+
 /// Put back the pages of the journal into the database, then empty the
 /// journal. A journal that does not start with a correct header changes
-/// nothing.
-pub(crate) fn roll_back(db: &mut dyn Storage, journal: &mut dyn Storage) -> Result<()> {
-    let size = journal.size()?;
+/// nothing. A journal that names a master journal is put back only when
+/// `master_exists` says that the master journal exists. Otherwise the
+/// transaction was committed, and the journal is only removed.
+pub(crate) fn roll_back(
+    db: &mut dyn Storage,
+    journal: &mut dyn Storage,
+    master_exists: &dyn Fn(&str) -> bool,
+) -> Result<()> {
+    let mut size = journal.size()?;
+    if let Some((name, tail)) = master_name(journal, size)? {
+        if !master_exists(&name) {
+            return journal.set_size(0);
+        }
+        size -= tail;
+    }
     let mut offset = 0u64;
     'segments: while offset + HEADER_FIELDS as u64 <= size {
         let mut head = [0u8; HEADER_FIELDS];
@@ -141,7 +188,7 @@ mod tests {
         assert_eq!(journal.bytes().len(), 512 + 2 * 520);
         // The transaction changed pages 1 and 3 and added page 4.
         let mut db = database(&[8, 2, 9, 4]);
-        roll_back(&mut db, &mut journal).unwrap();
+        roll_back(&mut db, &mut journal, &|_| true).unwrap();
         assert_eq!(db.bytes(), database(&[1, 2, 3]).bytes());
         assert!(journal.bytes().is_empty());
     }
@@ -153,7 +200,7 @@ mod tests {
         // The loss of power came before the count was written.
         journal.write_at(8, &[0; 4]).unwrap();
         let mut db = database(&[1, 2]);
-        roll_back(&mut db, &mut journal).unwrap();
+        roll_back(&mut db, &mut journal, &|_| true).unwrap();
         assert_eq!(db.bytes(), database(&[1, 2]).bytes());
         assert!(journal.bytes().is_empty());
     }
@@ -172,7 +219,7 @@ mod tests {
                 _ => journal.set_size(512 + 520 + 100).unwrap(),
             }
             let mut db = database(&changed);
-            roll_back(&mut db, &mut journal).unwrap();
+            roll_back(&mut db, &mut journal, &|_| true).unwrap();
             assert_eq!(db.bytes(), database(&[1, 8, 9]).bytes(), "{damage}");
         }
     }
@@ -193,7 +240,7 @@ mod tests {
             }
             let mut journal = MemStorage::new(bytes);
             let mut db = database(&[7, 8]);
-            roll_back(&mut db, &mut journal).unwrap();
+            roll_back(&mut db, &mut journal, &|_| true).unwrap();
             assert_eq!(db.bytes(), database(&[7, 8]).bytes());
             assert!(journal.bytes().is_empty());
         }
@@ -213,7 +260,106 @@ mod tests {
         bytes.extend(second.bytes());
         let mut journal = MemStorage::new(bytes);
         let mut db = database(&[7, 8, 9, 9]);
-        roll_back(&mut db, &mut journal).unwrap();
+        roll_back(&mut db, &mut journal, &|_| true).unwrap();
         assert_eq!(db.bytes(), database(&[1, 2, 3]).bytes());
+    }
+
+    /// Append a master pointer: 4 bytes of any value, the name, its length
+    /// and its checksum (big-endian), then the magic.
+    fn with_tail(mut journal: MemStorage, name: &[u8], len: u32, sum: u32) -> MemStorage {
+        let mut tail = vec![0xde, 0xad, 0xbe, 0xef];
+        tail.extend_from_slice(name);
+        tail.extend_from_slice(&len.to_be_bytes());
+        tail.extend_from_slice(&sum.to_be_bytes());
+        tail.extend_from_slice(&MAGIC);
+        let size = journal.size().unwrap();
+        journal.write_at(size, &tail).unwrap();
+        journal
+    }
+
+    fn with_master(journal: MemStorage, name: &str) -> MemStorage {
+        let sum = name.bytes().map(u32::from).sum::<u32>();
+        with_tail(journal, name.as_bytes(), name.len() as u32, sum)
+    }
+
+    fn written_journal(master: &str) -> MemStorage {
+        let mut journal = MemStorage::default();
+        write_journal(&mut journal, 99, 3, 512, &[(1, page(1)), (3, page(3))]).unwrap();
+        with_master(journal, master)
+    }
+
+    #[test]
+    fn a_journal_with_a_missing_master_changes_nothing() {
+        let mut journal = written_journal("/m/master");
+        let mut db = database(&[8, 2, 9, 4]);
+        roll_back(&mut db, &mut journal, &|_| false).unwrap();
+        assert_eq!(db.bytes(), database(&[8, 2, 9, 4]).bytes());
+        assert!(journal.bytes().is_empty());
+    }
+
+    #[test]
+    fn a_journal_with_an_existing_master_puts_the_pages_back() {
+        let mut journal = written_journal("/m/master");
+        let mut db = database(&[8, 2, 9, 4]);
+        roll_back(&mut db, &mut journal, &|name| name == "/m/master").unwrap();
+        assert_eq!(db.bytes(), database(&[1, 2, 3]).bytes());
+        assert!(journal.bytes().is_empty());
+    }
+
+    #[test]
+    fn an_open_count_does_not_read_the_master_tail_as_a_record() {
+        let mut journal = MemStorage::default();
+        write_journal(&mut journal, 99, 3, 512, &[(1, page(1)), (3, page(3))]).unwrap();
+        journal.write_at(8, &[0xff; 4]).unwrap();
+        let mut journal = with_master(journal, "/m/master");
+        let mut db = database(&[8, 2, 9, 4]);
+        roll_back(&mut db, &mut journal, &|_| true).unwrap();
+        assert_eq!(db.bytes(), database(&[1, 2, 3]).bytes());
+    }
+
+    #[test]
+    fn a_damaged_master_tail_is_not_a_master() {
+        let plain = || {
+            let mut journal = MemStorage::default();
+            write_journal(&mut journal, 99, 3, 512, &[(1, page(1)), (3, page(3))]).unwrap();
+            journal
+        };
+        let flip = |journal: &mut MemStorage, at: u64| {
+            let mut byte = [0u8];
+            journal.read_at(at, &mut byte).unwrap();
+            journal.write_at(at, &[byte[0] ^ 0xff]).unwrap();
+        };
+        let none = |mut journal: MemStorage, what: &str| {
+            let size = journal.size().unwrap();
+            assert_eq!(master_name(&mut journal, size).unwrap(), None, "{what}");
+        };
+
+        let mut journal = with_master(plain(), "/m/master");
+        let size = journal.size().unwrap();
+        assert_eq!(
+            master_name(&mut journal, size).unwrap(),
+            Some(("/m/master".to_string(), 9 + 20))
+        );
+
+        let mut journal = with_master(plain(), "/m/master");
+        let size = journal.size().unwrap();
+        flip(&mut journal, size - 9);
+        none(journal, "checksum");
+
+        let mut journal = with_master(plain(), "/m/master");
+        let size = journal.size().unwrap();
+        flip(&mut journal, size - 1);
+        none(journal, "magic");
+
+        let mut journal = with_master(plain(), "/m/master");
+        let size = journal.size().unwrap();
+        journal
+            .write_at(size - 16, &0x7fff_ffffu32.to_be_bytes())
+            .unwrap();
+        none(journal, "length longer than the file");
+
+        none(with_master(plain(), ""), "length 0");
+        none(with_tail(plain(), &[0xff, 0xfe], 2, 509), "not UTF-8");
+        none(MemStorage::new(vec![0; 20]), "shorter than a header");
     }
 }
