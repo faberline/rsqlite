@@ -104,6 +104,9 @@ error "unsupported". A database in WAL mode, a database with auto-vacuum and
 a database with UTF-16 text are read-only in the same way. A database with a
 WAL file that is not empty does not open.
 
+The library can read an index B-tree (`IndexCursor`), but no SQL statement uses
+an index yet.
+
 ## Known differences from SQLite 3.54.1
 
 These are the differences in the features that `rsqlite` has.

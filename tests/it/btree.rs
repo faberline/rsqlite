@@ -1,7 +1,11 @@
 //! The table B-tree reader, with files from the reference program.
 
 use crate::reference::{self, to_val, TempDir, Val};
-use rsqlite::{decode_record, Pager, TableCursor, TextEncoding};
+use rsqlite::{
+    compare_index_keys, decode_record, IndexCursor, IndexPage, Pager, TableCursor, TextEncoding,
+    Value,
+};
+use std::cmp::Ordering;
 use std::path::Path;
 
 /// The root page of table `name`, from the reference program.
@@ -138,4 +142,70 @@ fn the_tree_with_root_page_1_is_read() {
     assert_eq!(rows, reference_rows(&db, "sqlite_schema"));
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[1].1[1], Val::Text("two".into()));
+}
+
+#[test]
+fn an_index_with_overflow_pages_and_three_levels_is_read_in_order() {
+    let dir = TempDir::new("btree-index");
+    let db = dir.file("a.db");
+    reference::exec(
+        &db,
+        "PRAGMA page_size = 512;
+         CREATE TABLE t(a TEXT, b);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
+         INSERT INTO t SELECT printf('%0300d', i % 3000), i FROM n;
+         INSERT INTO t VALUES (NULL, -1);
+         CREATE INDEX t_a ON t(a);",
+    )
+    .unwrap();
+    let root = root_page(&db, "t_a");
+
+    // The root and its first child are interior pages: at least three levels.
+    let mut pager = Pager::open(&db).unwrap();
+    let page = pager.read_page(root).unwrap();
+    let child = match IndexPage::parse(&page, root, 512).unwrap() {
+        IndexPage::Interior { cells, .. } => cells[0].left_child,
+        other => panic!("the root is {other:?}"),
+    };
+    let page = pager.read_page(child).unwrap();
+    assert!(matches!(
+        IndexPage::parse(&page, child, 512).unwrap(),
+        IndexPage::Interior { .. }
+    ));
+
+    let mut cursor = IndexCursor::new(root);
+    let mut raw = Vec::new();
+    while let Some(entry) = cursor.next_entry(&mut pager).unwrap() {
+        raw.push(entry);
+    }
+
+    // The values are 300 bytes long, so the entries come from overflow pages.
+    let second = &raw[1].0[0];
+    assert!(matches!(second, Value::Text(text) if text.len() == 300));
+
+    let expected = reference::query(
+        &db,
+        "SELECT a, rowid FROM t INDEXED BY t_a ORDER BY a, rowid;",
+    )
+    .unwrap();
+    assert_eq!(raw.len(), 4001);
+    assert_eq!(raw.len(), expected.len());
+    for ((values, rowid), row) in raw.iter().zip(&expected) {
+        let values: Vec<Val> = values.iter().map(to_val).collect();
+        assert_eq!(values, vec![row[0].clone()]);
+        assert_eq!(Val::Int(*rowid), row[1]);
+    }
+
+    // The index key with the rowid is strictly increasing.
+    let key = |(values, rowid): &(Vec<Value>, i64)| {
+        let mut key = values.clone();
+        key.push(Value::Integer(*rowid));
+        key
+    };
+    for pair in raw.windows(2) {
+        assert_eq!(
+            compare_index_keys(&key(&pair[0]), &key(&pair[1]), &[]),
+            Ordering::Less
+        );
+    }
 }
