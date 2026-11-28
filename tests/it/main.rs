@@ -3,6 +3,7 @@
 
 mod btree;
 mod change;
+mod cli;
 mod differential;
 mod harness;
 mod journal;
