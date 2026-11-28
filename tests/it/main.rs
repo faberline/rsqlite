@@ -2,6 +2,7 @@
 //! See https://github.com/faberline/aw/blob/main/docs/standards/rust-tests.md
 
 mod btree;
+mod change;
 mod differential;
 mod harness;
 mod journal;

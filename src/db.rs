@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use crate::error::{Error, Result};
-use crate::exec::{number_to_text, run_create_table, run_insert, run_select, QueryResult};
+use crate::exec::{
+    number_to_text, run_create_table, run_delete, run_insert, run_select, run_update, QueryResult,
+};
 use crate::sql::{parse_statement, Statement};
 use crate::storage::{Pager, Storage};
 use crate::value::Value;
@@ -20,6 +22,8 @@ use crate::value::Value;
 /// ```
 pub struct Database {
     pager: Pager,
+    /// `BEGIN` started a transaction that has no `COMMIT` or `ROLLBACK` yet.
+    explicit: bool,
 }
 
 impl Database {
@@ -28,6 +32,7 @@ impl Database {
     pub fn open(path: impl AsRef<Path>) -> Result<Database> {
         Ok(Database {
             pager: Pager::open(path)?,
+            explicit: false,
         })
     }
 
@@ -35,15 +40,21 @@ impl Database {
     pub fn from_storage(storage: Box<dyn Storage>) -> Result<Database> {
         Ok(Database {
             pager: Pager::from_storage(storage)?,
+            explicit: false,
         })
     }
 
     /// Run the statements in `sql` and give the rows of the last `SELECT`.
     ///
     /// The result has no columns and no rows when `sql` has no `SELECT`.
-    /// `CREATE TABLE` and `INSERT` change the database. Each of them is one
-    /// transaction: when the statement gives an error, it changes nothing.
-    /// The statements before it stay.
+    /// `CREATE TABLE`, `INSERT`, `DELETE` and `UPDATE` change the database.
+    /// When such a statement gives an error, it changes nothing, and the
+    /// statements before it stay.
+    ///
+    /// Without `BEGIN`, each statement is one transaction. After `BEGIN`,
+    /// the changes are in the database file only after `COMMIT`, and
+    /// `ROLLBACK` drops them. A transaction that is open when the
+    /// `Database` is dropped is dropped too.
     pub fn query(&mut self, sql: &str) -> Result<QueryResult> {
         let mut result = QueryResult {
             columns: Vec::new(),
@@ -59,19 +70,48 @@ impl Database {
                     self.change(|pager| run_create_table(pager, &create))?
                 }
                 Statement::Insert(insert) => self.change(|pager| run_insert(pager, &insert))?,
-                _ => {
-                    let feature = "DELETE, UPDATE and the transaction statements";
-                    return Err(Error::Unsupported(feature.to_string()));
+                Statement::Delete(delete) => self.change(|pager| run_delete(pager, &delete))?,
+                Statement::Update(update) => self.change(|pager| run_update(pager, &update))?,
+                Statement::Begin => self.transaction(false, "cannot start a transaction within")?,
+                Statement::Commit => {
+                    self.transaction(true, "cannot commit - no")?;
+                    self.pager.commit()?
+                }
+                Statement::Rollback => {
+                    self.transaction(true, "cannot rollback - no")?;
+                    self.pager.rollback()
                 }
             };
         }
         Ok(result)
     }
 
-    /// Run one statement that changes the database, as one transaction.
+    /// `BEGIN` needs `explicit` = `false`, and `COMMIT` and `ROLLBACK` need
+    /// `true`. Then `explicit` gets the other value. `BEGIN` takes no lock:
+    /// the first change of the transaction takes the write lock.
+    fn transaction(&mut self, want: bool, problem: &str) -> Result<()> {
+        if self.explicit != want {
+            let state = if want {
+                "transaction is active"
+            } else {
+                "a transaction"
+            };
+            return Err(Error::Sql(format!("{problem} {state}")));
+        }
+        self.explicit = !want;
+        Ok(())
+    }
+
+    /// Run one statement that changes the database. Without `BEGIN`, the
+    /// statement is one transaction.
     fn change(&mut self, run: impl FnOnce(&mut Pager) -> Result<()>) -> Result<()> {
-        self.pager.begin()?;
-        match run(&mut self.pager) {
+        self.pager.begin_statement()?;
+        let result = run(&mut self.pager);
+        self.pager.end_statement(result.is_ok());
+        if self.explicit {
+            return result;
+        }
+        match result {
             Ok(()) => self.pager.commit(),
             Err(error) => {
                 self.pager.rollback();

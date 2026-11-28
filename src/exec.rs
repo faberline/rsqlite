@@ -1,5 +1,6 @@
 //! The executor: it runs a parsed statement on a database.
 
+mod change;
 mod compare;
 mod create;
 mod expr;
@@ -7,6 +8,7 @@ mod insert;
 mod select;
 mod table;
 
+pub(crate) use change::{run_delete, run_update};
 pub(crate) use compare::number_to_text;
 pub(crate) use create::run_create_table;
 pub(crate) use insert::run_insert;
