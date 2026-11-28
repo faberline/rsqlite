@@ -239,6 +239,16 @@ fn number_of_bytes(bytes: &[u8]) -> Number {
 mod tests {
     use super::*;
 
+    #[test]
+    fn to_real_gives_the_numeric_prefix() {
+        assert_eq!(to_real(&Value::Integer(5)), Some(5.0));
+        assert_eq!(to_real(&Value::Real(1.5)), Some(1.5));
+        assert_eq!(to_real(&Value::Text("5abc".into())), Some(5.0));
+        assert_eq!(to_real(&Value::Text("abc".into())), Some(0.0));
+        assert_eq!(to_real(&Value::Blob(b"2.5".to_vec())), Some(2.5));
+        assert_eq!(to_real(&Value::Null), None);
+    }
+
     fn int(i: i64) -> Value {
         Value::Integer(i)
     }
