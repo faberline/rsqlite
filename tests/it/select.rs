@@ -321,7 +321,6 @@ fn the_tables_and_statements_that_rsqlite_does_not_read() {
         "SELECT * FROM v",
         "SELECT * FROM folded",
         "SELECT * FROM made",
-        "INSERT INTO plain VALUES (1)",
         "SELECT 1; DELETE FROM plain",
         "SELECT a FROM plain JOIN v",
     ] {

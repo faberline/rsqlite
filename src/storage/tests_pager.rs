@@ -267,6 +267,21 @@ fn a_database_that_rsqlite_cannot_keep_correct_is_not_changed() {
 }
 
 #[test]
+fn a_database_without_a_schema_gets_the_schema_format() {
+    let mut empty = header(512, 1);
+    empty.schema_format = 0;
+    let mut pager = pager(image(&empty, 1)).unwrap();
+    pager.change_schema_cookie().unwrap();
+    let cookie = empty.schema_cookie + 1;
+    let header = pager.header();
+    assert_eq!((header.schema_format, header.schema_cookie), (4, cookie));
+    let mut utf16 = self::header(512, 1);
+    utf16.text_encoding = crate::format::TextEncoding::Utf16Be;
+    let mut pager = self::pager(image(&utf16, 1)).unwrap();
+    assert!(matches!(pager.begin(), Err(Error::Unsupported(_))));
+}
+
+#[test]
 fn free_pages_are_used_again() {
     let (mut pager, storage) = open(4);
     pager.free_page(3).unwrap();

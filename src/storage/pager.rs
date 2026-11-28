@@ -4,7 +4,7 @@
 use super::file::{FileStorage, MemStorage, Storage};
 use super::journal::{roll_back, write_journal};
 use crate::error::{Error, Result};
-use crate::format::{Header, HEADER_SIZE, REFERENCE_VERSION_NUMBER};
+use crate::format::{Header, TextEncoding, HEADER_SIZE, REFERENCE_VERSION_NUMBER};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -198,7 +198,8 @@ impl Pager {
     /// The transaction has the write lock of the storage until its end.
     /// The result is [`Error::Unsupported`] for a database in WAL mode and
     /// for a database with auto-vacuum, because rsqlite cannot keep their
-    /// extra structures correct.
+    /// extra structures correct. It is the same for a database with UTF-16
+    /// text, because rsqlite writes text only as UTF-8.
     pub fn begin(&mut self) -> Result<()> {
         if self.saved.is_some() {
             return Ok(());
@@ -220,6 +221,9 @@ impl Pager {
         if self.header.largest_root_page != 0 {
             return unsupported("a change to a database with auto-vacuum");
         }
+        if self.header.text_encoding != TextEncoding::Utf8 {
+            return unsupported("a change to a database with UTF-16 text");
+        }
         Ok(())
     }
 
@@ -236,9 +240,13 @@ impl Pager {
         Ok(())
     }
 
-    /// Add 1 to the schema cookie: the schema changed.
+    /// Add 1 to the schema cookie: the schema changed. A database that had
+    /// no schema gets the schema format 4.
     pub fn change_schema_cookie(&mut self) -> Result<()> {
         self.begin()?;
+        if self.header.schema_format == 0 {
+            self.header.schema_format = 4;
+        }
         self.header.schema_cookie = self.header.schema_cookie.wrapping_add(1);
         Ok(())
     }

@@ -166,7 +166,7 @@ impl TablePage {
     }
 
     /// The bytes of each cell.
-    fn cell_bytes(&self) -> Vec<Vec<u8>> {
+    pub(super) fn cell_bytes(&self) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         match self {
             TablePage::Leaf(cells) => {

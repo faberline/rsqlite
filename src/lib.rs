@@ -14,8 +14,8 @@ mod storage;
 mod value;
 
 pub use btree::{
-    local_payload_size, page_header_offset, read_payload, InteriorCell, LeafCell, TableCursor,
-    TablePage,
+    insert_row, local_payload_size, max_rowid, page_header_offset, read_payload, InteriorCell,
+    LeafCell, TableCursor, TablePage,
 };
 pub use db::{display_value, Database};
 pub use error::{Error, Result};

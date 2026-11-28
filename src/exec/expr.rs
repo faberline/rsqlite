@@ -7,7 +7,7 @@ use crate::sql::{Affinity, CompareOp, Expr};
 use crate::value::Value;
 
 /// The names that mean the rowid when no column has that name.
-const ROWID_NAMES: [&str; 3] = ["rowid", "oid", "_rowid_"];
+pub(crate) const ROWID_NAMES: [&str; 3] = ["rowid", "oid", "_rowid_"];
 
 /// An expression that is ready to run on a row.
 #[derive(Clone, Debug, PartialEq)]

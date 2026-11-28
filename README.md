@@ -9,9 +9,8 @@ the product.
 ## Status
 
 The work on the first version (the MVP) is in progress. The crate reads a
-database file and runs `SELECT` on one table. The pager can change pages in
-a transaction, and no SQL statement changes a database yet. The version is
-`0.0.0` and the crate is not published.
+database file and runs `SELECT` on one table. `CREATE TABLE` and `INSERT`
+change a database. The version is `0.0.0` and the crate is not published.
 
 What exists:
 
@@ -42,6 +41,14 @@ What exists:
   file.
 - A file that does not exist opens as an empty database. The first commit
   makes the file.
+- `CREATE TABLE` and `INSERT` through `Database::query`. Each statement is
+  one transaction: all of it is in the file, or none of it. `INSERT` has
+  `VALUES` with one or more rows, a column list, `DEFAULT VALUES`, constant
+  defaults, `NOT NULL`, an `INTEGER PRIMARY KEY` column and the column
+  affinity rules. The table B-tree grows by page splits. A large row uses
+  overflow pages. Tests examine each written file with `PRAGMA
+  integrity_check` of the reference version and compare the content with a
+  file that the reference version wrote from the same statements.
 - The differential test harness. It runs SQL in the `sqlite3` program of the
   reference version and gives the result to a test.
 
@@ -67,8 +74,20 @@ This goal is a draft. The owner can change it.
 
 ## Not there yet
 
-- Only `SELECT` runs. The parser reads the other statements of the first
-  version, and nothing runs them yet.
+- `SELECT`, `CREATE TABLE` and `INSERT` run. The parser reads `DELETE`,
+  `UPDATE`, `BEGIN`, `COMMIT` and `ROLLBACK`, and nothing runs them yet.
+- A table is read-only when it has an index, a trigger, a `UNIQUE` or `CHECK`
+  constraint, a primary key that is not `INTEGER PRIMARY KEY`,
+  `AUTOINCREMENT`, or a default that is an expression. `CREATE TABLE`
+  refuses a table that would be read-only.
+- A database with UTF-16 text is read-only.
+- No schema name before a table name (`main.t`).
+- `INSERT` has no `SELECT` source, no `OR REPLACE` and no `RETURNING`.
+- When the largest rowid of a table is in use, an `INSERT` without a rowid
+  gives the error "unsupported". The reference version tries other rowids.
+- The pages of a file that `rsqlite` wrote are valid, and they are not
+  byte-for-byte the pages that the reference version writes for the same
+  statements.
 - In a `SELECT`: no join, no subquery, no function, no aggregate, no
   arithmetic, no `LIKE`, `IN` or `BETWEEN`, no `GROUP BY`, no `DISTINCT`, and
   no use of an index.
