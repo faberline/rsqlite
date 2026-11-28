@@ -18,14 +18,20 @@ published.
 
 This goal is a draft. The owner can change it.
 
-1. **File format.** Read and write the SQLite 3 database file format. A file
-   that `rsqlite` writes opens in `sqlite3`. A file that `sqlite3` writes opens
-   in `rsqlite`.
-2. **SQL dialect.** Accept the SQLite SQL dialect.
-3. **Checked behaviour.** Differential tests compare each result with the
-   result of the real `sqlite3` program for the same input. A difference is a
+1. **Reference version.** The reference is SQLite 3.54.1 (2026-10-16). Behaviour
+   is compared with this one version only. A move to another reference version
+   is a separate issue.
+2. **File format.** Read and write the SQLite 3 database file format
+   (format 3). SQLite 3.54.1 opens a file that `rsqlite` writes. `rsqlite`
+   opens a file that SQLite 3.54.1 writes.
+3. **SQL dialect.** Accept the SQLite SQL dialect.
+4. **Checked behaviour.** Differential tests compare each result with the
+   result of the `sqlite3` program of the reference version for the same
+   input. The tests get that program from the official sqlite.org download and
+   verify its checksum. They do not use the `sqlite3` of the CI runner or of
+   the developer machine, because its version is not fixed. A difference is a
    bug, or it is in a written list of known differences.
-4. **Pure Rust.** The product links no C code. The crate forbids `unsafe`
+5. **Pure Rust.** The product links no C code. The crate forbids `unsafe`
    code. The real `sqlite3` is used only by tests, as a separate program.
 
 ## Not there yet
