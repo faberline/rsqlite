@@ -1,6 +1,7 @@
 //! The tokenizer: SQL text into tokens.
 
 use crate::error::{Error, Result};
+use crate::number::parse_real;
 
 /// One token of SQL text.
 #[derive(Clone, Debug, PartialEq)]
@@ -115,7 +116,7 @@ fn number(rest: &str) -> Result<(Token, usize)> {
     let token = match text.parse::<i64>() {
         Ok(i) if !real => Token::Integer(i),
         // An integer that is too large for 64 bits becomes a real.
-        _ => Token::Real(text.parse::<f64>().unwrap_or(f64::INFINITY)),
+        _ => Token::Real(parse_real(text.as_bytes()).value),
     };
     Ok((token, len))
 }

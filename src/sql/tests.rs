@@ -57,8 +57,12 @@ fn cmp(op: CompareOp, left: Expr, right: Expr) -> Expr {
     Expr::Compare(op, Box::new(left), Box::new(right))
 }
 
-fn item(expr: Expr) -> ResultColumn {
-    ResultColumn::Expr { expr, alias: None }
+fn item(expr: Expr, text: &str) -> ResultColumn {
+    ResultColumn::Expr {
+        expr,
+        alias: None,
+        text: text.into(),
+    }
 }
 
 #[test]
@@ -74,17 +78,19 @@ fn a_select_with_every_clause() {
     let want = Select {
         columns: vec![
             ResultColumn::Star,
-            item(col("a")),
+            item(col("a"), "a"),
             ResultColumn::Expr {
                 expr: Expr::Column {
                     table: Some("t".into()),
                     name: "b".into(),
                 },
                 alias: Some("x".into()),
+                text: "t.b".into(),
             },
             ResultColumn::Expr {
                 expr: Expr::Literal(Value::Text("k".into())),
                 alias: Some("y z".into()),
+                text: "'k'".into(),
             },
         ],
         from: Some("t".into()),
@@ -101,7 +107,7 @@ fn a_select_without_from_and_the_forms_of_limit() {
     let got = select("SELECT 1, NULL");
     assert_eq!(
         got.columns,
-        vec![item(int(1)), item(Expr::Literal(Value::Null))]
+        vec![item(int(1), "1"), item(Expr::Literal(Value::Null), "NULL")]
     );
     assert_eq!((got.from, got.limit, got.offset), (None, None, 0));
     let limits = |sql: &str| {

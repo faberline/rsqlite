@@ -8,8 +8,9 @@ the product.
 
 ## Status
 
-The work on the first version (the MVP) is in progress. The crate cannot run
-SQL yet. The version is `0.0.0` and the crate is not published.
+The work on the first version (the MVP) is in progress. The crate reads a
+database file and runs `SELECT` on one table. It cannot change a database
+yet. The version is `0.0.0` and the crate is not published.
 
 What exists:
 
@@ -24,6 +25,12 @@ What exists:
   `SELECT`, `CREATE TABLE`, `INSERT`, `DELETE`, `UPDATE`, `BEGIN`, `COMMIT`
   and `ROLLBACK`. A feature that `rsqlite` does not have gives the error
   "unsupported" with the name of the feature.
+- `SELECT` on one table by a full table scan: `Database::open` and
+  `Database::query`. A query has a list of result columns or `*`, `WHERE`
+  with comparisons, `AND`, `OR` and `NOT`, `ORDER BY`, `LIMIT` and `OFFSET`.
+  The text of a real number and the comparison of values are the same as in
+  the reference version. A view, a virtual table and a table
+  `WITHOUT ROWID` give the error "unsupported".
 - The differential test harness. It runs SQL in the `sqlite3` program of the
   reference version and gives the result to a test.
 
@@ -49,8 +56,11 @@ This goal is a draft. The owner can change it.
 
 ## Not there yet
 
-- No execution of SQL. The parser reads the statements of the first version,
-  and nothing runs them yet.
+- Only `SELECT` runs. The parser reads the other statements of the first
+  version, and nothing runs them yet.
+- In a `SELECT`: no join, no subquery, no function, no aggregate, no
+  arithmetic, no `LIKE`, `IN` or `BETWEEN`, no `GROUP BY`, no `DISTINCT`, and
+  no use of an index.
 - No write path, no journal and no write-ahead log (WAL). A database with a WAL
   file that is not empty does not open.
 - No locks and no access from more than one process.
