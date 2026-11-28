@@ -282,6 +282,17 @@ mod tests {
     }
 
     #[test]
+    fn an_aggregate_placeholder_is_replaced_before_it_runs() {
+        // `run_select` replaces each aggregate with its result first; the
+        // value of the placeholder itself is NULL.
+        let row = Row {
+            rowid: 0,
+            values: &[],
+        };
+        assert_eq!(eval(&Bound::Aggregate(0), &row), Value::Null);
+    }
+
+    #[test]
     fn the_name_of_a_result_column() {
         let with_alias = table("CREATE TABLE t(Id INTEGER PRIMARY KEY, B)");
         let plain = table("CREATE TABLE t(Id, B)");

@@ -337,10 +337,7 @@ fn aggregate_errors() {
 
 #[test]
 fn aggregate_argument_errors() {
-    let wrong = |sql: &str| match parse(sql).unwrap_err() {
-        Error::Sql(message) => message,
-        other => panic!("{sql}: {other:?}"),
-    };
+    let wrong = |sql: &str| parse(sql).unwrap_err().to_string();
     assert_eq!(
         wrong("SELECT sum(*) FROM t"),
         "wrong number of arguments to function sum()"
