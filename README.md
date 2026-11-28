@@ -27,8 +27,9 @@ What exists:
   format of the reference version. When a process stops in a commit, the next
   open puts the old pages back. The reference version also puts back a
   journal that `rsqlite` left, and `rsqlite` puts back a journal that the
-  reference version left. Tests stop a commit at each step and examine the
-  file.
+  reference version left. A journal that names a master journal is put back
+  only when that master journal file exists. Tests stop a commit at each step
+  and examine the file.
 - The library: `Database::open`, `Database::query` and `Database::execute`.
   A file that does not exist opens as an empty database. The first commit
   makes the file.
@@ -112,13 +113,12 @@ an index yet.
 These are the differences in the features that `rsqlite` has.
 
 - **Locks.** A write transaction of `rsqlite` locks the whole file with
-  `flock`. A reader takes no lock. The reference version uses other locks,
-  and on Linux it does not see this lock. Do not use `rsqlite` and `sqlite3`
-  on one database file at the same time
-  ([#32](https://github.com/faberline/rsqlite/issues/32)).
-- **Master journal.** A journal that names a master journal (a transaction on
-  more than one database file) is put back without a check of the master
-  journal ([#32](https://github.com/faberline/rsqlite/issues/32)).
+  `flock`. A reader takes no lock. The reference version uses other locks
+  (byte ranges), and on Linux it does not see the `flock` lock. `rsqlite` has
+  no dependency and no `unsafe` code, so it cannot take those locks. Do not
+  open one database file with `rsqlite` and with another program at the same
+  time. A second `rsqlite` user of the file gets the error "database is
+  locked" when a write transaction is open.
 - **Page layout.** The pages of a file that `rsqlite` wrote are valid, and
   `PRAGMA integrity_check` of the reference version gives `ok`. They are not
   byte-for-byte the pages that the reference version writes for the same

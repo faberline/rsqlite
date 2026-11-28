@@ -298,3 +298,90 @@ fn only_one_pager_changes_a_file_at_a_time() {
         [vec![text("ok")], vec![Val::Int(1)]]
     );
 }
+
+const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+
+/// A hot journal with one record: page `number` holds `page` before the
+/// transaction. It names `master` when it is given. The nonce is 0.
+fn journal_bytes(number: u32, page: &[u8], initial_pages: u32, master: Option<&str>) -> Vec<u8> {
+    let mut bytes = vec![0u8; 512];
+    bytes[..8].copy_from_slice(&JOURNAL_MAGIC);
+    for (at, field) in [(8, 1), (12, 0), (16, initial_pages), (20, 512), (24, 512)] {
+        bytes[at..at + 4].copy_from_slice(&u32::to_be_bytes(field));
+    }
+    bytes.extend_from_slice(&number.to_be_bytes());
+    bytes.extend_from_slice(page);
+    // The checksum with the nonce 0: the bytes at 512 - 200 and 512 - 400.
+    let sum = u32::from(page[312]) + u32::from(page[112]);
+    bytes.extend_from_slice(&sum.to_be_bytes());
+    if let Some(name) = master {
+        bytes.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.extend_from_slice(&(name.len() as u32).to_be_bytes());
+        let sum: u32 = name.bytes().map(u32::from).sum();
+        bytes.extend_from_slice(&sum.to_be_bytes());
+        bytes.extend_from_slice(&JOURNAL_MAGIC);
+    }
+    bytes
+}
+
+/// A database that is made, then changed on page 2 as a crash would leave
+/// it. The journal holds the old page 2.
+fn crashed_database(dir: &TempDir) -> (std::path::PathBuf, Vec<u8>, Vec<u8>) {
+    let db = dir.file("a.db");
+    make_database(&db);
+    let base = std::fs::read(&db).unwrap();
+    let mut changed = base.clone();
+    changed[512..1024].fill(0xaa);
+    std::fs::write(&db, &changed).unwrap();
+    (db, base, changed)
+}
+
+#[test]
+fn a_journal_with_a_missing_master_is_removed_without_a_rollback() {
+    let dir = TempDir::new("journal-master-missing");
+    let (db, base, changed) = crashed_database(&dir);
+    let master = dir.file("a.db-master");
+    let journal = dir.file("a.db-journal");
+    let name = master.to_str().unwrap();
+    let bytes = journal_bytes(2, &base[512..1024], (base.len() / 512) as u32, Some(name));
+    std::fs::write(&journal, bytes).unwrap();
+
+    Pager::open(&db).unwrap();
+    assert!(!journal.exists());
+    assert!(std::fs::read(&db).unwrap() == changed);
+}
+
+#[test]
+fn a_journal_with_an_existing_master_is_put_back() {
+    let dir = TempDir::new("journal-master-there");
+    let (db, base, _) = crashed_database(&dir);
+    // The state before the crash comes from a copy of the old file.
+    let before = dir.file("before.db");
+    std::fs::write(&before, &base).unwrap();
+    let old_state = reference_state(&before);
+    let master = dir.file("a.db-master");
+    std::fs::write(&master, b"x").unwrap();
+    let journal = dir.file("a.db-journal");
+    let name = master.to_str().unwrap();
+    let bytes = journal_bytes(2, &base[512..1024], (base.len() / 512) as u32, Some(name));
+    std::fs::write(&journal, bytes).unwrap();
+
+    Pager::open(&db).unwrap();
+    assert!(!journal.exists());
+    assert!(std::fs::read(&db).unwrap() == base);
+    assert_eq!(reference_state(&db), old_state);
+}
+
+#[test]
+fn a_journal_without_a_master_is_put_back() {
+    let dir = TempDir::new("journal-no-master");
+    let (db, base, _) = crashed_database(&dir);
+    let journal = dir.file("a.db-journal");
+    let bytes = journal_bytes(2, &base[512..1024], (base.len() / 512) as u32, None);
+    std::fs::write(&journal, bytes).unwrap();
+
+    Pager::open(&db).unwrap();
+    assert!(!journal.exists());
+    assert!(std::fs::read(&db).unwrap() == base);
+}
