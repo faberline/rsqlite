@@ -39,6 +39,7 @@ fn an_empty_table_has_one_row() {
             "SELECT count(*), count(i), sum(i), total(i), avg(i), min(i), max(i) \
              FROM kinds WHERE id < 0",
             "SELECT count(*) FROM empty WHERE 0",
+            "SELECT i, count(*) FROM kinds WHERE id < 0",
             "SELECT count(*), sum(1), max(2) + 1",
             "SELECT count(*) > 1 AND NOT count(*) = 0 OR 1 FROM kinds",
             "SELECT count(*), sum(i) FROM kinds WHERE id < 0 ORDER BY 1",
@@ -78,7 +79,6 @@ fn a_bare_column_next_to_min_or_max() {
             "SELECT a, min(b) FROM t WHERE a > 2",
             "SELECT b, count(*) FROM t WHERE a < 3",
             "SELECT a, min(b) FROM t WHERE a > 9",
-            "SELECT i, count(*) FROM kinds WHERE id < 0",
         ],
     );
 }
