@@ -33,24 +33,26 @@ pub(crate) fn arith(op: BinaryOp, left: Value, right: Value) -> Value {
     // `||` and the bit operators do not turn their operands into numbers
     // first: `||` joins texts, and a bit operator cuts to integers.
     match op {
-        BinaryOp::Concat => return concat(left, right),
+        BinaryOp::Concat => concat(left, right),
         BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::ShiftLeft | BinaryOp::ShiftRight => {
-            return bits(op, &left, &right)
+            bits(op, &left, &right)
         }
-        _ => {}
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+            numeric(op, &left, &right)
+        }
     }
-    let (Some(l), Some(r)) = (number(&left), number(&right)) else {
+}
+
+/// `+`, `-`, `*`, `/` and `%`: both operands become numbers. NULL on
+/// either side gives NULL.
+fn numeric(op: BinaryOp, left: &Value, right: &Value) -> Value {
+    let (Some(l), Some(r)) = (number(left), number(right)) else {
         return Value::Null;
     };
     match op {
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => add_sub_mul(op, l, r),
         BinaryOp::Div => divide(l, r),
-        BinaryOp::Rem => remainder(&left, &right, l, r),
-        BinaryOp::Concat
-        | BinaryOp::BitAnd
-        | BinaryOp::BitOr
-        | BinaryOp::ShiftLeft
-        | BinaryOp::ShiftRight => unreachable!("handled above"),
+        _ => remainder(left, right, l, r),
     }
 }
 
@@ -456,6 +458,7 @@ mod tests {
         // A text or a blob with a sign, and a blob, are cut to their prefix.
         assert_eq!(arith(BinaryOp::BitAnd, text("-12"), int(0xff)), int(244));
         assert_eq!(arith(BinaryOp::BitOr, text("+5"), int(0)), int(5));
+        assert_eq!(arith(BinaryOp::BitAnd, text("  7 "), int(3)), int(3));
         assert_eq!(
             arith(BinaryOp::BitOr, Value::Blob(b"-1".to_vec()), int(0)),
             int(-1)
