@@ -9,6 +9,11 @@ paths = ["**"]
 target = "rust"
 test_cmd = "cargo test --workspace"
 
+# S8 test coverage. CI raises `line`; it never goes down.
+[standards.coverage]
+line = 100
+target = 100
+
 # No ruleset exists yet. The owner approves a ruleset change (docs/standards/ci.md).
 [[standards.ci.exception]]
 check = "CI8"

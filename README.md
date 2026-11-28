@@ -19,6 +19,7 @@ What exists:
 - The table B-tree reader: every row of a table in rowid order, with
   overflow pages.
 - The schema reader: the tables, indexes, views and triggers of a database.
+- A coverage ratchet in CI. The line coverage baseline is in `aw.toml`.
 - The differential test harness. It runs SQL in the `sqlite3` program of the
   reference version and gives the result to a test.
 
@@ -48,7 +49,6 @@ This goal is a draft. The owner can change it.
 - No write path, no journal and no write-ahead log (WAL). A database with a WAL
   file that is not empty does not open.
 - No locks and no access from more than one process.
-- No coverage baseline.
 
 The first milestone, `rsqlite@0.1.0`, is the MVP: read a database file that
 SQLite 3.54.1 wrote, `SELECT` with `WHERE`, `ORDER BY` and `LIMIT` by a full
