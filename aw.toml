@@ -1,0 +1,15 @@
+[project]
+name = "rsqlite"
+cap_path = "README.md"
+label = "app:rsqlite"
+
+[[workspaces]]
+name = "rsqlite"
+paths = ["**"]
+target = "rust"
+test_cmd = "cargo test --workspace"
+
+# No ruleset exists yet. The owner approves a ruleset change (docs/standards/ci.md).
+[[standards.ci.exception]]
+check = "CI8"
+reason = "new repository; the default-branch ruleset that requires `gate` waits for the owner"

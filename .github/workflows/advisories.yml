@@ -1,0 +1,17 @@
+# SEC2 of https://github.com/faberline/aw/blob/main/docs/standards/security.md
+# A daily check for new advisories on the default branch. One short job.
+name: advisories
+
+on:
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  advisories:
+    permissions:
+      contents: read
+      issues: write
+    uses: faberline/aw/.github/workflows/advisories.yml@f93b0079e84df30764545bc1c8e0cec89cc4bba0

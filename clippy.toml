@@ -1,0 +1,2 @@
+# Clippy settings of this repository. The defaults apply.
+# The lint levels are in Cargo.toml, `[lints.clippy]`.
