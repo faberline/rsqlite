@@ -1,0 +1,280 @@
+//! The parser of statements: tokens into a syntax tree.
+
+use super::ast::Statement;
+use super::token::{tokenize_statement, Spanned, Token};
+use crate::error::{Error, Result};
+
+/// The words that cannot be a name without quote marks.
+const RESERVED: [&str; 58] = [
+    "ADD",
+    "ALL",
+    "ALTER",
+    "AND",
+    "AS",
+    "AUTOINCREMENT",
+    "BETWEEN",
+    "CASE",
+    "CHECK",
+    "COLLATE",
+    "COMMIT",
+    "CONSTRAINT",
+    "CREATE",
+    "DEFAULT",
+    "DEFERRABLE",
+    "DELETE",
+    "DISTINCT",
+    "DROP",
+    "ELSE",
+    "ESCAPE",
+    "EXCEPT",
+    "EXISTS",
+    "FOREIGN",
+    "FROM",
+    "GROUP",
+    "HAVING",
+    "IN",
+    "INDEX",
+    "INSERT",
+    "INTERSECT",
+    "INTO",
+    "IS",
+    "ISNULL",
+    "JOIN",
+    "LIMIT",
+    "NOT",
+    "NOTHING",
+    "NOTNULL",
+    "NULL",
+    "ON",
+    "OR",
+    "ORDER",
+    "PRIMARY",
+    "REFERENCES",
+    "RETURNING",
+    "SELECT",
+    "SET",
+    "TABLE",
+    "THEN",
+    "TO",
+    "TRANSACTION",
+    "UNION",
+    "UNIQUE",
+    "UPDATE",
+    "USING",
+    "VALUES",
+    "WHEN",
+    "WHERE",
+];
+
+/// The statements that SQLite has and rsqlite does not.
+const OTHER_STATEMENTS: [&str; 14] = [
+    "ALTER",
+    "ANALYZE",
+    "ATTACH",
+    "DETACH",
+    "DROP",
+    "EXPLAIN",
+    "PRAGMA",
+    "REINDEX",
+    "RELEASE",
+    "REPLACE",
+    "SAVEPOINT",
+    "VACUUM",
+    "VALUES",
+    "WITH",
+];
+
+pub(super) fn unsupported(feature: &str) -> Error {
+    Error::Unsupported(feature.to_string())
+}
+
+pub(super) fn is_reserved(word: &str) -> bool {
+    RESERVED.iter().any(|r| word.eq_ignore_ascii_case(r))
+}
+
+/// The parser of one statement.
+pub(super) struct Parser<'a> {
+    pub(super) sql: &'a str,
+    pub(super) tokens: Vec<Spanned>,
+    pub(super) at: usize,
+}
+
+impl Parser<'_> {
+    pub(super) fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.at).map(|t| &t.token)
+    }
+
+    /// Go `count` tokens forward, and not past the end.
+    pub(super) fn advance(&mut self, count: usize) {
+        self.at = (self.at + count).min(self.tokens.len());
+    }
+
+    /// True if the token `ahead` tokens after the next one is the keyword.
+    pub(super) fn keyword_at(&self, ahead: usize, word: &str) -> bool {
+        let token = self.tokens.get(self.at + ahead).map(|t| &t.token);
+        matches!(token, Some(Token::Word(w)) if w.eq_ignore_ascii_case(word))
+    }
+
+    pub(super) fn at_keyword(&self, word: &str) -> bool {
+        self.keyword_at(0, word)
+    }
+
+    pub(super) fn at_any_keyword(&self, words: &[&str]) -> bool {
+        words.iter().any(|word| self.at_keyword(word))
+    }
+
+    /// Take the keyword if it is the next token.
+    pub(super) fn keyword(&mut self, word: &str) -> bool {
+        let hit = self.at_keyword(word);
+        self.advance(usize::from(hit));
+        hit
+    }
+
+    pub(super) fn at_symbol(&self, symbol: &str) -> bool {
+        matches!(self.peek(), Some(Token::Symbol(s)) if *s == symbol)
+    }
+
+    /// Take the symbol if it is the next token.
+    pub(super) fn symbol(&mut self, symbol: &str) -> bool {
+        let hit = self.at_symbol(symbol);
+        self.advance(usize::from(hit));
+        hit
+    }
+
+    /// The SQL text of the token with the index `index`.
+    pub(super) fn token_text(&self, index: usize) -> &str {
+        let token = &self.tokens[index];
+        &self.sql[token.start..token.end]
+    }
+
+    /// The error for the next token, with the words of SQLite.
+    pub(super) fn syntax_error(&self) -> Error {
+        if self.at < self.tokens.len() {
+            let text = self.token_text(self.at);
+            return Error::Syntax(format!("near \"{text}\": syntax error"));
+        }
+        Error::Syntax("incomplete input".to_string())
+    }
+
+    pub(super) fn expect_keyword(&mut self, word: &str) -> Result<()> {
+        if self.keyword(word) {
+            return Ok(());
+        }
+        Err(self.syntax_error())
+    }
+
+    pub(super) fn expect_symbol(&mut self, symbol: &str) -> Result<()> {
+        if self.symbol(symbol) {
+            return Ok(());
+        }
+        Err(self.syntax_error())
+    }
+
+    /// The error "unsupported" if the next token is one of the keywords.
+    pub(super) fn reject(&self, words: &[&str], feature: &str) -> Result<()> {
+        if self.at_any_keyword(words) {
+            return Err(unsupported(feature));
+        }
+        Ok(())
+    }
+
+    /// True if the next token can be a name.
+    pub(super) fn at_name(&self) -> bool {
+        match self.peek() {
+            Some(Token::Word(w)) => !is_reserved(w),
+            Some(Token::Quoted(_)) => true,
+            _ => false,
+        }
+    }
+
+    /// Take a name: a word that is not reserved, or a quoted name.
+    pub(super) fn name(&mut self) -> Result<String> {
+        let name = match self.peek() {
+            Some(Token::Word(word)) if !is_reserved(word) => word.clone(),
+            Some(Token::Quoted(name)) => name.clone(),
+            _ => return Err(self.syntax_error()),
+        };
+        self.advance(1);
+        Ok(name)
+    }
+
+    /// Take the name of a table. A schema name before it is not supported.
+    pub(super) fn table_name(&mut self) -> Result<String> {
+        let name = self.name()?;
+        if self.at_symbol(".") {
+            return Err(unsupported("a schema name before a table name"));
+        }
+        Ok(name)
+    }
+
+    fn statement(&mut self) -> Result<Statement> {
+        if self.keyword("SELECT") {
+            return self.select().map(Statement::Select);
+        }
+        if self.keyword("CREATE") {
+            return self.create_table().map(Statement::CreateTable);
+        }
+        if self.keyword("INSERT") {
+            return self.insert().map(Statement::Insert);
+        }
+        if self.keyword("DELETE") {
+            return self.delete().map(Statement::Delete);
+        }
+        if self.keyword("UPDATE") {
+            return self.update().map(Statement::Update);
+        }
+        if self.keyword("BEGIN") {
+            let _ = self.keyword("DEFERRED") || self.keyword("IMMEDIATE");
+            let _ = self.keyword("EXCLUSIVE");
+            let _ = self.keyword("TRANSACTION");
+            return Ok(Statement::Begin);
+        }
+        if self.keyword("COMMIT") || self.keyword("END") {
+            let _ = self.keyword("TRANSACTION");
+            return Ok(Statement::Commit);
+        }
+        if self.keyword("ROLLBACK") {
+            let _ = self.keyword("TRANSACTION");
+            self.reject(&["TO"], "ROLLBACK TO a savepoint")?;
+            return Ok(Statement::Rollback);
+        }
+        if self.at_any_keyword(&OTHER_STATEMENTS) {
+            let word = self.token_text(self.at).to_ascii_uppercase();
+            return Err(unsupported(&format!("the statement {word}")));
+        }
+        Err(self.syntax_error())
+    }
+}
+
+/// Parse the first statement of `sql` at or after the byte `from`. Returns
+/// the statement and the byte after it. Returns `None` when only white space,
+/// comments and `;` are left.
+pub fn parse_statement(sql: &str, mut from: usize) -> Result<Option<(Statement, usize)>> {
+    loop {
+        let (tokens, next) = tokenize_statement(sql, from)?;
+        if tokens.is_empty() && next >= sql.len() {
+            return Ok(None);
+        }
+        from = next;
+        if tokens.is_empty() {
+            continue;
+        }
+        let mut parser = Parser { sql, tokens, at: 0 };
+        let statement = parser.statement()?;
+        if parser.peek().is_some() {
+            return Err(parser.syntax_error());
+        }
+        return Ok(Some((statement, next)));
+    }
+}
+
+/// Parse all statements of `sql`.
+pub fn parse(sql: &str) -> Result<Vec<Statement>> {
+    let mut statements = Vec::new();
+    let mut from = 0;
+    while let Some((statement, next)) = parse_statement(sql, from)? {
+        statements.push(statement);
+        from = next;
+    }
+    Ok(statements)
+}
