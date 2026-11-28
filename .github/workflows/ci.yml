@@ -51,6 +51,9 @@ jobs:
         with:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      # The reference sqlite3 of the differential tests: a pinned official
+      # download with a checksum check. See scripts/sqlite3-reference.env.
+      - run: sh scripts/fetch-sqlite3.sh
       - run: cargo test --workspace --locked
 
   gate:
