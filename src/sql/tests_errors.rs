@@ -334,3 +334,27 @@ fn aggregate_errors() {
     assert_eq!(unsupported("SELECT max(a, b) FROM t"), "the function max()");
     assert_eq!(unsupported("SELECT abs(a) FROM t"), "the function abs()");
 }
+
+#[test]
+fn aggregate_argument_errors() {
+    let wrong = |sql: &str| match parse(sql).unwrap_err() {
+        Error::Sql(message) => message,
+        other => panic!("{sql}: {other:?}"),
+    };
+    assert_eq!(
+        wrong("SELECT sum(*) FROM t"),
+        "wrong number of arguments to function sum()"
+    );
+    assert_eq!(
+        wrong("SELECT sum() FROM t"),
+        "wrong number of arguments to function sum()"
+    );
+    assert_eq!(
+        wrong("SELECT count(a, b) FROM t"),
+        "wrong number of arguments to function count()"
+    );
+    assert_eq!(
+        wrong("SELECT sum(a, b) FROM t"),
+        "wrong number of arguments to function sum()"
+    );
+}

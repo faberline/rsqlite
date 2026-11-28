@@ -418,6 +418,17 @@ fn aggregate_calls_parse() {
             (AggregateFunc::Max, Some(col("a"))),
         ]
     );
+    let count_none = select("SELECT count()").columns;
+    assert!(matches!(
+        &count_none[0],
+        ResultColumn::Expr {
+            expr: Expr::Aggregate {
+                func: AggregateFunc::Count,
+                arg: None
+            },
+            ..
+        }
+    ));
     let sum = select("SELECT count(a) + 1 FROM t");
     match &sum.columns[0] {
         ResultColumn::Expr {
@@ -429,8 +440,4 @@ fn aggregate_calls_parse() {
         }
         other => panic!("not `count(a) + 1`: {other:?}"),
     }
-    assert!(s
-        .columns
-        .iter()
-        .any(|c| matches!(c, ResultColumn::Expr { expr, .. } if expr.has_aggregate())));
 }

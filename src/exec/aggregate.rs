@@ -1,7 +1,7 @@
 //! The aggregate functions: one accumulator for each call of a `SELECT`.
 //! They follow the rules of SQLite 3.54.1.
 
-use super::arith::to_number;
+use super::arith::to_real;
 use super::compare::compare_values;
 use crate::error::{Error, Result};
 use crate::sql::AggregateFunc;
@@ -122,12 +122,9 @@ impl Accumulator {
                     self.start_real();
                 }
                 // A text or a blob gives the number at its start.
-                let real = match to_number(value) {
-                    Some(Value::Integer(i)) => i as f64,
-                    Some(Value::Real(r)) => r,
-                    _ => 0.0,
-                };
-                self.add_real(real);
+                if let Some(real) = to_real(value) {
+                    self.add_real(real);
+                }
             }
         }
     }
