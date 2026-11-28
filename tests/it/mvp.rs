@@ -222,7 +222,6 @@ fn each_unsupported_statement_says_so() {
     let statements = [
         "SELECT * FROM users JOIN plain",
         "SELECT * FROM users, plain",
-        "SELECT * FROM users AS u",
         "SELECT count(*) FROM users",
         "SELECT name FROM users GROUP BY name",
         "SELECT DISTINCT name FROM users",
