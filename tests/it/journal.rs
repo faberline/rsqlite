@@ -356,7 +356,10 @@ fn a_journal_with_a_missing_master_is_removed_without_a_rollback() {
 fn a_journal_with_an_existing_master_is_put_back() {
     let dir = TempDir::new("journal-master-there");
     let (db, base, _) = crashed_database(&dir);
-    let old_state = reference_state(&db);
+    // The state before the crash comes from a copy of the old file.
+    let before = dir.file("before.db");
+    std::fs::write(&before, &base).unwrap();
+    let old_state = reference_state(&before);
     let master = dir.file("a.db-master");
     std::fs::write(&master, b"x").unwrap();
     let journal = dir.file("a.db-journal");
