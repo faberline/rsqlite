@@ -1,0 +1,64 @@
+//! `CREATE TABLE`: a new table B-tree and its row in the schema table.
+
+use crate::btree::{insert_row, max_rowid, TablePage};
+use crate::error::{Error, Result};
+use crate::format::encode_record;
+use crate::schema::{read_schema, ObjectKind, SCHEMA_ROOT_PAGE};
+use crate::sql::CreateTable;
+use crate::storage::Pager;
+use crate::value::Value;
+
+/// Run a `CREATE TABLE`.
+pub(crate) fn run_create_table(pager: &mut Pager, create: &CreateTable) -> Result<()> {
+    let name = &create.name;
+    let reserved = name
+        .get(..7)
+        .is_some_and(|start| start.eq_ignore_ascii_case("sqlite_"));
+    if reserved {
+        let message = format!("object name reserved for internal use: {name}");
+        return Err(Error::Sql(message));
+    }
+    let entries = read_schema(pager)?;
+    for entry in entries.iter().filter(|e| e.name.eq_ignore_ascii_case(name)) {
+        match entry.kind {
+            ObjectKind::Table | ObjectKind::View if create.if_not_exists => return Ok(()),
+            ObjectKind::Table => return Err(Error::Sql(format!("table {name} already exists"))),
+            ObjectKind::View => return Err(Error::Sql(format!("view {name} already exists"))),
+            ObjectKind::Index => {
+                let message = format!("there is already an index named {name}");
+                return Err(Error::Sql(message));
+            }
+            // A trigger and a table can have the same name.
+            ObjectKind::Trigger => {}
+        }
+    }
+    for (index, column) in create.columns.iter().enumerate() {
+        let same = |other: &String| other.eq_ignore_ascii_case(&column.name);
+        if create.columns[..index].iter().any(|c| same(&c.name)) {
+            let message = format!("duplicate column name: {}", column.name);
+            return Err(Error::Sql(message));
+        }
+    }
+    // rsqlite cannot keep these parts correct in an INSERT, so it does not
+    // make a table that has them.
+    let limits = create.read_limits.iter().chain(&create.write_limits);
+    if let Some(limit) = limits.into_iter().next() {
+        return Err(Error::Unsupported(limit.clone()));
+    }
+
+    let root = pager.allocate_page()?;
+    let (size, usable) = (pager.header().page_size as usize, pager.usable_size());
+    let empty = TablePage::Leaf(Vec::new()).encode(root, size, usable);
+    pager.write_page(root, empty.unwrap_or_default())?;
+    let text = |text: &str| Value::Text(text.to_string());
+    let row = [
+        text("table"),
+        text(name),
+        text(name),
+        Value::Integer(i64::from(root)),
+        text(&create.sql),
+    ];
+    let rowid = max_rowid(pager, SCHEMA_ROOT_PAGE)?.map_or(1, |max| max + 1);
+    insert_row(pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row))?;
+    pager.change_schema_cookie()
+}

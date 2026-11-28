@@ -6,7 +6,7 @@ use crate::storage::Pager;
 
 /// The largest depth of a B-tree. A tree of this depth holds more rows than a
 /// database file can hold, so a deeper path means a cycle of pages.
-const MAX_DEPTH: usize = 20;
+pub(super) const MAX_DEPTH: usize = 20;
 
 struct Frame {
     page: TablePage,

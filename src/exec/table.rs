@@ -14,6 +14,8 @@ pub(crate) struct Column {
     /// The default value with the affinity of the column. `None` when the
     /// default is an expression, which rsqlite does not calculate.
     pub(crate) default: Option<Value>,
+    /// The column has `NOT NULL`.
+    pub(crate) not_null: bool,
 }
 
 /// A table that a statement can read.
@@ -24,6 +26,9 @@ pub(crate) struct Table {
     pub(crate) columns: Vec<Column>,
     /// The column that is another name of the rowid.
     pub(crate) rowid_alias: Option<usize>,
+    /// The error that a change to the table gives. `None` for a table that
+    /// rsqlite can change.
+    pub(crate) write_error: Option<Error>,
 }
 
 fn unsupported(feature: &str) -> Error {
@@ -36,6 +41,7 @@ fn schema_table(name: &str) -> Table {
         name: name.to_string(),
         affinity,
         default: Some(Value::Null),
+        not_null: false,
     };
     Table {
         name: name.to_string(),
@@ -48,6 +54,7 @@ fn schema_table(name: &str) -> Table {
             column("sql", Affinity::Text),
         ],
         rowid_alias: None,
+        write_error: Some(Error::Sql(format!("table {name} may not be modified"))),
     }
 }
 
@@ -86,13 +93,34 @@ impl Table {
                 }
                 ColumnDefault::Expression => None,
             },
+            not_null: column.not_null,
         });
+        // rsqlite does not change an index and does not run a trigger.
+        let extra = entries.iter().find(|other| {
+            other.kind != ObjectKind::Table && other.table_name.eq_ignore_ascii_case(&entry.name)
+        });
+        let limit = match (create.write_limits.first(), extra) {
+            (Some(limit), _) => Some(limit.clone()),
+            (None, Some(other)) if other.kind == ObjectKind::Index => Some("an index".to_string()),
+            (None, Some(_)) => Some("a trigger".to_string()),
+            (None, None) => None,
+        };
         Ok(Table {
             name: entry.name.clone(),
             root_page: entry.root_page,
             columns: columns.collect(),
             rowid_alias: create.rowid_alias,
+            write_error: limit
+                .map(|limit| unsupported(&format!("a change to a table with {limit}"))),
         })
+    }
+
+    /// The error for a table that rsqlite cannot change.
+    pub(crate) fn check_writable(&self) -> Result<()> {
+        match &self.write_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
     }
 
     /// The index of the column `name`. The case of ASCII letters is ignored.
@@ -187,6 +215,33 @@ mod tests {
         // A record with more values than the table has columns.
         let long = vec![Value::Null; 5];
         assert_eq!(table.row(1, long).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_table_that_rsqlite_cannot_change() {
+        let table = entry(
+            ObjectKind::Table,
+            "t",
+            2,
+            Some("CREATE TABLE t(a NOT NULL)"),
+        );
+        let mut index = entry(ObjectKind::Index, "i", 3, Some("CREATE INDEX i ON t(a)"));
+        index.table_name = "T".into();
+        let mut trigger = entry(ObjectKind::Trigger, "tr", 0, None);
+        trigger.table_name = "t".into();
+        let other = entry(ObjectKind::Table, "o", 4, Some("CREATE TABLE o(a)"));
+        let plain = Table::find(&[other.clone(), table.clone()], "t").unwrap();
+        assert!(plain.columns[0].not_null);
+        assert_eq!(plain.check_writable(), Ok(()));
+        for (extra, limit) in [(index, "an index"), (trigger, "a trigger")] {
+            let found = Table::find(&[other.clone(), table.clone(), extra], "t").unwrap();
+            let error = unsupported(&format!("a change to a table with {limit}"));
+            assert_eq!(found.check_writable(), Err(error));
+        }
+        let unique = entry(ObjectKind::Table, "u", 2, Some("CREATE TABLE u(a UNIQUE)"));
+        assert!(find(unique).unwrap().check_writable().is_err());
+        let schema = Table::find(&[], "sqlite_schema").unwrap();
+        assert!(schema.check_writable().is_err());
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::error::{Error, Result};
-use crate::exec::{number_to_text, run_select, QueryResult};
+use crate::exec::{number_to_text, run_create_table, run_insert, run_select, QueryResult};
 use crate::sql::{parse_statement, Statement};
 use crate::storage::{Pager, Storage};
 use crate::value::Value;
@@ -41,7 +41,9 @@ impl Database {
     /// Run the statements in `sql` and give the rows of the last `SELECT`.
     ///
     /// The result has no columns and no rows when `sql` has no `SELECT`.
-    /// At this time, `SELECT` is the only statement that runs.
+    /// `CREATE TABLE` and `INSERT` change the database. Each of them is one
+    /// transaction: when the statement gives an error, it changes nothing.
+    /// The statements before it stay.
     pub fn query(&mut self, sql: &str) -> Result<QueryResult> {
         let mut result = QueryResult {
             columns: Vec::new(),
@@ -51,15 +53,31 @@ impl Database {
         let mut from = 0;
         while let Some((statement, next)) = parse_statement(sql, from)? {
             from = next;
-            result = match statement {
-                Statement::Select(select) => run_select(&mut self.pager, &select)?,
+            match statement {
+                Statement::Select(select) => result = run_select(&mut self.pager, &select)?,
+                Statement::CreateTable(create) => {
+                    self.change(|pager| run_create_table(pager, &create))?
+                }
+                Statement::Insert(insert) => self.change(|pager| run_insert(pager, &insert))?,
                 _ => {
-                    let feature = "a statement that is not SELECT";
+                    let feature = "DELETE, UPDATE and the transaction statements";
                     return Err(Error::Unsupported(feature.to_string()));
                 }
             };
         }
         Ok(result)
+    }
+
+    /// Run one statement that changes the database, as one transaction.
+    fn change(&mut self, run: impl FnOnce(&mut Pager) -> Result<()>) -> Result<()> {
+        self.pager.begin()?;
+        match run(&mut self.pager) {
+            Ok(()) => self.pager.commit(),
+            Err(error) => {
+                self.pager.rollback();
+                Err(error)
+            }
+        }
     }
 }
 

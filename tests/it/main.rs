@@ -9,3 +9,4 @@ mod pager;
 mod reference;
 mod schema;
 mod select;
+mod write;
