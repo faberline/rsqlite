@@ -23,7 +23,8 @@ pub struct Database {
 }
 
 impl Database {
-    /// Open the database file at `path`. The file must exist.
+    /// Open the database file at `path`. A file that does not exist is an
+    /// empty database.
     pub fn open(path: impl AsRef<Path>) -> Result<Database> {
         Ok(Database {
             pager: Pager::open(path)?,
@@ -46,6 +47,7 @@ impl Database {
             columns: Vec::new(),
             rows: Vec::new(),
         };
+        self.pager.refresh()?;
         let mut from = 0;
         while let Some((statement, next)) = parse_statement(sql, from)? {
             from = next;
@@ -81,7 +83,10 @@ mod tests {
     fn storage_that_is_not_a_database_does_not_open() {
         let storage = MemStorage::new(vec![7; 4096]);
         assert!(Database::from_storage(Box::new(storage)).is_err());
-        assert!(Database::open("/nonexistent/rsqlite/no.db").is_err());
+        // A file that does not exist is an empty database.
+        let mut absent = Database::open("/nonexistent/rsqlite/no.db").unwrap();
+        let rows = absent.query("SELECT name FROM sqlite_schema").unwrap().rows;
+        assert!(rows.is_empty());
     }
 
     #[test]

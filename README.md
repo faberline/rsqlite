@@ -9,8 +9,9 @@ the product.
 ## Status
 
 The work on the first version (the MVP) is in progress. The crate reads a
-database file and runs `SELECT` on one table. It cannot change a database
-yet. The version is `0.0.0` and the crate is not published.
+database file and runs `SELECT` on one table. The pager can change pages in
+a transaction, and no SQL statement changes a database yet. The version is
+`0.0.0` and the crate is not published.
 
 What exists:
 
@@ -31,6 +32,16 @@ What exists:
   The text of a real number and the comparison of values are the same as in
   the reference version. A view, a virtual table and a table
   `WITHOUT ROWID` give the error "unsupported".
+- Page writes in a transaction: `Pager::begin`, `write_page`,
+  `allocate_page`, `free_page`, `commit` and `rollback`. A commit first
+  writes the old pages to a rollback journal, the file `<database>-journal`,
+  in the format of the reference version. When a process stops in a commit,
+  the next open puts the old pages back. The reference version also puts back
+  a journal that `rsqlite` left, and `rsqlite` puts back a journal that the
+  reference version left. Tests stop a commit at each step and examine the
+  file.
+- A file that does not exist opens as an empty database. The first commit
+  makes the file.
 - The differential test harness. It runs SQL in the `sqlite3` program of the
   reference version and gives the result to a test.
 
@@ -61,9 +72,16 @@ This goal is a draft. The owner can change it.
 - In a `SELECT`: no join, no subquery, no function, no aggregate, no
   arithmetic, no `LIKE`, `IN` or `BETWEEN`, no `GROUP BY`, no `DISTINCT`, and
   no use of an index.
-- No write path, no journal and no write-ahead log (WAL). A database with a WAL
-  file that is not empty does not open.
-- No locks and no access from more than one process.
+- No write-ahead log (WAL). A database with a WAL file that is not empty does
+  not open. A database in WAL mode and a database with auto-vacuum are
+  read-only.
+- A journal that names a master journal (a transaction on more than one
+  database file) is put back without a check of the master journal.
+- The write lock is not the lock of the reference version. A transaction of
+  `rsqlite` locks the whole file with `flock`. The `sqlite3` program uses
+  other locks, and on Linux it does not see this lock. Do not use `rsqlite`
+  and `sqlite3` on one database file at the same time. A reader in `rsqlite`
+  takes no lock.
 
 The first milestone, `rsqlite@0.1.0`, is the MVP: read a database file that
 SQLite 3.54.1 wrote, `SELECT` with `WHERE`, `ORDER BY` and `LIMIT` by a full

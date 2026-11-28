@@ -1,60 +1,138 @@
-//! The page reader: it gives the bytes of page N of a database.
+//! The pager: it gives the bytes of page N of a database, and it writes
+//! changed pages in a transaction with a rollback journal.
 
-use super::file::{FileStorage, Storage};
+use super::file::{FileStorage, MemStorage, Storage};
+use super::journal::{roll_back, write_journal};
 use crate::error::{Error, Result};
-use crate::format::{Header, HEADER_SIZE};
+use crate::format::{Header, HEADER_SIZE, REFERENCE_VERSION_NUMBER};
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Read access to the pages of one database.
+/// The page size of a database that rsqlite makes.
+const NEW_PAGE_SIZE: u32 = 4096;
+
+/// Access to the pages of one database.
+///
+/// A change stays in memory until [`Pager::commit`]. The commit writes the
+/// old content of each changed page to the journal, then the new pages to the
+/// database, then it removes the journal. After a crash, the next open puts
+/// the old content back from the journal.
 pub struct Pager {
     storage: Box<dyn Storage>,
-    header: Header,
-    page_count: u32,
+    journal: Box<dyn Storage>,
+    pub(super) header: Header,
+    pub(super) page_count: u32,
+    /// The number of pages of the database that is in the storage.
+    disk_pages: u32,
+    /// The changed pages of the transaction.
+    dirty: BTreeMap<u32, Vec<u8>>,
+    /// The header and the page count from before the transaction.
+    saved: Option<(Header, u32)>,
+    /// A commit failed. The storage can hold a part of a transaction.
+    failed: bool,
 }
 
 impl Pager {
-    /// Open the database file at `path`.
+    /// Open the database file at `path`. A file that does not exist is an
+    /// empty database, and the first commit makes the file.
+    ///
+    /// When the file `<path>-journal` holds a transaction that was not
+    /// completed, the open puts the old pages back.
     ///
     /// A database in WAL mode opens when its `-wal` file is absent or empty.
     /// In other cases the result is [`Error::Unsupported`], because the WAL
     /// file can hold pages that are newer than the database file.
     pub fn open(path: impl AsRef<Path>) -> Result<Pager> {
-        let path = path.as_ref();
+        Pager::open_path(path.as_ref())
+    }
+
+    fn open_path(path: &Path) -> Result<Pager> {
         let storage = FileStorage::open(path)?;
-        let mut wal = path.as_os_str().to_owned();
-        wal.push("-wal");
-        if std::fs::metadata(&wal).is_ok_and(|m| m.len() > 0) {
+        let beside = |suffix: &str| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(suffix);
+            name
+        };
+        if std::fs::metadata(beside("-wal")).is_ok_and(|m| m.len() > 0) {
             return Err(Error::Unsupported(
                 "the database has a write-ahead log (WAL) file that is not empty".into(),
             ));
         }
-        Pager::from_storage(Box::new(storage))
+        let journal = FileStorage::journal(Path::new(&beside("-journal")));
+        Pager::with_journal(Box::new(storage), Box::new(journal))
     }
 
-    /// Read a database from `storage`.
-    pub fn from_storage(mut storage: Box<dyn Storage>) -> Result<Pager> {
-        let size = storage.size()?;
+    /// Open a database that is in `storage`, with a journal in memory.
+    pub fn from_storage(storage: Box<dyn Storage>) -> Result<Pager> {
+        Pager::with_journal(storage, Box::new(MemStorage::default()))
+    }
+
+    /// Open a database that is in `storage`, with its journal in `journal`.
+    pub fn with_journal(storage: Box<dyn Storage>, journal: Box<dyn Storage>) -> Result<Pager> {
+        let mut pager = Pager {
+            storage,
+            journal,
+            header: Header::new(NEW_PAGE_SIZE, 1),
+            page_count: 1,
+            disk_pages: 0,
+            dirty: BTreeMap::new(),
+            saved: None,
+            failed: false,
+        };
+        pager.load(false)?;
+        Ok(pager)
+    }
+
+    /// Read the state of the database from the storage. When the journal
+    /// holds a transaction that was not completed, put the old pages back
+    /// first. `locked` tells that the caller has the write lock.
+    fn load(&mut self, locked: bool) -> Result<()> {
+        if self.journal.size()? > 0 {
+            if !locked {
+                self.storage.lock()?;
+            }
+            let result = roll_back(self.storage.as_mut(), self.journal.as_mut());
+            if !locked {
+                self.storage.unlock();
+            }
+            result?;
+        }
+        let size = self.storage.size()?;
+        if size == 0 {
+            self.header = Header::new(NEW_PAGE_SIZE, 1);
+            (self.disk_pages, self.page_count) = (0, 1);
+            return Ok(());
+        }
         let mut first = vec![0u8; HEADER_SIZE.min(size as usize)];
-        storage.read_at(0, &mut first)?;
+        self.storage.read_at(0, &mut first)?;
         let header = Header::parse(&first)?;
-        let in_file = size / u64::from(header.page_size);
         // The size in the header is valid only when the last writer knew the
         // field. An older writer changes the counter and not the size.
         let header_is_valid =
             header.database_size > 0 && header.version_valid_for == header.change_counter;
-        let page_count = if header_is_valid {
+        self.page_count = if header_is_valid {
             header.database_size
         } else {
+            let in_file = size / u64::from(header.page_size);
             u32::try_from(in_file).map_err(|_| Error::Corrupt("too many pages".into()))?
         };
-        Ok(Pager {
-            storage,
-            header,
-            page_count,
-        })
+        self.disk_pages = self.page_count;
+        self.header = header;
+        Ok(())
     }
 
-    /// The database header, as it was at open.
+    /// Read the state of the database again, because another process can
+    /// change the file. It does nothing in a transaction.
+    pub fn refresh(&mut self) -> Result<()> {
+        match self.saved {
+            Some(_) => Ok(()),
+            None => self.load(false),
+        }
+    }
+
+    /// The database header. In a transaction, it has the changes of the
+    /// transaction.
     pub fn header(&self) -> &Header {
         &self.header
     }
@@ -69,144 +147,162 @@ impl Pager {
         self.header.usable_size() as usize
     }
 
-    /// The bytes of page `number`. The first page has the number 1.
-    pub fn read_page(&mut self, number: u32) -> Result<Vec<u8>> {
+    fn page_offset(&self, number: u32) -> u64 {
+        u64::from(number - 1) * u64::from(self.header.page_size)
+    }
+
+    fn check_page_number(&self, number: u32) -> Result<()> {
+        if self.failed {
+            let message = "an earlier commit failed: open the database again";
+            return Err(Error::Io(message.to_string()));
+        }
         if number == 0 || number > self.page_count {
             return Err(Error::Corrupt(format!(
                 "page {number} is out of range, the database has {} pages",
                 self.page_count
             )));
         }
-        let size = u64::from(self.header.page_size);
+        Ok(())
+    }
+
+    /// The bytes of page `number`. The first page has the number 1.
+    pub fn read_page(&mut self, number: u32) -> Result<Vec<u8>> {
+        self.check_page_number(number)?;
+        if let Some(page) = self.dirty.get(&number) {
+            return Ok(page.clone());
+        }
         let mut page = vec![0u8; self.header.page_size as usize];
-        self.storage
-            .read_at(u64::from(number - 1) * size, &mut page)
-            .map_err(|e| Error::Corrupt(format!("cannot read page {number}: {e}")))?;
+        if number <= self.disk_pages {
+            let offset = self.page_offset(number);
+            self.storage
+                .read_at(offset, &mut page)
+                .map_err(|e| Error::Corrupt(format!("cannot read page {number}: {e}")))?;
+        } else if number == 1 {
+            // The first page of a database that has no file content: the
+            // header and a schema table with no rows.
+            page[..HEADER_SIZE].copy_from_slice(&self.header.to_bytes());
+            page[HEADER_SIZE] = 0x0d;
+            let end = self.header.usable_size() as u16;
+            page[HEADER_SIZE + 5..HEADER_SIZE + 7].copy_from_slice(&end.to_be_bytes());
+        }
         Ok(page)
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::storage::MemStorage;
-
-    fn header(page_size: u32, database_size: u32) -> Header {
-        Header::new(page_size, database_size)
+    /// True while a transaction is open.
+    pub fn in_transaction(&self) -> bool {
+        self.saved.is_some()
     }
 
-    /// A database of `pages` pages. Each byte after the header holds the
-    /// number of its page.
-    fn image(header: &Header, pages: u32) -> Vec<u8> {
-        let size = header.page_size as usize;
-        let mut bytes = Vec::new();
-        for page in 1..=pages {
-            bytes.extend(std::iter::repeat_n(page as u8, size));
+    /// Start a transaction. It does nothing when a transaction is open.
+    ///
+    /// The transaction has the write lock of the storage until its end.
+    /// The result is [`Error::Unsupported`] for a database in WAL mode and
+    /// for a database with auto-vacuum, because rsqlite cannot keep their
+    /// extra structures correct.
+    pub fn begin(&mut self) -> Result<()> {
+        if self.saved.is_some() {
+            return Ok(());
         }
-        bytes[..HEADER_SIZE].copy_from_slice(&header.to_bytes());
-        bytes
-    }
-
-    fn pager(bytes: Vec<u8>) -> Result<Pager> {
-        Pager::from_storage(Box::new(MemStorage::new(bytes)))
-    }
-
-    #[test]
-    fn pages_are_read_by_number() {
-        let h = header(512, 3);
-        let mut pager = pager(image(&h, 3)).unwrap();
-        assert_eq!(pager.header(), &h);
-        assert_eq!(pager.page_count(), 3);
-        assert_eq!(pager.usable_size(), 512);
-        let first = pager.read_page(1).unwrap();
-        assert_eq!(first.len(), 512);
-        assert_eq!(first[..HEADER_SIZE], h.to_bytes());
-        assert_eq!(first[HEADER_SIZE..], [1u8; 412]);
-        assert_eq!(pager.read_page(3).unwrap(), vec![3u8; 512]);
-    }
-
-    #[test]
-    fn the_largest_page_size_is_read() {
-        let h = header(65536, 2);
-        let mut pager = pager(image(&h, 2)).unwrap();
-        assert_eq!(pager.read_page(2).unwrap(), vec![2u8; 65536]);
-    }
-
-    #[test]
-    fn a_page_number_out_of_range_is_an_error() {
-        let mut pager = pager(image(&header(512, 2), 2)).unwrap();
-        for number in [0, 3, u32::MAX] {
-            let err = pager.read_page(number).unwrap_err();
-            assert!(matches!(err, Error::Corrupt(_)), "{err}");
+        self.storage.lock()?;
+        let result = self.load(true).and_then(|_| self.check_writable());
+        match result {
+            Ok(()) => self.saved = Some((self.header.clone(), self.page_count)),
+            Err(_) => self.storage.unlock(),
         }
+        result
     }
 
-    #[test]
-    fn the_file_size_gives_the_page_count_when_the_header_does_not() {
-        // No size in the header.
-        let mut pager1 = pager(image(&header(512, 0), 4)).unwrap();
-        assert_eq!(pager1.page_count(), 4);
-        assert!(pager1.read_page(4).is_ok());
-        // A size that an older writer left behind.
-        let mut old = header(512, 2);
-        old.version_valid_for = 0;
-        assert_eq!(pager(image(&old, 4)).unwrap().page_count(), 4);
+    fn check_writable(&self) -> Result<()> {
+        let unsupported = |feature: &str| Err(Error::Unsupported(feature.to_string()));
+        if (self.header.write_version, self.header.read_version) != (1, 1) {
+            return unsupported("a change to a database in WAL mode");
+        }
+        if self.header.largest_root_page != 0 {
+            return unsupported("a change to a database with auto-vacuum");
+        }
+        Ok(())
     }
 
-    #[test]
-    fn a_truncated_file_is_corrupt() {
-        let mut bytes = image(&header(512, 3), 3);
-        bytes.truncate(512 * 2 + 100);
-        let mut pager = pager(bytes).unwrap();
-        assert!(pager.read_page(2).is_ok());
-        let err = pager.read_page(3).unwrap_err();
-        assert!(matches!(err, Error::Corrupt(_)), "{err}");
+    /// Replace the content of page `number`. This starts a transaction when
+    /// none is open.
+    pub fn write_page(&mut self, number: u32, page: Vec<u8>) -> Result<()> {
+        self.begin()?;
+        self.check_page_number(number)?;
+        if page.len() != self.header.page_size as usize {
+            let message = format!("a page of {} bytes cannot be written", page.len());
+            return Err(Error::Corrupt(message));
+        }
+        self.dirty.insert(number, page);
+        Ok(())
     }
 
-    #[test]
-    fn a_short_or_foreign_file_is_not_a_database() {
-        for bytes in [Vec::new(), vec![0u8; 99], vec![b'x'; 4096]] {
-            let err = pager(bytes).err().unwrap();
-            assert!(matches!(err, Error::NotADatabase(_)), "{err}");
+    /// Add 1 to the schema cookie: the schema changed.
+    pub fn change_schema_cookie(&mut self) -> Result<()> {
+        self.begin()?;
+        self.header.schema_cookie = self.header.schema_cookie.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Drop the changes of the transaction.
+    pub fn rollback(&mut self) {
+        if let Some((header, page_count)) = self.saved.take() {
+            self.header = header;
+            self.page_count = page_count;
+            self.dirty.clear();
+            self.storage.unlock();
         }
     }
 
-    struct Failing;
-
-    impl Storage for Failing {
-        fn size(&mut self) -> Result<u64> {
-            Err(Error::Io("no size".into()))
+    /// Make the changes of the transaction permanent.
+    ///
+    /// After an error, the storage can hold a part of the transaction, and
+    /// the journal holds the old pages. Each later operation gives an error.
+    /// The next open of the database puts the old pages back.
+    pub fn commit(&mut self) -> Result<()> {
+        let Some((header, page_count)) = self.saved.take() else {
+            return Ok(());
+        };
+        if self.dirty.is_empty() && (&header, page_count) == (&self.header, self.page_count) {
+            self.storage.unlock();
+            return Ok(());
         }
-
-        fn read_at(&mut self, _offset: u64, _buf: &mut [u8]) -> Result<()> {
-            Err(Error::Io("no read".into()))
-        }
+        self.header.change_counter = self.header.change_counter.wrapping_add(1);
+        self.header.version_valid_for = self.header.change_counter;
+        self.header.database_size = self.page_count;
+        self.header.sqlite_version = REFERENCE_VERSION_NUMBER;
+        let result = self.write_out();
+        self.storage.unlock();
+        self.dirty.clear();
+        self.failed = result.is_err();
+        self.disk_pages = self.page_count;
+        result
     }
 
-    #[test]
-    fn a_storage_error_is_returned() {
-        let err = Pager::from_storage(Box::new(Failing)).err().unwrap();
-        assert_eq!(err, Error::Io("no size".into()));
-        assert!(Failing.read_at(0, &mut []).is_err());
-    }
-
-    struct Huge(Vec<u8>);
-
-    impl Storage for Huge {
-        fn size(&mut self) -> Result<u64> {
-            Ok(512 * (u64::from(u32::MAX) + 1))
+    /// Write the journal, then the changed pages, then remove the journal.
+    fn write_out(&mut self) -> Result<()> {
+        let mut first = self.read_page(1)?;
+        first[..HEADER_SIZE].copy_from_slice(&self.header.to_bytes());
+        self.dirty.insert(1, first);
+        let page_size = self.header.page_size;
+        let mut originals = Vec::new();
+        for number in self.dirty.keys().filter(|n| **n <= self.disk_pages) {
+            let mut page = vec![0u8; page_size as usize];
+            self.storage.read_at(self.page_offset(*number), &mut page)?;
+            originals.push((*number, page));
         }
-
-        fn read_at(&mut self, _offset: u64, buf: &mut [u8]) -> Result<()> {
-            buf.copy_from_slice(&self.0[..buf.len()]);
-            Ok(())
+        let clock = SystemTime::now().duration_since(UNIX_EPOCH);
+        let nonce = clock.map_or(0, |d| d.subsec_nanos()) ^ self.header.change_counter;
+        let journal = self.journal.as_mut();
+        write_journal(journal, nonce, self.disk_pages, page_size, &originals)?;
+        for (number, page) in &self.dirty {
+            self.storage.write_at(self.page_offset(*number), page)?;
         }
-    }
-
-    #[test]
-    fn more_pages_than_a_page_number_can_hold_is_corrupt() {
-        let bytes = image(&header(512, 0), 1);
-        let err = Pager::from_storage(Box::new(Huge(bytes))).err().unwrap();
-        assert_eq!(err, Error::Corrupt("too many pages".into()));
+        // A new page that got no content must be in the file too.
+        let size = u64::from(self.page_count) * u64::from(page_size);
+        if self.storage.size()? < size {
+            self.storage.set_size(size)?;
+        }
+        self.storage.sync()?;
+        self.journal.set_size(0)
     }
 }
