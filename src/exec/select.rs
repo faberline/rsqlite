@@ -306,11 +306,9 @@ mod tests {
         use crate::storage::MemStorage;
         let storage = MemStorage::new(Vec::new());
         let mut db = Database::from_storage(Box::new(storage)).unwrap();
-        db.execute(
-            "CREATE TABLE t(a, b); INSERT INTO t VALUES (1, 30), (2, 10), (3, 20), (4, NULL);",
-            &mut |_| {},
-        )
-        .unwrap();
+        db.query("CREATE TABLE t(a, b)").unwrap();
+        db.query("INSERT INTO t VALUES (1, 30), (2, 10), (3, 20), (4, NULL)")
+            .unwrap();
         let int = Value::Integer;
         let real = Value::Real;
         let cases: Vec<(&str, Vec<Vec<Value>>)> = vec![
@@ -364,6 +362,20 @@ mod tests {
         for (sql, rows) in cases {
             assert_eq!(db.query(sql).unwrap().rows, rows, "{sql}");
         }
+        // The plain paths of the executor: `*`, `WHERE`, `ORDER BY` by name,
+        // alias and position, and their errors.
+        for sql in [
+            "SELECT * FROM t",
+            "SELECT a FROM t WHERE a > 2 ORDER BY b DESC",
+            "SELECT a AS x FROM t ORDER BY x",
+            "SELECT a, b FROM t ORDER BY 2, a",
+            "SELECT * FROM t ORDER BY a LIMIT 2 OFFSET 1",
+            "SELECT a FROM t ORDER BY b + 1",
+        ] {
+            db.query(sql).unwrap();
+        }
+        assert!(db.query("SELECT a FROM t ORDER BY 5").is_err());
+        assert!(db.query("SELECT *").is_err());
         // Two extremes: the bare column takes the first row.
         assert_eq!(
             db.query("SELECT a, min(b), max(b) FROM t")
