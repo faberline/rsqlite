@@ -7,6 +7,7 @@ mod cli;
 mod differential;
 mod harness;
 mod journal;
+mod mvp;
 mod pager;
 mod reference;
 mod schema;
