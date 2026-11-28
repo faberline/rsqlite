@@ -8,59 +8,153 @@ the product.
 
 ## Status
 
-The work on the first version (the MVP) is in progress. The crate reads a
-database file and runs `SELECT` on one table. `CREATE TABLE`, `INSERT`,
-`DELETE` and `UPDATE` change a database, with transactions. The version is
-`0.0.0` and the crate is not published.
+The first version (the MVP, milestone `rsqlite@0.1.0`) is complete. The crate
+reads and writes database files of SQLite 3.54.1, runs the SQL in
+[Supported SQL](#supported-sql), and has a small command-line program. The
+version is `0.0.0`. The crate is not published and there is no release.
+
+The next milestone is `rsqlite@0.2.0`: indexes, joins, aggregates, more
+expressions, WAL, `VACUUM` and the file locks of SQLite. See the
+[issues](https://github.com/faberline/rsqlite/issues).
 
 What exists:
 
-- The parser of the database header, and a page reader that gives the bytes of
-  page N of a database file.
-- The decoder of varints and records: the bytes of one row into values.
-- The table B-tree reader: every row of a table in rowid order, with
-  overflow pages.
-- The schema reader: the tables, indexes, views and triggers of a database.
-- A coverage ratchet in CI. The line coverage baseline is in `aw.toml`.
-- The SQL tokenizer and parser for the statements of the first version:
-  `SELECT`, `CREATE TABLE`, `INSERT`, `DELETE`, `UPDATE`, `BEGIN`, `COMMIT`
-  and `ROLLBACK`. A feature that `rsqlite` does not have gives the error
-  "unsupported" with the name of the feature.
-- `SELECT` on one table by a full table scan: `Database::open` and
-  `Database::query`. A query has a list of result columns or `*`, `WHERE`
-  with comparisons, `AND`, `OR` and `NOT`, `ORDER BY`, `LIMIT` and `OFFSET`.
-  The text of a real number and the comparison of values are the same as in
-  the reference version. A view, a virtual table and a table
-  `WITHOUT ROWID` give the error "unsupported".
-- Page writes in a transaction: `Pager::begin`, `write_page`,
-  `allocate_page`, `free_page`, `commit` and `rollback`. A commit first
-  writes the old pages to a rollback journal, the file `<database>-journal`,
-  in the format of the reference version. When a process stops in a commit,
-  the next open puts the old pages back. The reference version also puts back
-  a journal that `rsqlite` left, and `rsqlite` puts back a journal that the
+- The file format: the database header, pages, varints, records, table
+  B-trees with overflow pages, the list of free pages and the schema table.
+  `rsqlite` opens a file that the reference version wrote, and the reference
+  version opens a file that `rsqlite` wrote.
+- Transactions with a rollback journal, the file `<database>-journal`, in the
+  format of the reference version. When a process stops in a commit, the next
+  open puts the old pages back. The reference version also puts back a
+  journal that `rsqlite` left, and `rsqlite` puts back a journal that the
   reference version left. Tests stop a commit at each step and examine the
   file.
-- A file that does not exist opens as an empty database. The first commit
+- The library: `Database::open`, `Database::query` and `Database::execute`.
+  A file that does not exist opens as an empty database. The first commit
   makes the file.
-- `CREATE TABLE` and `INSERT` through `Database::query`. Each statement is
-  one transaction: all of it is in the file, or none of it. `INSERT` has
-  `VALUES` with one or more rows, a column list, `DEFAULT VALUES`, constant
-  defaults, `NOT NULL`, an `INTEGER PRIMARY KEY` column and the column
-  affinity rules. The table B-tree grows by page splits. A large row uses
-  overflow pages. Tests examine each written file with `PRAGMA
-  integrity_check` of the reference version and compare the content with a
-  file that the reference version wrote from the same statements.
-- `DELETE` and `UPDATE` with `WHERE`, by a full table scan. `UPDATE` can
-  change the rowid. A table that loses all its rows gives its pages to the
-  list of free pages, and later rows use them again.
-- `BEGIN`, `COMMIT` (or `END`) and `ROLLBACK`. The changes of a transaction
-  are in the database file only after `COMMIT`. A statement that gives an
-  error in a transaction changes nothing, and the earlier statements of the
-  transaction stay.
 - The command-line program `rsqlite <database file> "<SQL>"`. See
   [Use](#use).
-- The differential test harness. It runs SQL in the `sqlite3` program of the
-  reference version and gives the result to a test.
+- The differential tests. See [Checked behaviour](#checked-behaviour).
+- A coverage ratchet in CI. The line coverage baseline is in `aw.toml`.
+
+## Supported SQL
+
+A statement text can have more than one statement, with `;` between them.
+
+- `SELECT` from one table, by a full table scan:
+  - Result columns: `*`, column names, constants, the rowid names `rowid`,
+    `_rowid_` and `oid`, and another name for a result column (`AS`).
+  - `SELECT` without `FROM`, for constants.
+  - `WHERE` with `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NOT`,
+    `IS NULL`, `IS NOT NULL`, `AND`, `OR`, `NOT` and parentheses. The
+    comparison of values of different types and the column affinity rules
+    are the rules of the reference version.
+  - `ORDER BY` with one or more terms, `ASC` and `DESC`, and a column number.
+  - `LIMIT n`, `LIMIT n OFFSET m` and `LIMIT m, n`.
+  - The tables `sqlite_schema` and `sqlite_master`.
+- `CREATE TABLE`, with `IF NOT EXISTS`: column types, `NOT NULL`, constant
+  defaults, an `INTEGER PRIMARY KEY` column and a `REFERENCES` clause.
+- `INSERT INTO ... VALUES` with one or more rows, a column list, and
+  `DEFAULT VALUES`. A row without a rowid gets the next rowid.
+- `DELETE FROM ... WHERE`.
+- `UPDATE ... SET ... WHERE`. It can change the rowid.
+- `BEGIN`, `COMMIT`, `END` and `ROLLBACK`. Without `BEGIN`, each statement is
+  one transaction. A statement that gives an error in a transaction changes
+  nothing, and the earlier statements of the transaction stay.
+- Constants: integers, real numbers, text, blobs (`x'00ff'`) and `NULL`.
+  The text of a real number is the text that the reference version prints.
+- Error messages for a table or column that does not exist, a syntax error,
+  a `NOT NULL` or rowid conflict, and a wrong use of a transaction are the
+  messages of the reference version.
+
+## Not supported
+
+Each statement of this list gives the error "unsupported" with the name of
+the feature, and changes nothing. The test
+`each_unsupported_statement_says_so` in `tests/it/mvp.rs` has one statement
+for each line. The number is the issue that adds the feature.
+
+- Indexes: `CREATE INDEX`, `UNIQUE`, a primary key that is not
+  `INTEGER PRIMARY KEY`, `WITHOUT ROWID`, and a change to a table that has
+  an index ([#26](https://github.com/faberline/rsqlite/issues/26)).
+- Joins and another name for a table in `FROM`
+  ([#27](https://github.com/faberline/rsqlite/issues/27)).
+- Aggregate functions, `GROUP BY`, `HAVING` and `DISTINCT`
+  ([#28](https://github.com/faberline/rsqlite/issues/28)).
+- Arithmetic, `||`, `LIKE`, `GLOB`, `IN`, `BETWEEN`, `CASE`, `CAST`, bound
+  parameters, all functions, `CHECK`, `COLLATE` and a default that is an
+  expression ([#29](https://github.com/faberline/rsqlite/issues/29)).
+- The write-ahead log and `PRAGMA`
+  ([#30](https://github.com/faberline/rsqlite/issues/30)).
+- `VACUUM` ([#31](https://github.com/faberline/rsqlite/issues/31)).
+- `DROP TABLE`, `ALTER TABLE`, a schema name before a table name (`main.t`),
+  `AUTOINCREMENT`, `CREATE TEMP TABLE` and `STRICT`
+  ([#34](https://github.com/faberline/rsqlite/issues/34)).
+- Subqueries, `UNION` and the other compound operators, `WITH`, views,
+  `CREATE TABLE ... AS SELECT` and `INSERT ... SELECT`
+  ([#35](https://github.com/faberline/rsqlite/issues/35)).
+- No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
+  `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER` and
+  `CREATE VIRTUAL TABLE`.
+
+A table that has an index, a trigger, a `UNIQUE` or `CHECK` constraint, a
+primary key that is not `INTEGER PRIMARY KEY`, `AUTOINCREMENT`, or a default
+that is an expression is read-only: `SELECT` reads it, and a change gives the
+error "unsupported". A database in WAL mode, a database with auto-vacuum and
+a database with UTF-16 text are read-only in the same way. A database with a
+WAL file that is not empty does not open.
+
+## Known differences from SQLite 3.54.1
+
+These are the differences in the features that `rsqlite` has.
+
+- **Locks.** A write transaction of `rsqlite` locks the whole file with
+  `flock`. A reader takes no lock. The reference version uses other locks,
+  and on Linux it does not see this lock. Do not use `rsqlite` and `sqlite3`
+  on one database file at the same time
+  ([#32](https://github.com/faberline/rsqlite/issues/32)).
+- **Master journal.** A journal that names a master journal (a transaction on
+  more than one database file) is put back without a check of the master
+  journal ([#32](https://github.com/faberline/rsqlite/issues/32)).
+- **Page layout.** The pages of a file that `rsqlite` wrote are valid, and
+  `PRAGMA integrity_check` of the reference version gives `ok`. They are not
+  byte-for-byte the pages that the reference version writes for the same
+  statements.
+- **File size.** `DELETE` does not merge pages that have few rows. A page
+  that loses all its rows goes to the list of free pages. The file can be
+  larger than the file that the reference version makes
+  ([#31](https://github.com/faberline/rsqlite/issues/31)).
+- **Memory.** A transaction keeps its changed pages in memory until `COMMIT`.
+- **`BEGIN IMMEDIATE` and `BEGIN EXCLUSIVE`** are the same as `BEGIN`: the
+  first change of the transaction takes the write lock.
+- **The largest rowid.** When the rowid 9223372036854775807 is in use, an
+  `INSERT` without a rowid gives the error "unsupported". The reference
+  version tries other rowids.
+- **`RETURNING`** gives a syntax error, not the error "unsupported".
+- **Foreign keys.** `rsqlite` keeps a `REFERENCES` clause in the schema and
+  does not enforce it. The reference version enforces it only after
+  `PRAGMA foreign_keys = ON`.
+- **Command-line program.** It has no options and no dot-commands. An error
+  message starts with `Error: `, and the `sqlite3` program adds other words
+  and a line number. The output of a `SELECT` is the default output of the
+  `sqlite3` program.
+
+## Checked behaviour
+
+The tests get the `sqlite3` program of the reference version from the
+official sqlite.org download and verify its checksum. They run the same SQL
+in `rsqlite` and in that program:
+
+- The MVP suite, `tests/it/mvp.rs`, has a table of cases. `rsqlite` runs each
+  case on its file and the reference program runs it on a twin file. The two
+  must give the same rows, or the two must refuse the case with the same
+  message. Then the reference program examines the file of `rsqlite` with
+  `PRAGMA integrity_check`, and the schema and the rows of the two files must
+  be equal. The test writes the number of cases and passes to the log of CI,
+  in a line that starts with `mvp differential suite`.
+- Other tests in `tests/it/` do the same for larger data: many rows, small
+  pages, overflow pages, deletes of each second row, and a commit that stops
+  at each step.
 
 ## Use
 
@@ -110,49 +204,6 @@ This goal is a draft. The owner can change it.
    bug, or it is in a written list of known differences.
 5. **Pure Rust.** The product links no C code. The crate forbids `unsafe`
    code. The real `sqlite3` is used only by tests, as a separate program.
-
-## Not there yet
-
-- No `DROP TABLE`, no `ALTER TABLE`, no `CREATE INDEX`, no `SAVEPOINT` and
-  no `PRAGMA`.
-- `DELETE` and `UPDATE` have no `ORDER BY`, no `LIMIT` and no `RETURNING`.
-- `DELETE` does not merge pages that have few rows. The file is correct, and
-  it can be larger than the file that the reference version makes.
-- A transaction keeps its changed pages in memory until `COMMIT`.
-- `BEGIN IMMEDIATE` and `BEGIN EXCLUSIVE` are the same as `BEGIN`: the first
-  change of the transaction takes the write lock.
-- A table is read-only when it has an index, a trigger, a `UNIQUE` or `CHECK`
-  constraint, a primary key that is not `INTEGER PRIMARY KEY`,
-  `AUTOINCREMENT`, or a default that is an expression. `CREATE TABLE`
-  refuses a table that would be read-only.
-- A database with UTF-16 text is read-only.
-- No schema name before a table name (`main.t`).
-- `INSERT` has no `SELECT` source, no `OR REPLACE` and no `RETURNING`.
-- When the largest rowid of a table is in use, an `INSERT` without a rowid
-  gives the error "unsupported". The reference version tries other rowids.
-- The pages of a file that `rsqlite` wrote are valid, and they are not
-  byte-for-byte the pages that the reference version writes for the same
-  statements.
-- In a `SELECT`: no join, no subquery, no function, no aggregate, no
-  arithmetic, no `LIKE`, `IN` or `BETWEEN`, no `GROUP BY`, no `DISTINCT`, and
-  no use of an index.
-- No write-ahead log (WAL). A database with a WAL file that is not empty does
-  not open. A database in WAL mode and a database with auto-vacuum are
-  read-only.
-- A journal that names a master journal (a transaction on more than one
-  database file) is put back without a check of the master journal.
-- The write lock is not the lock of the reference version. A transaction of
-  `rsqlite` locks the whole file with `flock`. The `sqlite3` program uses
-  other locks, and on Linux it does not see this lock. Do not use `rsqlite`
-  and `sqlite3` on one database file at the same time. A reader in `rsqlite`
-  takes no lock.
-
-The first milestone, `rsqlite@0.1.0`, is the MVP: read a database file that
-SQLite 3.54.1 wrote, `SELECT` with `WHERE`, `ORDER BY` and `LIMIT` by a full
-scan of one table, `CREATE TABLE`, `INSERT`, `DELETE` and `UPDATE` with
-rollback-journal transactions, and a small command-line program. Indexes,
-joins, aggregates and WAL are not in the MVP. See the
-[issues](https://github.com/faberline/rsqlite/issues).
 
 ## Names and other projects
 
