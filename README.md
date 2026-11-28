@@ -46,6 +46,11 @@ A statement text can have more than one statement, with `;` between them.
   - Result columns: `*`, column names, constants, the rowid names `rowid`,
     `_rowid_` and `oid`, and another name for a result column (`AS`).
   - `SELECT` without `FROM`, for constants.
+  - The aggregate functions `count`, `sum`, `total`, `avg`, `min` and `max`, with
+    one argument or `count(*)`. A `SELECT` with an aggregate gives one row, also
+    for a table with no rows. A bare column next to `min` or `max` gives the
+    value of the row of that extreme. `sum` of integers is an integer and
+    reports "integer overflow"; `total` is always a real.
   - `WHERE` with `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NOT`,
     `IS NULL`, `IS NOT NULL`, `AND`, `OR`, `NOT` and parentheses. The
     comparison of values of different types and the column affinity rules
@@ -80,7 +85,7 @@ for each line. The number is the issue that adds the feature.
   an index ([#26](https://github.com/faberline/rsqlite/issues/26)).
 - Joins and another name for a table in `FROM`
   ([#27](https://github.com/faberline/rsqlite/issues/27)).
-- Aggregate functions, `GROUP BY`, `HAVING` and `DISTINCT`
+- `GROUP BY`, `HAVING` and `DISTINCT`, also in an aggregate call
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
 - `||`, the bit operators (`&`, `|`, `<<`, `>>`, `~`), `LIKE`, `GLOB`, `IN`,
   `BETWEEN`, `CASE`, `CAST`, bound parameters, all functions, `CHECK`, `COLLATE` and a default that is an

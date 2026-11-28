@@ -4,7 +4,7 @@ use super::arith::{arith, negate};
 use super::compare::{and, compare, conversion, from_truth, or, truth, Conversion};
 use super::table::Table;
 use crate::error::{Error, Result};
-use crate::sql::{Affinity, BinaryOp, CompareOp, Expr};
+use crate::sql::{Affinity, AggregateFunc, BinaryOp, CompareOp, Expr};
 use crate::value::Value;
 
 /// The names that mean the rowid when no column has that name.
@@ -23,6 +23,9 @@ pub(crate) enum Bound {
     Or(Box<Bound>, Box<Bound>),
     Binary(BinaryOp, Box<Bound>, Box<Bound>),
     Negate(Box<Bound>),
+    /// The value of the aggregate call with this index in the list of the
+    /// `SELECT`. It is replaced by a literal before the expression runs.
+    Aggregate(usize),
 }
 
 /// One row of a table: its rowid and the values of its columns.
@@ -36,12 +39,41 @@ fn no_such_column(table: &Option<String>, name: &str) -> Error {
     Error::Sql(format!("no such column: {qualifier}{name}"))
 }
 
+/// One aggregate call of a `SELECT`: the function and its argument.
+/// `None` is `count(*)`.
+#[derive(Debug)]
+pub(crate) struct AggregateSpec {
+    pub(crate) func: AggregateFunc,
+    pub(crate) arg: Option<Bound>,
+}
+
+/// The name of an aggregate function, in lower case, as SQLite writes it.
+fn aggregate_name(func: AggregateFunc) -> &'static str {
+    match func {
+        AggregateFunc::Count => "count",
+        AggregateFunc::Sum => "sum",
+        AggregateFunc::Total => "total",
+        AggregateFunc::Avg => "avg",
+        AggregateFunc::Min => "min",
+        AggregateFunc::Max => "max",
+    }
+}
+
 /// Bind the names in `expr` to the columns of `table`. `None` is a `SELECT`
-/// without `FROM`, which has no columns.
+/// without `FROM`, which has no columns. An aggregate call is an error here:
+/// `WHERE`, `UPDATE`, `DELETE` and `INSERT` have no aggregates.
 pub(crate) fn bind(expr: &Expr, table: Option<&Table>) -> Result<Bound> {
-    let pair = |left: &Expr, right: &Expr| -> Result<(Box<Bound>, Box<Bound>)> {
-        Ok((Box::new(bind(left, table)?), Box::new(bind(right, table)?)))
-    };
+    bind_with(expr, table, &mut None)
+}
+
+/// Bind `expr` as [`bind`] does. When `aggregates` is `Some`, an aggregate
+/// call is allowed: it is added to the list, and its place is `Bound::Aggregate`.
+/// When it is `None`, an aggregate call is an error.
+pub(crate) fn bind_with(
+    expr: &Expr,
+    table: Option<&Table>,
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<Bound> {
     Ok(match expr {
         Expr::Literal(value) => Bound::Literal(value.clone()),
         Expr::Column {
@@ -59,25 +91,40 @@ pub(crate) fn bind(expr: &Expr, table: Option<&Table>) -> Result<Bound> {
                 None => return Err(no_such_column(qualifier, name)),
             }
         }
-        Expr::Not(inner) => Bound::Not(Box::new(bind(inner, table)?)),
+        Expr::Not(inner) => Bound::Not(Box::new(bind_with(inner, table, aggregates)?)),
         Expr::Compare(op, left, right) => {
-            let (left, right) = pair(left, right)?;
+            let left = bind_with(left, table, aggregates)?;
+            let right = bind_with(right, table, aggregates)?;
             let convert = conversion(affinity(&left, table), affinity(&right, table));
-            Bound::Compare(*op, convert, left, right)
+            Bound::Compare(*op, convert, Box::new(left), Box::new(right))
         }
-        Expr::And(left, right) => {
-            let (left, right) = pair(left, right)?;
-            Bound::And(left, right)
+        Expr::And(left, right) => Bound::And(
+            Box::new(bind_with(left, table, aggregates)?),
+            Box::new(bind_with(right, table, aggregates)?),
+        ),
+        Expr::Or(left, right) => Bound::Or(
+            Box::new(bind_with(left, table, aggregates)?),
+            Box::new(bind_with(right, table, aggregates)?),
+        ),
+        Expr::Binary(op, left, right) => Bound::Binary(
+            *op,
+            Box::new(bind_with(left, table, aggregates)?),
+            Box::new(bind_with(right, table, aggregates)?),
+        ),
+        Expr::Negate(inner) => Bound::Negate(Box::new(bind_with(inner, table, aggregates)?)),
+        Expr::Aggregate { func, arg } => {
+            let name = aggregate_name(*func);
+            let Some(specs) = aggregates.as_mut() else {
+                return Err(Error::Sql(format!("misuse of aggregate function {name}()")));
+            };
+            // An aggregate inside an aggregate is a misuse too.
+            let arg = match arg {
+                Some(arg) => Some(bind_with(arg, table, &mut None)?),
+                None => None,
+            };
+            specs.push(AggregateSpec { func: *func, arg });
+            Bound::Aggregate(specs.len() - 1)
         }
-        Expr::Or(left, right) => {
-            let (left, right) = pair(left, right)?;
-            Bound::Or(left, right)
-        }
-        Expr::Binary(op, left, right) => {
-            let (left, right) = pair(left, right)?;
-            Bound::Binary(*op, left, right)
-        }
-        Expr::Negate(inner) => Bound::Negate(Box::new(bind(inner, table)?)),
     })
 }
 
@@ -120,6 +167,8 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Value {
         Bound::Or(left, right) => from_truth(or(truth(&eval(left, row)), truth(&eval(right, row)))),
         Bound::Binary(op, left, right) => arith(*op, eval(left, row), eval(right, row)),
         Bound::Negate(inner) => negate(eval(inner, row)),
+        // `run_select` replaces every aggregate before the expression runs.
+        Bound::Aggregate(_) => Value::Null,
     }
 }
 

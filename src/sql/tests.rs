@@ -390,3 +390,47 @@ fn several_statements() {
     assert!(parse_statement("BEGIN; nonsense", next).is_err());
     assert_eq!(parse_statement("BEGIN;", 6).unwrap(), None);
 }
+
+#[test]
+fn aggregate_calls_parse() {
+    use crate::sql::ast::AggregateFunc;
+    let s = select("SELECT count(*), count(a), SUM(a), total(a), avg(a), min(a), MAX(a) FROM t");
+    let calls: Vec<(AggregateFunc, Option<Expr>)> = s
+        .columns
+        .iter()
+        .map(|column| match column {
+            ResultColumn::Expr {
+                expr: Expr::Aggregate { func, arg },
+                ..
+            } => (*func, arg.as_deref().cloned()),
+            other => panic!("not an aggregate: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        vec![
+            (AggregateFunc::Count, None),
+            (AggregateFunc::Count, Some(col("a"))),
+            (AggregateFunc::Sum, Some(col("a"))),
+            (AggregateFunc::Total, Some(col("a"))),
+            (AggregateFunc::Avg, Some(col("a"))),
+            (AggregateFunc::Min, Some(col("a"))),
+            (AggregateFunc::Max, Some(col("a"))),
+        ]
+    );
+    let sum = select("SELECT count(a) + 1 FROM t");
+    match &sum.columns[0] {
+        ResultColumn::Expr {
+            expr: Expr::Binary(BinaryOp::Add, left, right),
+            ..
+        } => {
+            assert!(matches!(**left, Expr::Aggregate { .. }));
+            assert_eq!(**right, int(1));
+        }
+        other => panic!("not `count(a) + 1`: {other:?}"),
+    }
+    assert!(s
+        .columns
+        .iter()
+        .any(|c| matches!(c, ResultColumn::Expr { expr, .. } if expr.has_aggregate())));
+}

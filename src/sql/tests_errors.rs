@@ -102,7 +102,7 @@ fn features_that_are_not_supported() {
         ("SELECT a FROM t WINDOW w AS ()", "a window definition"),
         ("SELECT 1 UNION SELECT 2", "a compound SELECT"),
         ("SELECT DISTINCT a FROM t", "SELECT DISTINCT"),
-        ("SELECT count(*) FROM t", "the function count()"),
+        ("SELECT abs(a) FROM t", "the function abs()"),
         ("SELECT a FROM t WHERE a IN (SELECT 1)", "the operator IN"),
         ("SELECT (SELECT 1)", "a subquery"),
         ("SELECT a || 'x' FROM t", "the operator `||`"),
@@ -322,4 +322,15 @@ fn statements_that_are_not_supported() {
         unsupported("CREATE TABLE main.t(a)"),
         "a schema name before a table name"
     );
+}
+
+#[test]
+fn aggregate_errors() {
+    assert_eq!(
+        unsupported("SELECT count(DISTINCT a) FROM t"),
+        "DISTINCT in an aggregate call"
+    );
+    assert_eq!(unsupported("SELECT min(a, b) FROM t"), "the function min()");
+    assert_eq!(unsupported("SELECT max(a, b) FROM t"), "the function max()");
+    assert_eq!(unsupported("SELECT abs(a) FROM t"), "the function abs()");
 }

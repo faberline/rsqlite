@@ -5,10 +5,10 @@
 //! `>`, `>=`), the sum group (`+`, `-`), the product group (`*`, `/`, `%`),
 //! and a sign.
 
-use super::ast::{BinaryOp, CompareOp, Expr};
+use super::ast::{AggregateFunc, BinaryOp, CompareOp, Expr};
 use super::parser::{unsupported, Parser};
 use super::token::Token;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::value::Value;
 
 /// The operators of SQLite that rsqlite does not have.
@@ -24,6 +24,19 @@ const OTHER_EXPRESSIONS: [&str; 6] = [
     "CURRENT_DATE",
     "CURRENT_TIMESTAMP",
 ];
+
+/// The aggregate function of a name, in any letter case.
+fn aggregate_func(name: &str) -> Option<AggregateFunc> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "count" => AggregateFunc::Count,
+        "sum" => AggregateFunc::Sum,
+        "total" => AggregateFunc::Total,
+        "avg" => AggregateFunc::Avg,
+        "min" => AggregateFunc::Min,
+        "max" => AggregateFunc::Max,
+        _ => return None,
+    })
+}
 
 fn compare(op: CompareOp, left: Expr, right: Expr) -> Expr {
     Expr::Compare(op, Box::new(left), Box::new(right))
@@ -249,7 +262,10 @@ impl Parser<'_> {
                 .get(self.at + 1)
                 .is_some_and(|t| t.token == Token::Symbol("("))
         {
-            let name = self.token_text(self.at);
+            let name = self.token_text(self.at).to_string();
+            if let Some(func) = aggregate_func(&name) {
+                return self.aggregate(func, &name);
+            }
             return Err(unsupported(&format!("the function {name}()")));
         }
         let first = self.name()?;
@@ -265,6 +281,42 @@ impl Parser<'_> {
         Ok(Expr::Column {
             table: Some(first),
             name: self.name()?,
+        })
+    }
+
+    /// An aggregate call. The name and the `(` are the next two tokens.
+    fn aggregate(&mut self, func: AggregateFunc, name: &str) -> Result<Expr> {
+        let lower = name.to_ascii_lowercase();
+        self.advance(2);
+        let wrong = || Error::Sql(format!("wrong number of arguments to function {lower}()"));
+        if self.symbol("*") {
+            if func != AggregateFunc::Count {
+                return Err(wrong());
+            }
+            self.expect_symbol(")")?;
+            return Ok(Expr::Aggregate { func, arg: None });
+        }
+        if self.symbol(")") {
+            return match func {
+                AggregateFunc::Count => Ok(Expr::Aggregate { func, arg: None }),
+                _ => Err(wrong()),
+            };
+        }
+        self.reject(&["DISTINCT"], "DISTINCT in an aggregate call")?;
+        let arg = self.expr()?;
+        if self.at_symbol(",") {
+            // `min(a, b)` and `max(a, b)` are the scalar functions.
+            return match func {
+                AggregateFunc::Min | AggregateFunc::Max => {
+                    Err(unsupported(&format!("the function {lower}()")))
+                }
+                _ => Err(wrong()),
+            };
+        }
+        self.expect_symbol(")")?;
+        Ok(Expr::Aggregate {
+            func,
+            arg: Some(Box::new(arg)),
         })
     }
 
