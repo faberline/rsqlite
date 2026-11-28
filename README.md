@@ -15,6 +15,7 @@ What exists:
 
 - The parser of the database header, and a page reader that gives the bytes of
   page N of a database file.
+- The decoder of varints and records: the bytes of one row into values.
 - The differential test harness. It runs SQL in the `sqlite3` program of the
   reference version and gives the result to a test.
 
@@ -40,7 +41,7 @@ This goal is a draft. The owner can change it.
 
 ## Not there yet
 
-- No B-tree reader and no record decoder.
+- No B-tree reader.
 - No SQL parser, no planner and no execution.
 - No write path, no journal and no write-ahead log (WAL). A database with a WAL
   file that is not empty does not open.
