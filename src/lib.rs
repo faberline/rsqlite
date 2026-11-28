@@ -15,8 +15,9 @@ mod storage;
 mod value;
 
 pub use btree::{
-    delete_row, insert_row, local_payload_size, max_rowid, page_header_offset, read_payload,
-    InteriorCell, LeafCell, TableCursor, TablePage,
+    compare_index_keys, delete_row, index_local_payload_size, insert_row, local_payload_size,
+    max_rowid, page_header_offset, read_payload, IndexCell, IndexCursor, IndexPage, InteriorCell,
+    LeafCell, TableCursor, TablePage,
 };
 pub use cli::run_cli;
 pub use db::{display_value, Database};
