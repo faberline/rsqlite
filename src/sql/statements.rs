@@ -1,8 +1,35 @@
 //! The parsers of `SELECT`, `INSERT`, `DELETE` and `UPDATE`.
 
-use super::ast::{Delete, Expr, Insert, OrderTerm, ResultColumn, Select, Update};
+use super::ast::{
+    Delete, Expr, FromClause, Insert, Join, JoinKind, OrderTerm, ResultColumn, Select, TableRef,
+    Update,
+};
 use super::parser::{unsupported, Parser};
 use crate::error::Result;
+
+/// The words that end a table in `FROM` and are not another name for it.
+/// The reserved words are not in this list: they are never a name.
+const ALIAS_STOP: [&str; 19] = [
+    "WHERE",
+    "ORDER",
+    "LIMIT",
+    "GROUP",
+    "HAVING",
+    "WINDOW",
+    "UNION",
+    "EXCEPT",
+    "INTERSECT",
+    "JOIN",
+    "INNER",
+    "LEFT",
+    "RIGHT",
+    "FULL",
+    "CROSS",
+    "NATURAL",
+    "ON",
+    "USING",
+    "OFFSET",
+];
 
 impl Parser<'_> {
     pub(super) fn select(&mut self) -> Result<Select> {
@@ -53,20 +80,75 @@ impl Parser<'_> {
         Ok(ResultColumn::Expr { expr, alias, text })
     }
 
-    /// The table of `FROM`: one table, without another name.
-    fn table_source(&mut self) -> Result<String> {
+    /// The tables of `FROM`: the first table, then the joins after it.
+    fn table_source(&mut self) -> Result<FromClause> {
+        let first = self.table_ref()?;
+        let mut joins = Vec::new();
+        loop {
+            if self.symbol(",") {
+                let table = self.table_ref()?;
+                joins.push(Join {
+                    kind: JoinKind::Inner,
+                    table,
+                    on: None,
+                });
+            } else if self.at_any_keyword(&["RIGHT", "FULL", "NATURAL"]) {
+                return Err(unsupported("RIGHT, FULL and NATURAL joins"));
+            } else if self.keyword("INNER") || self.keyword("CROSS") {
+                self.expect_keyword("JOIN")?;
+                joins.push(self.inner_join()?);
+            } else if self.keyword("JOIN") {
+                joins.push(self.inner_join()?);
+            } else if self.keyword("LEFT") {
+                let _ = self.keyword("OUTER");
+                self.expect_keyword("JOIN")?;
+                let table = self.table_ref()?;
+                let on = self.optional_on()?.ok_or_else(|| self.syntax_error())?;
+                joins.push(Join {
+                    kind: JoinKind::Left,
+                    table,
+                    on: Some(on),
+                });
+            } else {
+                return Ok(FromClause { first, joins });
+            }
+        }
+    }
+
+    /// The table and the optional `ON` of an inner join.
+    fn inner_join(&mut self) -> Result<Join> {
+        let table = self.table_ref()?;
+        let on = self.optional_on()?;
+        Ok(Join {
+            kind: JoinKind::Inner,
+            table,
+            on,
+        })
+    }
+
+    /// The `ON` of a join, when the SQL gives one. `USING` is not supported.
+    fn optional_on(&mut self) -> Result<Option<Expr>> {
+        self.reject(&["USING"], "JOIN ... USING")?;
+        match self.keyword("ON") {
+            true => Ok(Some(self.expr()?)),
+            false => Ok(None),
+        }
+    }
+
+    /// A table with its other name: `t`, `t AS x` or `t x`.
+    fn table_ref(&mut self) -> Result<TableRef> {
         if self.at_symbol("(") {
             return Err(unsupported("a subquery in FROM"));
         }
-        let table = self.table_name()?;
-        let join_words = ["JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "NATURAL"];
-        if self.at_symbol(",") || self.at_any_keyword(&join_words) {
-            return Err(unsupported("a join"));
-        }
-        if self.at_keyword("AS") || (self.at_name() && !self.at_keyword("WINDOW")) {
-            return Err(unsupported("another name for the table in FROM"));
-        }
-        Ok(table)
+        let name = self.table_name()?;
+        // `AS` makes the name required; without it, a name that is not a word
+        // of the table's end is another name.
+        let has_alias = self.keyword("AS") || (self.at_name() && !self.at_any_keyword(&ALIAS_STOP));
+        let alias = match has_alias {
+            true => Some(self.name()?),
+            false => None,
+        };
+        Ok(TableRef { name, alias })
     }
 
     fn where_clause(&mut self) -> Result<Option<Expr>> {

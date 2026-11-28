@@ -277,6 +277,24 @@ fn the_names_of_the_result_columns() {
 }
 
 #[test]
+fn a_table_can_have_another_name() {
+    let dir = TempDir::new("select-alias");
+    let db = kinds_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT x.i FROM kinds AS x",
+            "SELECT x.i, x.t FROM kinds x WHERE x.i > 1 ORDER BY x.i, x.id",
+            "SELECT * FROM kinds AS x WHERE x.id < 4",
+            "SELECT x.rowid, x.id FROM kinds x LIMIT 3",
+            "SELECT rowid FROM kinds x",
+        ],
+    );
+    // The qualifier must be the other name: the table name is not one.
+    same_error(&db, "SELECT kinds.i FROM kinds AS x");
+}
+
+#[test]
 fn the_errors_have_the_words_of_the_reference() {
     let dir = TempDir::new("select-errors");
     let db = kinds_db(&dir);

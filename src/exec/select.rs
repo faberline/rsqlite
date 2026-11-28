@@ -105,7 +105,17 @@ fn sort_key(
 /// Run a `SELECT`.
 pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResult> {
     let table = match &select.from {
-        Some(name) => Some(Table::find(&read_schema(pager)?, name)?),
+        Some(from) if !from.joins.is_empty() => {
+            return Err(Error::Unsupported("a join".into()));
+        }
+        Some(from) => {
+            let mut table = Table::find(&read_schema(pager)?, &from.first.name)?;
+            // The other name of the table is the qualifier of its columns.
+            if let Some(alias) = &from.first.alias {
+                table.name = alias.clone();
+            }
+            Some(table)
+        }
         None => None,
     };
     let table = table.as_ref();

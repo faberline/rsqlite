@@ -78,11 +78,43 @@ pub struct OrderTerm {
     pub descending: bool,
 }
 
+/// The tables of `FROM`: the first table, then the joins after it. A comma
+/// is an inner join without a condition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FromClause {
+    pub first: TableRef,
+    pub joins: Vec<Join>,
+}
+
+/// A table of `FROM`, with its other name when the SQL gives one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableRef {
+    pub name: String,
+    pub alias: Option<String>,
+}
+
+/// One join after the first table of `FROM`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Join {
+    pub kind: JoinKind,
+    pub table: TableRef,
+    /// The condition of `ON`. `None` when the SQL gives none.
+    pub on: Option<Expr>,
+}
+
+/// The kind of a join. A comma, `CROSS JOIN` and `JOIN` without `ON` are
+/// inner joins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinKind {
+    Inner,
+    Left,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Select {
     pub columns: Vec<ResultColumn>,
-    /// The table of `FROM`. `None` for a `SELECT` without `FROM`.
-    pub from: Option<String>,
+    /// The tables of `FROM`. `None` for a `SELECT` without `FROM`.
+    pub from: Option<FromClause>,
     pub where_clause: Option<Expr>,
     pub order_by: Vec<OrderTerm>,
     /// The value of `LIMIT`. A negative value means no limit.
