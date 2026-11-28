@@ -13,6 +13,8 @@ pub enum Error {
     Corrupt(String),
     /// The file or the SQL uses a feature that rsqlite does not support.
     Unsupported(String),
+    /// The SQL text is not correct SQL.
+    Syntax(String),
 }
 
 /// The result type of the crate.
@@ -25,6 +27,7 @@ impl fmt::Display for Error {
             Error::NotADatabase(m) => write!(f, "file is not a database: {m}"),
             Error::Corrupt(m) => write!(f, "database disk image is malformed: {m}"),
             Error::Unsupported(m) => write!(f, "unsupported: {m}"),
+            Error::Syntax(m) => write!(f, "{m}"),
         }
     }
 }
@@ -54,6 +57,7 @@ mod tests {
             "database disk image is malformed: x"
         );
         assert_eq!(text(Error::Unsupported("x".into())), "unsupported: x");
+        assert_eq!(text(Error::Syntax("x".into())), "x");
     }
 
     #[test]

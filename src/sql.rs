@@ -1,0 +1,21 @@
+//! The SQL text: the tokenizer, the syntax tree and the parser.
+
+mod ast;
+mod create;
+mod expr;
+mod parser;
+mod statements;
+mod token;
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod tests_create;
+#[cfg(test)]
+mod tests_errors;
+
+pub use ast::{
+    Affinity, ColumnDef, ColumnDefault, CompareOp, CreateTable, Delete, Expr, Insert, OrderTerm,
+    ResultColumn, Select, Statement, Update,
+};
+pub use parser::{parse, parse_statement};

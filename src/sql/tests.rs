@@ -1,0 +1,337 @@
+//! Tests of the parser: the statements and the expressions.
+
+use super::*;
+use crate::error::Error;
+use crate::value::Value;
+
+fn one(sql: &str) -> Statement {
+    let mut statements = parse(sql).unwrap();
+    assert_eq!(statements.len(), 1, "{sql}");
+    statements.remove(0)
+}
+
+fn select(sql: &str) -> Select {
+    match one(sql) {
+        Statement::Select(select) => select,
+        other => panic!("not a SELECT: {other:?}"),
+    }
+}
+
+/// The expression of `WHERE` in `SELECT 1 WHERE <text>`.
+fn expr(text: &str) -> Expr {
+    select(&format!("SELECT 1 WHERE {text}"))
+        .where_clause
+        .unwrap()
+}
+
+fn error(sql: &str) -> Error {
+    parse(sql).unwrap_err()
+}
+
+fn syntax(sql: &str) -> String {
+    match error(sql) {
+        Error::Syntax(message) => message,
+        other => panic!("not a syntax error for `{sql}`: {other:?}"),
+    }
+}
+
+fn unsupported(sql: &str) -> String {
+    match error(sql) {
+        Error::Unsupported(message) => message,
+        other => panic!("not an unsupported error for `{sql}`: {other:?}"),
+    }
+}
+
+fn col(name: &str) -> Expr {
+    Expr::Column {
+        table: None,
+        name: name.into(),
+    }
+}
+
+fn int(i: i64) -> Expr {
+    Expr::Literal(Value::Integer(i))
+}
+
+fn cmp(op: CompareOp, left: Expr, right: Expr) -> Expr {
+    Expr::Compare(op, Box::new(left), Box::new(right))
+}
+
+fn item(expr: Expr) -> ResultColumn {
+    ResultColumn::Expr { expr, alias: None }
+}
+
+#[test]
+fn a_select_with_every_clause() {
+    let got = select(
+        "select all *, a, t.b as x, 'k' \"y z\" from t where a = 1 \
+         order by a desc, b asc, c limit 10 offset 2",
+    );
+    let term = |name: &str, descending| OrderTerm {
+        expr: col(name),
+        descending,
+    };
+    let want = Select {
+        columns: vec![
+            ResultColumn::Star,
+            item(col("a")),
+            ResultColumn::Expr {
+                expr: Expr::Column {
+                    table: Some("t".into()),
+                    name: "b".into(),
+                },
+                alias: Some("x".into()),
+            },
+            ResultColumn::Expr {
+                expr: Expr::Literal(Value::Text("k".into())),
+                alias: Some("y z".into()),
+            },
+        ],
+        from: Some("t".into()),
+        where_clause: Some(cmp(CompareOp::Eq, col("a"), int(1))),
+        order_by: vec![term("a", true), term("b", false), term("c", false)],
+        limit: Some(10),
+        offset: 2,
+    };
+    assert_eq!(got, want);
+}
+
+#[test]
+fn a_select_without_from_and_the_forms_of_limit() {
+    let got = select("SELECT 1, NULL");
+    assert_eq!(
+        got.columns,
+        vec![item(int(1)), item(Expr::Literal(Value::Null))]
+    );
+    assert_eq!((got.from, got.limit, got.offset), (None, None, 0));
+    let limits = |sql: &str| {
+        let s = select(sql);
+        (s.limit, s.offset)
+    };
+    assert_eq!(limits("SELECT * FROM \"my table\" LIMIT 5"), (Some(5), 0));
+    assert_eq!(limits("SELECT * FROM t LIMIT 3, 7"), (Some(7), 3));
+    assert_eq!(limits("SELECT * FROM t LIMIT -1 OFFSET +4"), (Some(-1), 4));
+}
+
+#[test]
+fn literals() {
+    assert_eq!(expr("1.5"), Expr::Literal(Value::Real(1.5)));
+    assert_eq!(expr("'a'"), Expr::Literal(Value::Text("a".into())));
+    assert_eq!(expr("x'01'"), Expr::Literal(Value::Blob(vec![1])));
+    assert_eq!(expr("null"), Expr::Literal(Value::Null));
+    assert_eq!(expr("TRUE"), int(1));
+    assert_eq!(expr("false"), int(0));
+    // A quoted word is a name, not a constant.
+    assert_eq!(expr("\"null\""), col("null"));
+    assert_eq!(expr("[true]"), col("true"));
+}
+
+#[test]
+fn a_sign_before_a_number() {
+    assert_eq!(expr("-5"), int(-5));
+    assert_eq!(expr("+5"), int(5));
+    assert_eq!(expr("- -5"), int(5));
+    assert_eq!(expr("-(5)"), int(-5));
+    assert_eq!(expr("-1.5"), Expr::Literal(Value::Real(-1.5)));
+    assert_eq!(expr("+1.5"), Expr::Literal(Value::Real(1.5)));
+    assert_eq!(
+        expr("9223372036854775808"),
+        Expr::Literal(Value::Real(9_223_372_036_854_775_808.0))
+    );
+    assert_eq!(expr("-9223372036854775808"), int(i64::MIN));
+    assert_eq!(
+        expr("- -9223372036854775808"),
+        Expr::Literal(Value::Real(9_223_372_036_854_775_808.0))
+    );
+    assert_eq!(
+        unsupported("SELECT -a"),
+        "a sign before a value that is not a number"
+    );
+    assert_eq!(
+        unsupported("SELECT +'a'"),
+        "a sign before a value that is not a number"
+    );
+    assert_eq!(syntax("SELECT -"), "incomplete input");
+}
+
+#[test]
+fn comparisons() {
+    let ops = [
+        ("=", CompareOp::Eq),
+        ("==", CompareOp::Eq),
+        ("!=", CompareOp::Ne),
+        ("<>", CompareOp::Ne),
+        ("<", CompareOp::Lt),
+        ("<=", CompareOp::Le),
+        (">", CompareOp::Gt),
+        (">=", CompareOp::Ge),
+        ("IS", CompareOp::Is),
+        ("is not", CompareOp::IsNot),
+    ];
+    for (text, op) in ops {
+        assert_eq!(
+            expr(&format!("a {text} 1")),
+            cmp(op, col("a"), int(1)),
+            "{text}"
+        );
+    }
+    let null = || Expr::Literal(Value::Null);
+    assert_eq!(expr("a IS NULL"), cmp(CompareOp::Is, col("a"), null()));
+    assert_eq!(expr("a ISNULL"), cmp(CompareOp::Is, col("a"), null()));
+    assert_eq!(
+        expr("a IS NOT NULL"),
+        cmp(CompareOp::IsNot, col("a"), null())
+    );
+    assert_eq!(expr("a NOTNULL"), cmp(CompareOp::IsNot, col("a"), null()));
+    assert_eq!(expr("a NOT NULL"), cmp(CompareOp::IsNot, col("a"), null()));
+}
+
+#[test]
+fn the_operator_order() {
+    let and = |l, r| Expr::And(Box::new(l), Box::new(r));
+    let or = |l, r| Expr::Or(Box::new(l), Box::new(r));
+    let not = |e| Expr::Not(Box::new(e));
+    // AND binds more than OR.
+    assert_eq!(expr("a OR b AND c"), or(col("a"), and(col("b"), col("c"))));
+    assert_eq!(
+        expr("a AND b OR c OR d"),
+        or(or(and(col("a"), col("b")), col("c")), col("d"))
+    );
+    assert_eq!(
+        expr("(a OR b) AND c"),
+        and(or(col("a"), col("b")), col("c"))
+    );
+    // NOT binds more than AND and less than a comparison.
+    assert_eq!(
+        expr("NOT a = 1 AND NOT NOT b"),
+        and(
+            not(cmp(CompareOp::Eq, col("a"), int(1))),
+            not(not(col("b")))
+        )
+    );
+    // The order group binds more than the equality group.
+    assert_eq!(
+        expr("a = b < c"),
+        cmp(
+            CompareOp::Eq,
+            col("a"),
+            cmp(CompareOp::Lt, col("b"), col("c"))
+        )
+    );
+    assert_eq!(
+        expr("a < b = c"),
+        cmp(
+            CompareOp::Eq,
+            cmp(CompareOp::Lt, col("a"), col("b")),
+            col("c")
+        )
+    );
+    // Operators of one group go from left to right.
+    assert_eq!(
+        expr("a = b != c"),
+        cmp(
+            CompareOp::Ne,
+            cmp(CompareOp::Eq, col("a"), col("b")),
+            col("c")
+        )
+    );
+    assert_eq!(
+        expr("a < b >= c"),
+        cmp(
+            CompareOp::Ge,
+            cmp(CompareOp::Lt, col("a"), col("b")),
+            col("c")
+        )
+    );
+    assert_eq!(
+        expr("a = NOT b"),
+        cmp(CompareOp::Eq, col("a"), not(col("b")))
+    );
+}
+
+#[test]
+fn insert_statements() {
+    let got = one("INSERT INTO t (a, \"b c\") VALUES (1, 'x'), (-2, NULL)");
+    let want = Insert {
+        table: "t".into(),
+        columns: Some(vec!["a".into(), "b c".into()]),
+        rows: vec![
+            vec![int(1), Expr::Literal(Value::Text("x".into()))],
+            vec![int(-2), Expr::Literal(Value::Null)],
+        ],
+    };
+    assert_eq!(got, Statement::Insert(want));
+    let got = one("insert into t values (1)");
+    let want = Insert {
+        table: "t".into(),
+        columns: None,
+        rows: vec![vec![int(1)]],
+    };
+    assert_eq!(got, Statement::Insert(want));
+    let got = one("INSERT INTO t DEFAULT VALUES");
+    let want = Insert {
+        table: "t".into(),
+        columns: Some(Vec::new()),
+        rows: vec![Vec::new()],
+    };
+    assert_eq!(got, Statement::Insert(want));
+}
+
+#[test]
+fn delete_and_update_statements() {
+    let condition = || Some(cmp(CompareOp::Gt, col("a"), int(1)));
+    assert_eq!(
+        one("DELETE FROM t WHERE a > 1"),
+        Statement::Delete(Delete {
+            table: "t".into(),
+            where_clause: condition()
+        })
+    );
+    assert_eq!(
+        one("delete from t"),
+        Statement::Delete(Delete {
+            table: "t".into(),
+            where_clause: None
+        })
+    );
+    assert_eq!(
+        one("UPDATE t SET a = 1, b = a WHERE a > 1"),
+        Statement::Update(Update {
+            table: "t".into(),
+            assignments: vec![("a".into(), int(1)), ("b".into(), col("a"))],
+            where_clause: condition(),
+        })
+    );
+}
+
+#[test]
+fn transaction_statements() {
+    for sql in [
+        "BEGIN",
+        "begin transaction",
+        "BEGIN DEFERRED",
+        "BEGIN IMMEDIATE TRANSACTION",
+    ] {
+        assert_eq!(one(sql), Statement::Begin, "{sql}");
+    }
+    assert_eq!(one("BEGIN EXCLUSIVE"), Statement::Begin);
+    for sql in ["COMMIT", "END", "commit transaction", "END TRANSACTION"] {
+        assert_eq!(one(sql), Statement::Commit, "{sql}");
+    }
+    for sql in ["ROLLBACK", "rollback transaction"] {
+        assert_eq!(one(sql), Statement::Rollback, "{sql}");
+    }
+}
+
+#[test]
+fn several_statements() {
+    let sql = " ; BEGIN;; SELECT 1 ; -- note\n COMMIT ; ";
+    assert_eq!(parse(sql).unwrap().len(), 3);
+    assert_eq!(parse("").unwrap(), Vec::new());
+    assert_eq!(parse(" /* only a comment */ ").unwrap(), Vec::new());
+    // The statements are parsed one at a time.
+    let (first, next) = parse_statement("BEGIN; nonsense", 0).unwrap().unwrap();
+    assert_eq!((first, next), (Statement::Begin, 6));
+    assert!(parse_statement("BEGIN; nonsense", next).is_err());
+    assert_eq!(parse_statement("BEGIN;", 6).unwrap(), None);
+}

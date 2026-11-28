@@ -6,6 +6,7 @@ mod btree;
 mod error;
 mod format;
 mod schema;
+mod sql;
 mod storage;
 mod value;
 
@@ -19,5 +20,9 @@ pub use format::{
     TextEncoding, HEADER_SIZE, REFERENCE_VERSION_NUMBER, SQLITE3_MAGIC,
 };
 pub use schema::{find_table, read_schema, ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
+pub use sql::{
+    parse, parse_statement, Affinity, ColumnDef, ColumnDefault, CompareOp, CreateTable, Delete,
+    Expr, Insert, OrderTerm, ResultColumn, Select, Statement, Update,
+};
 pub use storage::{FileStorage, MemStorage, Pager, Storage};
 pub use value::Value;

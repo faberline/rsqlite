@@ -1,0 +1,227 @@
+//! The parser of expressions.
+//!
+//! The operator order is the order of SQLite, from the weakest: `OR`, `AND`,
+//! `NOT`, the equality group (`=`, `!=`, `IS`), the order group (`<`, `<=`,
+//! `>`, `>=`), and a sign.
+
+use super::ast::{CompareOp, Expr};
+use super::parser::{unsupported, Parser};
+use super::token::Token;
+use crate::error::Result;
+use crate::value::Value;
+
+/// The operators of SQLite that rsqlite does not have.
+const OPERATOR_SYMBOLS: [&str; 10] = ["+", "-", "*", "/", "%", "||", "&", "|", "<<", ">>"];
+const OPERATOR_WORDS: [&str; 8] = [
+    "LIKE", "GLOB", "REGEXP", "MATCH", "IN", "BETWEEN", "COLLATE", "ESCAPE",
+];
+const OTHER_EXPRESSIONS: [&str; 6] = [
+    "CASE",
+    "CAST",
+    "EXISTS",
+    "CURRENT_TIME",
+    "CURRENT_DATE",
+    "CURRENT_TIMESTAMP",
+];
+
+fn compare(op: CompareOp, left: Expr, right: Expr) -> Expr {
+    Expr::Compare(op, Box::new(left), Box::new(right))
+}
+
+impl Parser<'_> {
+    pub(super) fn expr(&mut self) -> Result<Expr> {
+        let mut left = self.and_expr()?;
+        while self.keyword("OR") {
+            left = Expr::Or(Box::new(left), Box::new(self.and_expr()?));
+        }
+        Ok(left)
+    }
+
+    fn and_expr(&mut self) -> Result<Expr> {
+        let mut left = self.not_expr()?;
+        while self.keyword("AND") {
+            left = Expr::And(Box::new(left), Box::new(self.not_expr()?));
+        }
+        Ok(left)
+    }
+
+    fn not_expr(&mut self) -> Result<Expr> {
+        if self.keyword("NOT") {
+            return Ok(Expr::Not(Box::new(self.not_expr()?)));
+        }
+        self.equality()
+    }
+
+    fn equality(&mut self) -> Result<Expr> {
+        let mut left = self.relational()?;
+        loop {
+            let null = Expr::Literal(Value::Null);
+            if self.keyword("ISNULL") {
+                left = compare(CompareOp::Is, left, null);
+            } else if self.keyword("NOTNULL") {
+                left = compare(CompareOp::IsNot, left, null);
+            } else if self.at_keyword("NOT") && self.keyword_at(1, "NULL") {
+                self.advance(2);
+                left = compare(CompareOp::IsNot, left, null);
+            } else if self.symbol("=") || self.symbol("==") {
+                left = compare(CompareOp::Eq, left, self.relational()?);
+            } else if self.symbol("!=") || self.symbol("<>") {
+                left = compare(CompareOp::Ne, left, self.relational()?);
+            } else if self.keyword("IS") {
+                let op = match self.keyword("NOT") {
+                    true => CompareOp::IsNot,
+                    false => CompareOp::Is,
+                };
+                self.reject(&["DISTINCT"], "IS DISTINCT FROM")?;
+                left = compare(op, left, self.relational()?);
+            } else {
+                return Ok(left);
+            }
+        }
+    }
+
+    fn relational(&mut self) -> Result<Expr> {
+        let mut left = self.operand()?;
+        loop {
+            let op = if self.symbol("<") {
+                CompareOp::Lt
+            } else if self.symbol("<=") {
+                CompareOp::Le
+            } else if self.symbol(">") {
+                CompareOp::Gt
+            } else if self.symbol(">=") {
+                CompareOp::Ge
+            } else {
+                return Ok(left);
+            };
+            left = compare(op, left, self.operand()?);
+        }
+    }
+
+    /// One operand of a comparison. An operator after it that rsqlite does
+    /// not have gives the error "unsupported".
+    fn operand(&mut self) -> Result<Expr> {
+        let expr = self.unary()?;
+        let not = usize::from(self.at_keyword("NOT"));
+        match self.tokens.get(self.at + not).map(|t| &t.token) {
+            Some(Token::Symbol(s)) if not == 0 && OPERATOR_SYMBOLS.contains(s) => {
+                Err(unsupported(&format!("the operator `{s}`")))
+            }
+            Some(Token::Word(w)) if OPERATOR_WORDS.iter().any(|o| w.eq_ignore_ascii_case(o)) => {
+                Err(unsupported(&format!(
+                    "the operator {}",
+                    w.to_ascii_uppercase()
+                )))
+            }
+            _ => Ok(expr),
+        }
+    }
+
+    /// A primary expression, or a number with a sign.
+    pub(super) fn unary(&mut self) -> Result<Expr> {
+        if self.at_keyword("NOT") {
+            return self.not_expr();
+        }
+        let minus = self.symbol("-");
+        if !minus && !self.symbol("+") {
+            return self.primary();
+        }
+        // The smallest integer has no positive form, so the literal after
+        // the minus sign is a real. SQLite makes the integer from the text.
+        if minus && self.at < self.tokens.len() && self.token_text(self.at) == "9223372036854775808"
+        {
+            self.advance(1);
+            return Ok(Expr::Literal(Value::Integer(i64::MIN)));
+        }
+        let value = match self.unary()? {
+            Expr::Literal(Value::Integer(i)) if minus => match i.checked_neg() {
+                Some(negative) => Value::Integer(negative),
+                None => Value::Real(-(i as f64)),
+            },
+            Expr::Literal(Value::Real(r)) if minus => Value::Real(-r),
+            Expr::Literal(value @ (Value::Integer(_) | Value::Real(_))) => value,
+            _ => return Err(unsupported("a sign before a value that is not a number")),
+        };
+        Ok(Expr::Literal(value))
+    }
+
+    fn primary(&mut self) -> Result<Expr> {
+        let value = match self.peek() {
+            Some(Token::Integer(i)) => Value::Integer(*i),
+            Some(Token::Real(r)) => Value::Real(*r),
+            Some(Token::Text(t)) => Value::Text(t.clone()),
+            Some(Token::Blob(b)) => Value::Blob(b.clone()),
+            Some(Token::Symbol("(")) => return self.brackets(),
+            Some(Token::Symbol("?")) => return Err(unsupported("a bound parameter")),
+            Some(Token::Symbol("~")) => return Err(unsupported("the operator `~`")),
+            Some(Token::Word(_)) | Some(Token::Quoted(_)) => return self.word(),
+            _ => return Err(self.syntax_error()),
+        };
+        self.advance(1);
+        Ok(Expr::Literal(value))
+    }
+
+    fn brackets(&mut self) -> Result<Expr> {
+        self.advance(1);
+        self.reject(&["SELECT", "WITH", "VALUES"], "a subquery")?;
+        let expr = self.expr()?;
+        if self.at_symbol(",") {
+            return Err(unsupported("a row value"));
+        }
+        self.expect_symbol(")")?;
+        Ok(expr)
+    }
+
+    /// An expression that starts with a word: a constant or a column.
+    fn word(&mut self) -> Result<Expr> {
+        let quoted = matches!(self.peek(), Some(Token::Quoted(_)));
+        let constant = [
+            ("NULL", Value::Null),
+            ("TRUE", Value::Integer(1)),
+            ("FALSE", Value::Integer(0)),
+        ]
+        .into_iter()
+        .find(|(word, _)| !quoted && self.at_keyword(word));
+        if let Some((_, value)) = constant {
+            self.advance(1);
+            return Ok(Expr::Literal(value));
+        }
+        if !quoted && self.at_any_keyword(&OTHER_EXPRESSIONS) {
+            let word = self.token_text(self.at).to_ascii_uppercase();
+            return Err(unsupported(&format!("the expression {word}")));
+        }
+        if !quoted
+            && self
+                .tokens
+                .get(self.at + 1)
+                .is_some_and(|t| t.token == Token::Symbol("("))
+        {
+            let name = self.token_text(self.at);
+            return Err(unsupported(&format!("the function {name}()")));
+        }
+        let first = self.name()?;
+        if !self.symbol(".") {
+            return Ok(Expr::Column {
+                table: None,
+                name: first,
+            });
+        }
+        if self.at_symbol("*") {
+            return Err(unsupported("all columns of one table: `table.*`"));
+        }
+        Ok(Expr::Column {
+            table: Some(first),
+            name: self.name()?,
+        })
+    }
+
+    /// An integer constant, for `LIMIT` and `OFFSET`.
+    pub(super) fn integer(&mut self) -> Result<i64> {
+        match self.expr()? {
+            Expr::Literal(Value::Integer(i)) => Ok(i),
+            _ => Err(unsupported(
+                "a LIMIT or OFFSET that is not an integer constant",
+            )),
+        }
+    }
+}

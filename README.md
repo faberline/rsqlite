@@ -20,6 +20,10 @@ What exists:
   overflow pages.
 - The schema reader: the tables, indexes, views and triggers of a database.
 - A coverage ratchet in CI. The line coverage baseline is in `aw.toml`.
+- The SQL tokenizer and parser for the statements of the first version:
+  `SELECT`, `CREATE TABLE`, `INSERT`, `DELETE`, `UPDATE`, `BEGIN`, `COMMIT`
+  and `ROLLBACK`. A feature that `rsqlite` does not have gives the error
+  "unsupported" with the name of the feature.
 - The differential test harness. It runs SQL in the `sqlite3` program of the
   reference version and gives the result to a test.
 
@@ -45,7 +49,8 @@ This goal is a draft. The owner can change it.
 
 ## Not there yet
 
-- No SQL parser, no planner and no execution.
+- No execution of SQL. The parser reads the statements of the first version,
+  and nothing runs them yet.
 - No write path, no journal and no write-ahead log (WAL). A database with a WAL
   file that is not empty does not open.
 - No locks and no access from more than one process.

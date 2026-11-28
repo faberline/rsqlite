@@ -1,0 +1,195 @@
+//! The syntax tree of the SQL statements that rsqlite accepts.
+
+use crate::value::Value;
+
+/// One SQL statement.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Statement {
+    Select(Select),
+    CreateTable(CreateTable),
+    Insert(Insert),
+    Delete(Delete),
+    Update(Update),
+    Begin,
+    Commit,
+    Rollback,
+}
+
+/// An expression.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Expr {
+    Literal(Value),
+    /// A column name, with the table name when the SQL gives one.
+    Column {
+        table: Option<String>,
+        name: String,
+    },
+    Not(Box<Expr>),
+    Compare(CompareOp, Box<Expr>, Box<Expr>),
+    And(Box<Expr>, Box<Expr>),
+    Or(Box<Expr>, Box<Expr>),
+}
+
+/// A comparison operator. `Is` and `IsNot` compare NULL as a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompareOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Is,
+    IsNot,
+}
+
+/// One item of the result list of a `SELECT`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ResultColumn {
+    /// `*`: all columns of the table.
+    Star,
+    Expr {
+        expr: Expr,
+        alias: Option<String>,
+    },
+}
+
+/// One term of `ORDER BY`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OrderTerm {
+    pub expr: Expr,
+    pub descending: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Select {
+    pub columns: Vec<ResultColumn>,
+    /// The table of `FROM`. `None` for a `SELECT` without `FROM`.
+    pub from: Option<String>,
+    pub where_clause: Option<Expr>,
+    pub order_by: Vec<OrderTerm>,
+    /// The value of `LIMIT`. A negative value means no limit.
+    pub limit: Option<i64>,
+    /// The value of `OFFSET`. 0 when the SQL gives none.
+    pub offset: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Insert {
+    pub table: String,
+    /// The column list. `None` when the SQL gives none.
+    pub columns: Option<Vec<String>>,
+    pub rows: Vec<Vec<Expr>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Delete {
+    pub table: String,
+    pub where_clause: Option<Expr>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Update {
+    pub table: String,
+    pub assignments: Vec<(String, Expr)>,
+    pub where_clause: Option<Expr>,
+}
+
+/// The type affinity of a column: the storage class that the column prefers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Affinity {
+    Integer,
+    Text,
+    Blob,
+    Real,
+    Numeric,
+}
+
+/// The default value of a column.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ColumnDefault {
+    /// A constant. A column without `DEFAULT` has the constant NULL.
+    Value(Value),
+    /// An expression. rsqlite does not calculate it.
+    Expression,
+}
+
+/// One column of `CREATE TABLE`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColumnDef {
+    pub name: String,
+    /// The declared type, for example `INTEGER` or `VARCHAR`. It can be empty.
+    pub type_name: String,
+    pub not_null: bool,
+    pub default: ColumnDefault,
+}
+
+impl ColumnDef {
+    /// The affinity that SQLite gives to the declared type.
+    pub fn affinity(&self) -> Affinity {
+        let name = self.type_name.to_ascii_uppercase();
+        let has = |parts: &[&str]| parts.iter().any(|part| name.contains(part));
+        if has(&["INT"]) {
+            Affinity::Integer
+        } else if has(&["CHAR", "CLOB", "TEXT"]) {
+            Affinity::Text
+        } else if name.is_empty() || has(&["BLOB"]) {
+            Affinity::Blob
+        } else if has(&["REAL", "FLOA", "DOUB"]) {
+            Affinity::Real
+        } else {
+            Affinity::Numeric
+        }
+    }
+}
+
+/// A `CREATE TABLE` statement. The parser also reads the statements in the
+/// schema of a database that SQLite wrote, so it accepts more than rsqlite
+/// can do. The two lists of limits name the parts that rsqlite cannot do.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreateTable {
+    pub name: String,
+    pub if_not_exists: bool,
+    pub columns: Vec<ColumnDef>,
+    /// The column that is another name of the rowid: `INTEGER PRIMARY KEY`.
+    pub rowid_alias: Option<usize>,
+    /// The features of the table that stop a read and a write.
+    pub read_limits: Vec<String>,
+    /// The features of the table that stop a write.
+    pub write_limits: Vec<String>,
+    /// The statement as SQLite keeps it in the schema table.
+    pub sql: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_declared_type_gives_the_affinity() {
+        let affinity = |type_name: &str| {
+            ColumnDef {
+                name: "c".into(),
+                type_name: type_name.into(),
+                not_null: false,
+                default: ColumnDefault::Value(Value::Null),
+            }
+            .affinity()
+        };
+        for name in ["INTEGER", "int", "BIGINT", "POINT", "FLOATING POINT"] {
+            assert_eq!(affinity(name), Affinity::Integer, "{name}");
+        }
+        for name in ["TEXT", "varchar", "NCHAR", "CLOB"] {
+            assert_eq!(affinity(name), Affinity::Text, "{name}");
+        }
+        for name in ["", "BLOB", "blob sub_type"] {
+            assert_eq!(affinity(name), Affinity::Blob, "{name}");
+        }
+        for name in ["REAL", "DOUBLE PRECISION", "float"] {
+            assert_eq!(affinity(name), Affinity::Real, "{name}");
+        }
+        for name in ["NUMERIC", "DECIMAL", "BOOLEAN", "DATE", "STRING"] {
+            assert_eq!(affinity(name), Affinity::Numeric, "{name}");
+        }
+    }
+}
