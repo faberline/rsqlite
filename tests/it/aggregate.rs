@@ -36,7 +36,7 @@ fn an_empty_table_has_one_row() {
         &db,
         &[
             "SELECT count(*), count(a), sum(a), total(a), avg(a), min(a), max(a) FROM empty",
-            "SELECT count(*), count(a), sum(a), total(a), avg(a), min(a), max(a) \
+            "SELECT count(*), count(i), sum(i), total(i), avg(i), min(i), max(i) \
              FROM kinds WHERE id < 0",
             "SELECT count(*) FROM empty WHERE 0",
             "SELECT count(*), sum(i) FROM kinds WHERE id < 0 ORDER BY 1",
