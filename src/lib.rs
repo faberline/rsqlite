@@ -3,6 +3,7 @@
 //! See `README.md` for the goal and for the parts that exist.
 
 mod btree;
+mod cli;
 mod db;
 mod error;
 mod exec;
@@ -17,6 +18,7 @@ pub use btree::{
     delete_row, insert_row, local_payload_size, max_rowid, page_header_offset, read_payload,
     InteriorCell, LeafCell, TableCursor, TablePage,
 };
+pub use cli::run_cli;
 pub use db::{display_value, Database};
 pub use error::{Error, Result};
 pub use exec::QueryResult;

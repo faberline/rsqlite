@@ -57,8 +57,39 @@ What exists:
   are in the database file only after `COMMIT`. A statement that gives an
   error in a transaction changes nothing, and the earlier statements of the
   transaction stay.
+- The command-line program `rsqlite <database file> "<SQL>"`. See
+  [Use](#use).
 - The differential test harness. It runs SQL in the `sqlite3` program of the
   reference version and gives the result to a test.
+
+## Use
+
+The command-line program runs SQL on one database file:
+
+```console
+$ cargo run --quiet -- app.db "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, age INT)"
+$ cargo run --quiet -- app.db "INSERT INTO users(name, age) VALUES ('Ann', 31), ('Bo', NULL)"
+$ cargo run --quiet -- app.db "SELECT id, name, age FROM users ORDER BY name"
+1|Ann|31
+2|Bo|
+```
+
+It prints the rows of each `SELECT`: one row on each line, with `|` between
+the values, and NULL as an empty text. An error goes to the standard error
+output and the exit code is 1. A wrong use gives the exit code 2. The
+program has no options.
+
+The library has the same function:
+
+```rust,no_run
+let mut db = rsqlite::Database::open("app.db")?;
+db.query("BEGIN; UPDATE users SET age = 32 WHERE name = 'Ann'; COMMIT")?;
+let result = db.query("SELECT name, age FROM users WHERE age >= 18")?;
+for row in &result.rows {
+    println!("{row:?}");
+}
+# Ok::<(), rsqlite::Error>(())
+```
 
 ## Goal (draft)
 

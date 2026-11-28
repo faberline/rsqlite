@@ -56,16 +56,23 @@ impl Database {
     /// `ROLLBACK` drops them. A transaction that is open when the
     /// `Database` is dropped is dropped too.
     pub fn query(&mut self, sql: &str) -> Result<QueryResult> {
-        let mut result = QueryResult {
+        let mut last = QueryResult {
             columns: Vec::new(),
             rows: Vec::new(),
         };
+        self.execute(sql, &mut |result| last = result)?;
+        Ok(last)
+    }
+
+    /// Run the statements in `sql` and give the rows of each `SELECT` to
+    /// `each`. The rules of [`Database::query`] apply.
+    pub fn execute(&mut self, sql: &str, each: &mut dyn FnMut(QueryResult)) -> Result<()> {
         self.pager.refresh()?;
         let mut from = 0;
         while let Some((statement, next)) = parse_statement(sql, from)? {
             from = next;
             match statement {
-                Statement::Select(select) => result = run_select(&mut self.pager, &select)?,
+                Statement::Select(select) => each(run_select(&mut self.pager, &select)?),
                 Statement::CreateTable(create) => {
                     self.change(|pager| run_create_table(pager, &create))?
                 }
@@ -83,7 +90,7 @@ impl Database {
                 }
             };
         }
-        Ok(result)
+        Ok(())
     }
 
     /// `BEGIN` needs `explicit` = `false`, and `COMMIT` and `ROLLBACK` need
