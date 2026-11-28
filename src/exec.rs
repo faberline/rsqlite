@@ -1,5 +1,6 @@
 //! The executor: it runs a parsed statement on a database.
 
+mod arith;
 mod change;
 mod compare;
 mod create;

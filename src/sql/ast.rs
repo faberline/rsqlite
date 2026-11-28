@@ -28,6 +28,10 @@ pub enum Expr {
     Compare(CompareOp, Box<Expr>, Box<Expr>),
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
+    /// `left op right` for one of the arithmetic operators.
+    Binary(BinaryOp, Box<Expr>, Box<Expr>),
+    /// `-expr` where `expr` is not a number literal.
+    Negate(Box<Expr>),
 }
 
 /// A comparison operator. `Is` and `IsNot` compare NULL as a value.
@@ -41,6 +45,16 @@ pub enum CompareOp {
     Ge,
     Is,
     IsNot,
+}
+
+/// An arithmetic operator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
 }
 
 /// One item of the result list of a `SELECT`.

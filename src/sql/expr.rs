@@ -2,16 +2,17 @@
 //!
 //! The operator order is the order of SQLite, from the weakest: `OR`, `AND`,
 //! `NOT`, the equality group (`=`, `!=`, `IS`), the order group (`<`, `<=`,
-//! `>`, `>=`), and a sign.
+//! `>`, `>=`), the sum group (`+`, `-`), the product group (`*`, `/`, `%`),
+//! and a sign.
 
-use super::ast::{CompareOp, Expr};
+use super::ast::{BinaryOp, CompareOp, Expr};
 use super::parser::{unsupported, Parser};
 use super::token::Token;
 use crate::error::Result;
 use crate::value::Value;
 
 /// The operators of SQLite that rsqlite does not have.
-const OPERATOR_SYMBOLS: [&str; 10] = ["+", "-", "*", "/", "%", "||", "&", "|", "<<", ">>"];
+const OPERATOR_SYMBOLS: [&str; 5] = ["||", "&", "|", "<<", ">>"];
 const OPERATOR_WORDS: [&str; 8] = [
     "LIKE", "GLOB", "REGEXP", "MATCH", "IN", "BETWEEN", "COLLATE", "ESCAPE",
 ];
@@ -81,7 +82,7 @@ impl Parser<'_> {
     }
 
     fn relational(&mut self) -> Result<Expr> {
-        let mut left = self.operand()?;
+        let mut left = self.additive()?;
         loop {
             let op = if self.symbol("<") {
                 CompareOp::Lt
@@ -94,7 +95,41 @@ impl Parser<'_> {
             } else {
                 return Ok(left);
             };
-            left = compare(op, left, self.operand()?);
+            left = compare(op, left, self.additive()?);
+        }
+    }
+
+    /// `+` and `-`, from left to right.
+    fn additive(&mut self) -> Result<Expr> {
+        let mut left = self.multiplicative()?;
+        loop {
+            let op = if self.symbol("+") {
+                BinaryOp::Add
+            } else if self.symbol("-") {
+                BinaryOp::Sub
+            } else {
+                return Ok(left);
+            };
+            let right = self.multiplicative()?;
+            left = Expr::Binary(op, Box::new(left), Box::new(right));
+        }
+    }
+
+    /// `*`, `/` and `%`, from left to right.
+    fn multiplicative(&mut self) -> Result<Expr> {
+        let mut left = self.operand()?;
+        loop {
+            let op = if self.symbol("*") {
+                BinaryOp::Mul
+            } else if self.symbol("/") {
+                BinaryOp::Div
+            } else if self.symbol("%") {
+                BinaryOp::Rem
+            } else {
+                return Ok(left);
+            };
+            let right = self.operand()?;
+            left = Expr::Binary(op, Box::new(left), Box::new(right));
         }
     }
 
@@ -133,16 +168,16 @@ impl Parser<'_> {
             self.advance(1);
             return Ok(Expr::Literal(Value::Integer(i64::MIN)));
         }
-        let value = match self.unary()? {
+        let inner = self.unary()?;
+        Ok(match inner {
             Expr::Literal(Value::Integer(i)) if minus => match i.checked_neg() {
-                Some(negative) => Value::Integer(negative),
-                None => Value::Real(-(i as f64)),
+                Some(negative) => Expr::Literal(Value::Integer(negative)),
+                None => Expr::Literal(Value::Real(-(i as f64))),
             },
-            Expr::Literal(Value::Real(r)) if minus => Value::Real(-r),
-            Expr::Literal(value @ (Value::Integer(_) | Value::Real(_))) => value,
-            _ => return Err(unsupported("a sign before a value that is not a number")),
-        };
-        Ok(Expr::Literal(value))
+            Expr::Literal(Value::Real(r)) if minus => Expr::Literal(Value::Real(-r)),
+            other if minus => Expr::Negate(Box::new(other)),
+            other => other,
+        })
     }
 
     fn primary(&mut self) -> Result<Expr> {

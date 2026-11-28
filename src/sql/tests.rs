@@ -149,15 +149,63 @@ fn a_sign_before_a_number() {
         expr("- -9223372036854775808"),
         Expr::Literal(Value::Real(9_223_372_036_854_775_808.0))
     );
+    assert_eq!(expr("-a"), Expr::Negate(Box::new(col("a"))));
+    assert_eq!(expr("+a"), col("a"));
+    assert_eq!(expr("+'a'"), Expr::Literal(Value::Text("a".into())));
     assert_eq!(
-        unsupported("SELECT -a"),
-        "a sign before a value that is not a number"
-    );
-    assert_eq!(
-        unsupported("SELECT +'a'"),
-        "a sign before a value that is not a number"
+        expr("- -a"),
+        Expr::Negate(Box::new(Expr::Negate(Box::new(col("a")))))
     );
     assert_eq!(syntax("SELECT -"), "incomplete input");
+}
+
+#[test]
+fn arithmetic_operator_order() {
+    let bin = |op, l, r| Expr::Binary(op, Box::new(l), Box::new(r));
+    let a = || col("a");
+    let b = || col("b");
+    let c = || col("c");
+    let d = || col("d");
+    assert_eq!(
+        expr("1 + 2 * 3"),
+        bin(BinaryOp::Add, int(1), bin(BinaryOp::Mul, int(2), int(3)))
+    );
+    assert_eq!(
+        expr("a - b - c"),
+        bin(BinaryOp::Sub, bin(BinaryOp::Sub, a(), b()), c())
+    );
+    assert_eq!(
+        expr("a * b / c % d"),
+        bin(
+            BinaryOp::Rem,
+            bin(BinaryOp::Div, bin(BinaryOp::Mul, a(), b()), c()),
+            d()
+        )
+    );
+    assert_eq!(
+        expr("a + b < c"),
+        cmp(CompareOp::Lt, bin(BinaryOp::Add, a(), b()), c())
+    );
+    assert_eq!(
+        expr("a = b + 1"),
+        cmp(CompareOp::Eq, a(), bin(BinaryOp::Add, b(), int(1)))
+    );
+    assert_eq!(
+        expr("-a * b"),
+        bin(BinaryOp::Mul, Expr::Negate(Box::new(a())), b())
+    );
+    assert_eq!(expr("a - -1"), bin(BinaryOp::Sub, a(), int(-1)));
+    assert_eq!(
+        expr("(a + b) * c"),
+        bin(BinaryOp::Mul, bin(BinaryOp::Add, a(), b()), c())
+    );
+    // Arithmetic binds more than AND.
+    assert!(matches!(expr("2 * 3 AND a"), Expr::And(_, _)));
+    assert_eq!(
+        unsupported("SELECT 1 LIMIT 1 + 1"),
+        "a LIMIT or OFFSET that is not an integer constant"
+    );
+    assert_eq!(syntax("SELECT 1 +"), "incomplete input");
 }
 
 #[test]

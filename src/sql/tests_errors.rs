@@ -105,8 +105,6 @@ fn features_that_are_not_supported() {
         ("SELECT count(*) FROM t", "the function count()"),
         ("SELECT a FROM t WHERE a IN (SELECT 1)", "the operator IN"),
         ("SELECT (SELECT 1)", "a subquery"),
-        ("SELECT a + 1 FROM t", "the operator `+`"),
-        ("SELECT a FROM t WHERE a * 2 = 4", "the operator `*`"),
         ("SELECT a || 'x' FROM t", "the operator `||`"),
         ("SELECT ~a FROM t", "the operator `~`"),
         ("SELECT a FROM t WHERE a LIKE 'x%'", "the operator LIKE"),

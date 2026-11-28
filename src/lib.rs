@@ -28,8 +28,8 @@ pub use format::{
 };
 pub use schema::{find_table, read_schema, ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
 pub use sql::{
-    parse, parse_statement, Affinity, ColumnDef, ColumnDefault, CompareOp, CreateTable, Delete,
-    Expr, Insert, OrderTerm, ResultColumn, Select, Statement, Update,
+    parse, parse_statement, Affinity, BinaryOp, ColumnDef, ColumnDefault, CompareOp, CreateTable,
+    Delete, Expr, Insert, OrderTerm, ResultColumn, Select, Statement, Update,
 };
 pub use storage::{FileStorage, MemStorage, Pager, Storage};
 pub use value::Value;
