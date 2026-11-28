@@ -298,6 +298,82 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
 mod tests {
     use super::*;
 
+    /// Every path of the aggregate executor, on a small table. The
+    /// differential tests check the same kinds of query against the reference.
+    #[test]
+    fn aggregate_queries_on_each_path() {
+        use crate::db::Database;
+        use crate::storage::MemStorage;
+        let storage = MemStorage::new(Vec::new());
+        let mut db = Database::from_storage(Box::new(storage)).unwrap();
+        db.execute(
+            "CREATE TABLE t(a, b); INSERT INTO t VALUES (1, 30), (2, 10), (3, 20), (4, NULL);",
+            &mut |_| {},
+        )
+        .unwrap();
+        let int = Value::Integer;
+        let real = Value::Real;
+        let cases: Vec<(&str, Vec<Vec<Value>>)> = vec![
+            (
+                "SELECT count(*), count(b), sum(b), total(b), avg(b), min(b), max(b) FROM t",
+                vec![vec![
+                    int(4),
+                    int(3),
+                    int(60),
+                    real(60.0),
+                    real(20.0),
+                    int(10),
+                    int(30),
+                ]],
+            ),
+            ("SELECT a, min(b) FROM t", vec![vec![int(2), int(10)]]),
+            ("SELECT a, max(b) FROM t", vec![vec![int(1), int(30)]]),
+            (
+                "SELECT a, min(b) FROM t WHERE a > 9",
+                vec![vec![Value::Null, Value::Null]],
+            ),
+            (
+                "SELECT b, count(*) FROM t WHERE a < 3",
+                vec![vec![int(30), int(2)]],
+            ),
+            ("SELECT count(*) FROM t LIMIT 0", vec![]),
+            ("SELECT count(*) FROM t LIMIT 1 OFFSET 1", vec![]),
+            (
+                "SELECT count(*) FROM t ORDER BY count(*) DESC",
+                vec![vec![int(4)]],
+            ),
+            (
+                "SELECT count(*) > 1 AND NOT count(*) = 0 OR 1 FROM t",
+                vec![vec![int(1)]],
+            ),
+            (
+                "SELECT -min(b), count(*) + 1, max(b) - min(b) FROM t",
+                vec![vec![int(-10), int(5), int(20)]],
+            ),
+            (
+                "SELECT count(*), sum(1), max(2) + 1",
+                vec![vec![int(1), int(1), int(3)]],
+            ),
+            (
+                "SELECT rowid, count(*) FROM t WHERE a > 9",
+                vec![vec![Value::Null, int(0)]],
+            ),
+            ("SELECT count(*) FROM t WHERE a > 9", vec![vec![int(0)]]),
+            ("SELECT sum(b) FROM t WHERE a > 9", vec![vec![Value::Null]]),
+        ];
+        for (sql, rows) in cases {
+            assert_eq!(db.query(sql).unwrap().rows, rows, "{sql}");
+        }
+        // Two extremes: the bare column takes the first row.
+        assert_eq!(
+            db.query("SELECT a, min(b), max(b) FROM t")
+                .unwrap()
+                .rows
+                .len(),
+            1
+        );
+    }
+
     #[test]
     fn the_position_words() {
         let words: Vec<String> = [1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 111]
