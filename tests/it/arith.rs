@@ -57,10 +57,11 @@ fn the_sign_matches_the_reference() {
     reference::exec(&db, "CREATE TABLE z(a)").unwrap();
     let mut queries = Vec::new();
     for x in operands() {
-        queries.push(format!("SELECT -{x}"));
-        queries.push(format!("SELECT +{x}"));
-        queries.push(format!("SELECT - -{x}"));
-        queries.push(format!("SELECT -(-{x})"));
+        // A space after each sign: `--` starts an SQL comment.
+        queries.push(format!("SELECT - {x}"));
+        queries.push(format!("SELECT + {x}"));
+        queries.push(format!("SELECT - - {x}"));
+        queries.push(format!("SELECT -({x})"));
     }
     same_all(&db, &queries);
 }

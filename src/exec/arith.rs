@@ -29,13 +29,13 @@ impl Number {
 
 /// The result of `left op right`.
 pub(crate) fn arith(op: BinaryOp, left: Value, right: Value) -> Value {
-    let (Some(left), Some(right)) = (number(&left), number(&right)) else {
+    let (Some(l), Some(r)) = (number(&left), number(&right)) else {
         return Value::Null;
     };
     match op {
-        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => add_sub_mul(op, left, right),
-        BinaryOp::Div => divide(left, right),
-        BinaryOp::Rem => remainder(left, right),
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => add_sub_mul(op, l, r),
+        BinaryOp::Div => divide(l, r),
+        BinaryOp::Rem => remainder(&left, &right, l, r),
     }
 }
 
@@ -104,10 +104,11 @@ fn divide(left: Number, right: Number) -> Value {
     }
 }
 
-/// `%`: both operands are cut to integers. A zero divisor gives NULL.
-fn remainder(left: Number, right: Number) -> Value {
-    let both_int = matches!((&left, &right), (Number::Int(_), Number::Int(_)));
-    let (a, b) = (left.as_i64(), right.as_i64());
+/// `%`: both operands are cut to integers. A text or a blob is cut to its
+/// integer prefix, so `'1e3'` is 1. A zero divisor gives NULL.
+fn remainder(left: &Value, right: &Value, l: Number, r: Number) -> Value {
+    let both_int = matches!((&l, &r), (Number::Int(_), Number::Int(_)));
+    let (a, b) = (cut(left, &l), cut(right, &r));
     if b == 0 {
         return Value::Null;
     }
@@ -118,6 +119,41 @@ fn remainder(left: Number, right: Number) -> Value {
     } else {
         Value::Real(rem as f64)
     }
+}
+
+/// The integer that an operand of `%` gives.
+fn cut(value: &Value, number: &Number) -> i64 {
+    match value {
+        Value::Text(text) => integer_prefix(text.as_bytes()),
+        Value::Blob(bytes) => integer_prefix(bytes),
+        _ => number.as_i64(),
+    }
+}
+
+/// The integer at the start of a text or a blob, saturated to the range of
+/// `i64`. Leading spaces are skipped and a zero byte ends the text.
+fn integer_prefix(bytes: &[u8]) -> i64 {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    let text = &bytes[..end];
+    let mut i = 0;
+    while i < text.len() && is_space(text[i]) {
+        i += 1;
+    }
+    let negative = text.get(i) == Some(&b'-');
+    if matches!(text.get(i), Some(b'+' | b'-')) {
+        i += 1;
+    }
+    let mut value: i64 = 0;
+    while let Some(digit) = text.get(i).filter(|b| b.is_ascii_digit()) {
+        let d = i64::from(digit - b'0');
+        value = if negative {
+            value.saturating_mul(10).saturating_sub(d)
+        } else {
+            value.saturating_mul(10).saturating_add(d)
+        };
+        i += 1;
+    }
+    value
 }
 
 /// The number that a value gives in arithmetic. NULL gives no number.
@@ -286,6 +322,8 @@ mod tests {
         assert_eq!(arith(BinaryOp::Rem, real(1.5), real(0.5)), null);
         assert_eq!(arith(BinaryOp::Rem, real(1.0), int(0)), null);
         assert_eq!(arith(BinaryOp::Rem, int(5), int(-1)), int(0));
+        // A text operand is cut to its integer prefix: `1e3` is 1.
+        assert_eq!(arith(BinaryOp::Rem, int(1), text("1e3")), real(0.0));
         assert_eq!(arith(BinaryOp::Rem, int(i64::MIN), int(-1)), int(0));
     }
 
