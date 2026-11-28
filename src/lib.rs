@@ -5,7 +5,12 @@
 mod error;
 mod format;
 mod storage;
+mod value;
 
 pub use error::{Error, Result};
-pub use format::{has_sqlite3_magic, Header, TextEncoding, HEADER_SIZE, SQLITE3_MAGIC};
+pub use format::{
+    decode_record, has_sqlite3_magic, read_varint, varint_len, write_varint, Header, TextEncoding,
+    HEADER_SIZE, SQLITE3_MAGIC,
+};
 pub use storage::{FileStorage, MemStorage, Pager, Storage};
+pub use value::Value;
