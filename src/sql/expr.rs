@@ -163,10 +163,28 @@ impl Parser<'_> {
         }
         // The smallest integer has no positive form, so the literal after
         // the minus sign is a real. SQLite makes the integer from the text.
-        if minus && self.at < self.tokens.len() && self.token_text(self.at) == "9223372036854775808"
-        {
-            self.advance(1);
-            return Ok(Expr::Literal(Value::Integer(i64::MIN)));
+        // SQLite folds the sign into the literal even when brackets are
+        // between them: `-(9223372036854775808)` is the integer too.
+        if minus {
+            const SMALLEST: &str = "9223372036854775808";
+            let text = |i: usize| self.tokens.get(i).map(|_| self.token_text(i));
+            if text(self.at) == Some(SMALLEST) {
+                self.advance(1);
+                return Ok(Expr::Literal(Value::Integer(i64::MIN)));
+            }
+            let bracketed = self
+                .tokens
+                .get(self.at)
+                .is_some_and(|t| t.token == Token::Symbol("("))
+                && text(self.at + 1) == Some(SMALLEST)
+                && self
+                    .tokens
+                    .get(self.at + 2)
+                    .is_some_and(|t| t.token == Token::Symbol(")"));
+            if bracketed {
+                self.advance(3);
+                return Ok(Expr::Literal(Value::Integer(i64::MIN)));
+            }
         }
         let inner = self.unary()?;
         Ok(match inner {

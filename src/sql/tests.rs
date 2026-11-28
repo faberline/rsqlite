@@ -145,6 +145,7 @@ fn a_sign_before_a_number() {
         Expr::Literal(Value::Real(9_223_372_036_854_775_808.0))
     );
     assert_eq!(expr("-9223372036854775808"), int(i64::MIN));
+    assert_eq!(expr("-(9223372036854775808)"), int(i64::MIN));
     assert_eq!(
         expr("- -9223372036854775808"),
         Expr::Literal(Value::Real(9_223_372_036_854_775_808.0))
