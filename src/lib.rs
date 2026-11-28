@@ -5,6 +5,7 @@
 mod btree;
 mod error;
 mod format;
+mod schema;
 mod storage;
 mod value;
 
@@ -14,8 +15,9 @@ pub use btree::{
 };
 pub use error::{Error, Result};
 pub use format::{
-    decode_record, has_sqlite3_magic, read_varint, varint_len, write_varint, Header, TextEncoding,
-    HEADER_SIZE, REFERENCE_VERSION_NUMBER, SQLITE3_MAGIC,
+    decode_record, encode_record, has_sqlite3_magic, read_varint, varint_len, write_varint, Header,
+    TextEncoding, HEADER_SIZE, REFERENCE_VERSION_NUMBER, SQLITE3_MAGIC,
 };
+pub use schema::{find_table, read_schema, ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
 pub use storage::{FileStorage, MemStorage, Pager, Storage};
 pub use value::Value;

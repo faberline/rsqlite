@@ -5,7 +5,7 @@
 //! The body holds the values in the same order.
 
 use super::header::TextEncoding;
-use super::varint::read_varint;
+use super::varint::{read_varint, varint_len, write_varint};
 use crate::error::{Error, Result};
 use crate::value::Value;
 
@@ -97,10 +97,116 @@ pub fn decode_record(payload: &[u8], encoding: TextEncoding) -> Result<Vec<Value
     Ok(values)
 }
 
+/// The serial type and the number of body bytes of an integer: the smallest
+/// form that holds it.
+fn integer_type(value: i64) -> (i64, usize) {
+    match value {
+        0 => (8, 0),
+        1 => (9, 0),
+        -0x80..=0x7f => (1, 1),
+        -0x8000..=0x7fff => (2, 2),
+        -0x80_0000..=0x7f_ffff => (3, 3),
+        -0x8000_0000..=0x7fff_ffff => (4, 4),
+        -0x8000_0000_0000..=0x7fff_ffff_ffff => (5, 6),
+        _ => (6, 8),
+    }
+}
+
+/// Encode values as one record. TEXT is written as UTF-8.
+pub fn encode_record(values: &[Value]) -> Vec<u8> {
+    let mut types = Vec::new();
+    let mut body = Vec::new();
+    for value in values {
+        match value {
+            Value::Null => write_varint(0, &mut types),
+            Value::Integer(i) => {
+                let (serial_type, len) = integer_type(*i);
+                write_varint(serial_type, &mut types);
+                body.extend_from_slice(&i.to_be_bytes()[8 - len..]);
+            }
+            Value::Real(r) => {
+                write_varint(7, &mut types);
+                body.extend_from_slice(&r.to_bits().to_be_bytes());
+            }
+            Value::Text(t) => {
+                write_varint(13 + 2 * t.len() as i64, &mut types);
+                body.extend_from_slice(t.as_bytes());
+            }
+            Value::Blob(b) => {
+                write_varint(12 + 2 * b.len() as i64, &mut types);
+                body.extend_from_slice(b);
+            }
+        }
+    }
+    // The header size counts its own varint.
+    let mut header_size = types.len() + 1;
+    while header_size != types.len() + varint_len(header_size as i64) {
+        header_size = types.len() + varint_len(header_size as i64);
+    }
+    let mut record = Vec::with_capacity(header_size + body.len());
+    write_varint(header_size as i64, &mut record);
+    record.extend(types);
+    record.extend(body);
+    record
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::varint::write_varint;
+
+    #[test]
+    fn encoded_values_decode_to_the_same_values() {
+        let mut values = vec![
+            Value::Null,
+            Value::Real(-0.25),
+            Value::Text("héllo".into()),
+            Value::Text(String::new()),
+            Value::Blob(vec![0, 255]),
+            Value::Blob(Vec::new()),
+        ];
+        for shift in [0, 7, 8, 15, 16, 23, 24, 31, 32, 47, 48, 62] {
+            for i in [
+                (1i64 << shift) - 1,
+                1 << shift,
+                -(1 << shift),
+                -(1 << shift) - 1,
+            ] {
+                values.push(Value::Integer(i));
+            }
+        }
+        values.extend([Value::Integer(i64::MAX), Value::Integer(i64::MIN)]);
+        let record = encode_record(&values);
+        assert_eq!(decode_record(&record, TextEncoding::Utf8).unwrap(), values);
+    }
+
+    #[test]
+    fn integers_use_the_smallest_form() {
+        let size = |i: i64| encode_record(&[Value::Integer(i)]).len() - 2;
+        let sizes = [
+            0,
+            1,
+            127,
+            -128,
+            128,
+            32767,
+            32768,
+            1 << 23,
+            1 << 31,
+            1 << 47,
+        ];
+        assert_eq!(sizes.map(size), [0, 0, 1, 1, 2, 2, 3, 4, 6, 8]);
+        assert_eq!(encode_record(&[Value::Integer(1)]), [2, 9]);
+        assert_eq!(encode_record(&[]), [1]);
+    }
+
+    #[test]
+    fn a_header_of_more_than_127_bytes_has_the_right_size() {
+        for count in [126, 127, 128, 200, 16381, 16382, 16383] {
+            let values = vec![Value::Null; count];
+            let record = encode_record(&values);
+            assert_eq!(decode_record(&record, TextEncoding::Utf8).unwrap(), values);
+        }
+    }
 
     /// Build a record from (serial type, body bytes) pairs.
     fn record(columns: &[(i64, &[u8])]) -> Vec<u8> {

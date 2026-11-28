@@ -5,3 +5,4 @@ mod btree;
 mod harness;
 mod pager;
 mod reference;
+mod schema;

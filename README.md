@@ -18,6 +18,7 @@ What exists:
 - The decoder of varints and records: the bytes of one row into values.
 - The table B-tree reader: every row of a table in rowid order, with
   overflow pages.
+- The schema reader: the tables, indexes, views and triggers of a database.
 - The differential test harness. It runs SQL in the `sqlite3` program of the
   reference version and gives the result to a test.
 
