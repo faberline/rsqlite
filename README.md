@@ -82,9 +82,9 @@ for each line. The number is the issue that adds the feature.
   ([#27](https://github.com/faberline/rsqlite/issues/27)).
 - Aggregate functions, `GROUP BY`, `HAVING` and `DISTINCT`
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
-- `||`, the bit operators (`&`, `|`, `<<`, `>>`, `~`), `LIKE`, `GLOB`, `IN`,
-  `BETWEEN`, `CASE`, `CAST`, bound parameters, all functions, `CHECK`, `COLLATE` and a default that is an
-  expression ([#29](https://github.com/faberline/rsqlite/issues/29)).
+- `LIKE`, `GLOB`, `IN`, `BETWEEN`, `CASE`, `CAST`, bound parameters, all
+  functions, `CHECK`, `COLLATE` and a default that is an expression
+  ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - The write-ahead log and `PRAGMA`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
 - `VACUUM` ([#31](https://github.com/faberline/rsqlite/issues/31)).
