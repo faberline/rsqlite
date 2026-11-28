@@ -4,6 +4,7 @@
 mod btree;
 mod differential;
 mod harness;
+mod journal;
 mod pager;
 mod reference;
 mod schema;

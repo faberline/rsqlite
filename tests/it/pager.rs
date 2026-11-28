@@ -96,10 +96,13 @@ fn a_wal_database_opens_when_the_wal_file_is_absent_or_empty() {
 }
 
 #[test]
-fn a_missing_file_and_a_foreign_file_are_errors() {
+fn a_missing_file_is_empty_and_a_foreign_file_is_an_error() {
     let dir = TempDir::new("pager-errors");
-    let err = Pager::open(dir.file("absent.db")).err().unwrap();
-    assert!(matches!(err, Error::Io(_)), "{err}");
+    // A file that does not exist is an empty database. Nothing makes the
+    // file before the first commit.
+    let absent = dir.file("absent.db");
+    assert_eq!(Pager::open(&absent).unwrap().page_count(), 1);
+    assert!(!absent.exists());
     let text = dir.file("notes.txt");
     std::fs::write(&text, "x".repeat(200)).unwrap();
     let err = Pager::open(&text).err().unwrap();
