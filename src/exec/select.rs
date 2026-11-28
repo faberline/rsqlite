@@ -112,11 +112,7 @@ fn sort_key(
 
 /// Call `visit` for each row of the table. A `SELECT` without `FROM` has one
 /// row with no columns.
-fn scan(
-    pager: &mut Pager,
-    table: Option<&Table>,
-    mut visit: impl FnMut(&Row) -> Result<()>,
-) -> Result<()> {
+fn scan(pager: &mut Pager, table: Option<&Table>, mut visit: impl FnMut(&Row)) -> Result<()> {
     match table {
         Some(table) => {
             let encoding = pager.header().text_encoding;
@@ -126,14 +122,17 @@ fn scan(
                 visit(&Row {
                     rowid,
                     values: &values,
-                })?;
+                });
             }
             Ok(())
         }
-        None => visit(&Row {
-            rowid: 0,
-            values: &[],
-        }),
+        None => {
+            visit(&Row {
+                rowid: 0,
+                values: &[],
+            });
+            Ok(())
+        }
     }
 }
 
@@ -184,12 +183,12 @@ fn run_aggregate(
     let mut representative: Option<(i64, Vec<Value>)> = None;
     scan(pager, table, |row| {
         if filter.is_some_and(|f| truth(&eval(f, row)) != Some(true)) {
-            return Ok(());
+            return;
         }
         let mut replaced = false;
         for (index, (spec, acc)) in specs.iter().zip(accumulators.iter_mut()).enumerate() {
             let value = spec.arg.as_ref().map(|arg| eval(arg, row));
-            let changed = acc.add(value.as_ref())?;
+            let changed = acc.add(value.as_ref());
             if Some(index) == extreme {
                 replaced = changed;
             }
@@ -202,7 +201,6 @@ fn run_aggregate(
         if take {
             representative = Some((row.rowid, row.values.to_vec()));
         }
-        Ok(())
     })?;
     let results = accumulators
         .iter()
@@ -265,7 +263,7 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
             .as_ref()
             .is_some_and(|f| truth(&eval(f, row)) != Some(true))
         {
-            return Ok(());
+            return;
         }
         let output: Vec<Value> = exprs.iter().map(|expr| eval(expr, row)).collect();
         let sort_values = keys.iter().map(|key| match key {
@@ -273,7 +271,6 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
             SortKey::Expr(expr) => eval(expr, row),
         });
         kept.push((sort_values.collect(), output));
-        Ok(())
     })?;
 
     // The sort is stable: rows with equal keys stay in rowid order.

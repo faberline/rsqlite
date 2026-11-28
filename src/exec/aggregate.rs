@@ -63,25 +63,25 @@ impl Accumulator {
     /// Add one value. `None` is a row of `count(*)`. The result is true when
     /// the value is the new minimum or maximum; it is false for the other
     /// functions.
-    pub(crate) fn add(&mut self, value: Option<&Value>) -> Result<bool> {
+    pub(crate) fn add(&mut self, value: Option<&Value>) -> bool {
         let value = match value {
             None => {
                 self.count += 1;
-                return Ok(false);
+                return false;
             }
-            Some(Value::Null) => return Ok(false),
+            Some(Value::Null) => return false,
             Some(value) => value,
         };
         match self.func {
             AggregateFunc::Count => {
                 self.count += 1;
-                Ok(false)
+                false
             }
-            AggregateFunc::Min | AggregateFunc::Max => Ok(self.keep_extreme(value)),
+            AggregateFunc::Min | AggregateFunc::Max => self.keep_extreme(value),
             AggregateFunc::Sum | AggregateFunc::Total | AggregateFunc::Avg => {
                 self.count += 1;
                 self.add_number(value);
-                Ok(false)
+                false
             }
         }
     }
@@ -200,7 +200,7 @@ mod tests {
     fn run(func: AggregateFunc, values: &[Value]) -> Value {
         let mut acc = Accumulator::new(func);
         for value in values {
-            acc.add(Some(value)).unwrap();
+            acc.add(Some(value));
         }
         acc.finish().unwrap()
     }
@@ -214,7 +214,7 @@ mod tests {
         let values = [Value::Integer(1), Value::Null, Value::Integer(2)];
         let mut star = Accumulator::new(AggregateFunc::Count);
         for _ in 0..3 {
-            star.add(None).unwrap();
+            star.add(None);
         }
         assert_eq!(star.finish().unwrap(), Value::Integer(3));
         assert_eq!(run(AggregateFunc::Count, &values), Value::Integer(2));
@@ -231,7 +231,7 @@ mod tests {
         let values = [Value::Integer(i64::MAX), Value::Integer(1)];
         let mut acc = Accumulator::new(AggregateFunc::Sum);
         for value in &values {
-            acc.add(Some(value)).unwrap();
+            acc.add(Some(value));
         }
         let error = acc.finish().unwrap_err();
         assert_eq!(error.to_string(), "integer overflow");
@@ -279,13 +279,13 @@ mod tests {
     #[test]
     fn add_returns_true_for_a_new_extreme() {
         let mut min = Accumulator::new(AggregateFunc::Min);
-        assert!(min.add(Some(&Value::Integer(5))).unwrap());
-        assert!(!min.add(Some(&Value::Integer(7))).unwrap());
-        assert!(min.add(Some(&Value::Integer(2))).unwrap());
-        assert!(!min.add(Some(&Value::Null)).unwrap());
+        assert!(min.add(Some(&Value::Integer(5))));
+        assert!(!min.add(Some(&Value::Integer(7))));
+        assert!(min.add(Some(&Value::Integer(2))));
+        assert!(!min.add(Some(&Value::Null)));
         let mut max = Accumulator::new(AggregateFunc::Max);
-        assert!(max.add(Some(&Value::Integer(5))).unwrap());
-        assert!(max.add(Some(&Value::Integer(7))).unwrap());
-        assert!(!max.add(Some(&Value::Integer(2))).unwrap());
+        assert!(max.add(Some(&Value::Integer(5))));
+        assert!(max.add(Some(&Value::Integer(7))));
+        assert!(!max.add(Some(&Value::Integer(2))));
     }
 }
