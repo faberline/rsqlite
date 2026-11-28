@@ -1,9 +1,10 @@
 //! Expressions with their names bound to the columns of one table.
 
+use super::arith::{arith, negate};
 use super::compare::{and, compare, conversion, from_truth, or, truth, Conversion};
 use super::table::Table;
 use crate::error::{Error, Result};
-use crate::sql::{Affinity, CompareOp, Expr};
+use crate::sql::{Affinity, BinaryOp, CompareOp, Expr};
 use crate::value::Value;
 
 /// The names that mean the rowid when no column has that name.
@@ -20,6 +21,8 @@ pub(crate) enum Bound {
     Compare(CompareOp, Conversion, Box<Bound>, Box<Bound>),
     And(Box<Bound>, Box<Bound>),
     Or(Box<Bound>, Box<Bound>),
+    Binary(BinaryOp, Box<Bound>, Box<Bound>),
+    Negate(Box<Bound>),
 }
 
 /// One row of a table: its rowid and the values of its columns.
@@ -70,6 +73,11 @@ pub(crate) fn bind(expr: &Expr, table: Option<&Table>) -> Result<Bound> {
             let (left, right) = pair(left, right)?;
             Bound::Or(left, right)
         }
+        Expr::Binary(op, left, right) => {
+            let (left, right) = pair(left, right)?;
+            Bound::Binary(*op, left, right)
+        }
+        Expr::Negate(inner) => Bound::Negate(Box::new(bind(inner, table)?)),
     })
 }
 
@@ -110,6 +118,8 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Value {
             from_truth(and(truth(&eval(left, row)), truth(&eval(right, row))))
         }
         Bound::Or(left, right) => from_truth(or(truth(&eval(left, row)), truth(&eval(right, row)))),
+        Bound::Binary(op, left, right) => arith(*op, eval(left, row), eval(right, row)),
+        Bound::Negate(inner) => negate(eval(inner, row)),
     }
 }
 
@@ -206,6 +216,20 @@ mod tests {
             values: &[],
         };
         assert_eq!(eval(&no_table, &row), one);
+    }
+
+    #[test]
+    fn arithmetic_binds_and_runs() {
+        let t = table("CREATE TABLE t(a INTEGER, b)");
+        let values = [Value::Integer(6), Value::Text("4".into())];
+        assert_eq!(run(&t, "a + b", &values), Value::Integer(10));
+        assert_eq!(run(&t, "a * 2 - 1", &values), Value::Integer(11));
+        assert_eq!(run(&t, "-a", &values), Value::Integer(-6));
+        assert_eq!(run(&t, "-b", &values), Value::Integer(-4));
+        assert_eq!(run(&t, "a / 4", &values), Value::Integer(1));
+        assert_eq!(run(&t, "a % 4", &values), Value::Integer(2));
+        let error = bind(&expr("1 + x"), Some(&t)).unwrap_err();
+        assert!(error.to_string().contains("no such column: x"), "{error}");
     }
 
     #[test]

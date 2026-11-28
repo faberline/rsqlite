@@ -81,8 +81,8 @@ for each line. The number is the issue that adds the feature.
   ([#27](https://github.com/faberline/rsqlite/issues/27)).
 - Aggregate functions, `GROUP BY`, `HAVING` and `DISTINCT`
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
-- Arithmetic, `||`, `LIKE`, `GLOB`, `IN`, `BETWEEN`, `CASE`, `CAST`, bound
-  parameters, all functions, `CHECK`, `COLLATE` and a default that is an
+- `||`, the bit operators (`&`, `|`, `<<`, `>>`, `~`), `LIKE`, `GLOB`, `IN`,
+  `BETWEEN`, `CASE`, `CAST`, bound parameters, all functions, `CHECK`, `COLLATE` and a default that is an
   expression ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - The write-ahead log and `PRAGMA`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
@@ -125,6 +125,8 @@ These are the differences in the features that `rsqlite` has.
   larger than the file that the reference version makes
   ([#31](https://github.com/faberline/rsqlite/issues/31)).
 - **Memory.** A transaction keeps its changed pages in memory until `COMMIT`.
+- **`LIMIT` and `OFFSET`.** Only an integer constant works. An expression, for
+  example `LIMIT 1 + 1`, gives "unsupported".
 - **`BEGIN IMMEDIATE` and `BEGIN EXCLUSIVE`** are the same as `BEGIN`: the
   first change of the transaction takes the write lock.
 - **The largest rowid.** When the rowid 9223372036854775807 is in use, an
