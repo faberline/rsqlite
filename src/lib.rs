@@ -1,7 +1,11 @@
-//! rsqlite: SQLite made again in Rust.
+//! rsqlite: the SQLite 3 database file format and SQL engine in Rust.
 //!
-//! This crate is a skeleton. See `README.md` for the goal.
+//! See `README.md` for the goal and for the parts that exist.
 
+mod error;
 mod format;
+mod storage;
 
-pub use format::{has_sqlite3_magic, SQLITE3_MAGIC};
+pub use error::{Error, Result};
+pub use format::{has_sqlite3_magic, Header, TextEncoding, HEADER_SIZE, SQLITE3_MAGIC};
+pub use storage::{FileStorage, MemStorage, Pager, Storage};
