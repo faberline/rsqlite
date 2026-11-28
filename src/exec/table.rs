@@ -1,0 +1,232 @@
+//! A table as the executor sees it: its columns and how to read a row.
+
+use super::compare::apply_affinity;
+use crate::error::{Error, Result};
+use crate::schema::{ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
+use crate::sql::{parse_statement, Affinity, ColumnDefault, Statement};
+use crate::value::Value;
+
+/// One column of a table.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Column {
+    pub(crate) name: String,
+    pub(crate) affinity: Affinity,
+    /// The default value with the affinity of the column. `None` when the
+    /// default is an expression, which rsqlite does not calculate.
+    pub(crate) default: Option<Value>,
+}
+
+/// A table that a statement can read.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Table {
+    pub(crate) name: String,
+    pub(crate) root_page: u32,
+    pub(crate) columns: Vec<Column>,
+    /// The column that is another name of the rowid.
+    pub(crate) rowid_alias: Option<usize>,
+}
+
+fn unsupported(feature: &str) -> Error {
+    Error::Unsupported(feature.to_string())
+}
+
+/// The schema table. Each database has it, and no row describes it.
+fn schema_table(name: &str) -> Table {
+    let column = |name: &str, affinity| Column {
+        name: name.to_string(),
+        affinity,
+        default: Some(Value::Null),
+    };
+    Table {
+        name: name.to_string(),
+        root_page: SCHEMA_ROOT_PAGE,
+        columns: vec![
+            column("type", Affinity::Text),
+            column("name", Affinity::Text),
+            column("tbl_name", Affinity::Text),
+            column("rootpage", Affinity::Integer),
+            column("sql", Affinity::Text),
+        ],
+        rowid_alias: None,
+    }
+}
+
+impl Table {
+    /// Find the table `name` in the rows of the schema table.
+    pub(crate) fn find(entries: &[SchemaEntry], name: &str) -> Result<Table> {
+        let is = |other: &str| name.eq_ignore_ascii_case(other);
+        if is("sqlite_schema") || is("sqlite_master") {
+            return Ok(schema_table(name));
+        }
+        let kinds = [ObjectKind::Table, ObjectKind::View];
+        let entry = entries
+            .iter()
+            .find(|entry| kinds.contains(&entry.kind) && is(&entry.name))
+            .ok_or_else(|| Error::Sql(format!("no such table: {name}")))?;
+        if entry.kind == ObjectKind::View {
+            return Err(unsupported("a view"));
+        }
+        if entry.root_page == 0 {
+            return Err(unsupported("a virtual table"));
+        }
+        let corrupt = || Error::Corrupt(format!("the table {name} has no CREATE TABLE statement"));
+        let sql = entry.sql.as_deref().ok_or_else(corrupt)?;
+        let Some((Statement::CreateTable(create), _)) = parse_statement(sql, 0)? else {
+            return Err(corrupt());
+        };
+        if let Some(limit) = create.read_limits.first() {
+            return Err(unsupported(limit));
+        }
+        let columns = create.columns.iter().map(|column| Column {
+            name: column.name.clone(),
+            affinity: column.affinity(),
+            default: match &column.default {
+                ColumnDefault::Value(value) => {
+                    Some(apply_affinity(value.clone(), column.affinity()))
+                }
+                ColumnDefault::Expression => None,
+            },
+        });
+        Ok(Table {
+            name: entry.name.clone(),
+            root_page: entry.root_page,
+            columns: columns.collect(),
+            rowid_alias: create.rowid_alias,
+        })
+    }
+
+    /// The index of the column `name`. The case of ASCII letters is ignored.
+    pub(crate) fn column_index(&self, name: &str) -> Option<usize> {
+        self.columns
+            .iter()
+            .position(|column| column.name.eq_ignore_ascii_case(name))
+    }
+
+    /// The values of the columns of one row, from the values of its record.
+    pub(crate) fn row(&self, rowid: i64, mut record: Vec<Value>) -> Result<Vec<Value>> {
+        record.truncate(self.columns.len());
+        // A row from before `ALTER TABLE ADD COLUMN` has fewer values.
+        for column in &self.columns[record.len()..] {
+            let default = column.default.clone();
+            record
+                .push(default.ok_or_else(|| unsupported("a default value that is an expression"))?);
+        }
+        for (value, column) in record.iter_mut().zip(&self.columns) {
+            if let (Value::Integer(integer), Affinity::Real) = (&value, column.affinity) {
+                *value = Value::Real(*integer as f64);
+            }
+        }
+        if let Some(alias) = self.rowid_alias {
+            record[alias] = Value::Integer(rowid);
+        }
+        Ok(record)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(kind: ObjectKind, name: &str, root_page: u32, sql: Option<&str>) -> SchemaEntry {
+        SchemaEntry {
+            rowid: 1,
+            kind,
+            name: name.into(),
+            table_name: name.into(),
+            root_page,
+            sql: sql.map(str::to_string),
+        }
+    }
+
+    fn find(entry: SchemaEntry) -> Result<Table> {
+        let name = entry.name.to_ascii_uppercase();
+        Table::find(&[entry], &name)
+    }
+
+    #[test]
+    fn a_table_from_its_statement() {
+        let sql =
+            "CREATE TABLE t(id INTEGER PRIMARY KEY, n TEXT DEFAULT 5, r REAL, x DEFAULT (1+1))";
+        let table = find(entry(ObjectKind::Table, "t", 2, Some(sql))).unwrap();
+        assert_eq!((table.name.as_str(), table.root_page), ("t", 2));
+        assert_eq!(table.rowid_alias, Some(0));
+        assert_eq!(table.column_index("N"), Some(1));
+        assert_eq!(table.column_index("nope"), None);
+        assert_eq!(table.columns[1].default, Some(Value::Text("5".into())));
+        assert_eq!(table.columns[3].default, None);
+
+        let full = vec![
+            Value::Null,
+            Value::Text("a".into()),
+            Value::Integer(2),
+            Value::Null,
+        ];
+        assert_eq!(
+            table.row(7, full).unwrap(),
+            vec![
+                Value::Integer(7),
+                Value::Text("a".into()),
+                Value::Real(2.0),
+                Value::Null
+            ]
+        );
+        let short = table.row(8, vec![Value::Null, Value::Null]);
+        assert_eq!(
+            short,
+            Err(unsupported("a default value that is an expression"))
+        );
+    }
+
+    #[test]
+    fn a_short_row_gets_the_default_values() {
+        let sql = "CREATE TABLE t(a, b TEXT DEFAULT 5, c DEFAULT 'x')";
+        let table = find(entry(ObjectKind::Table, "t", 2, Some(sql))).unwrap();
+        let row = table.row(1, vec![Value::Integer(1)]).unwrap();
+        let text = |t: &str| Value::Text(t.into());
+        assert_eq!(row, vec![Value::Integer(1), text("5"), text("x")]);
+        // A record with more values than the table has columns.
+        let long = vec![Value::Null; 5];
+        assert_eq!(table.row(1, long).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn the_schema_table_is_always_there() {
+        for name in ["sqlite_schema", "SQLITE_MASTER"] {
+            let table = Table::find(&[], name).unwrap();
+            assert_eq!((table.name.as_str(), table.root_page), (name, 1));
+            assert_eq!(table.columns.len(), 5);
+            assert_eq!(table.column_index("rootpage"), Some(3));
+        }
+    }
+
+    #[test]
+    fn the_objects_that_are_not_a_readable_table() {
+        let error = |entry| find(entry).unwrap_err();
+        assert_eq!(
+            Table::find(&[], "nope").unwrap_err(),
+            Error::Sql("no such table: nope".into())
+        );
+        let index = entry(ObjectKind::Index, "i", 3, None);
+        assert_eq!(error(index), Error::Sql("no such table: I".into()));
+        let view = entry(ObjectKind::View, "v", 0, Some("CREATE VIEW v AS SELECT 1"));
+        assert_eq!(error(view), unsupported("a view"));
+        let virtual_table = entry(
+            ObjectKind::Table,
+            "f",
+            0,
+            Some("CREATE VIRTUAL TABLE f USING x"),
+        );
+        assert_eq!(error(virtual_table), unsupported("a virtual table"));
+        let no_sql = entry(ObjectKind::Table, "t", 2, None);
+        assert!(matches!(error(no_sql), Error::Corrupt(_)));
+        let other_sql = entry(ObjectKind::Table, "t", 2, Some("SELECT 1"));
+        assert!(matches!(error(other_sql), Error::Corrupt(_)));
+        let empty_sql = entry(ObjectKind::Table, "t", 2, Some(""));
+        assert!(matches!(error(empty_sql), Error::Corrupt(_)));
+        let bad_sql = entry(ObjectKind::Table, "t", 2, Some("CREATE TABLE"));
+        assert!(matches!(error(bad_sql), Error::Syntax(_)));
+        let without_rowid = "CREATE TABLE t(a PRIMARY KEY) WITHOUT ROWID";
+        let limited = entry(ObjectKind::Table, "t", 2, Some(without_rowid));
+        assert!(matches!(error(limited), Error::Unsupported(_)));
+    }
+}

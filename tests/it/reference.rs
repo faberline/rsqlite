@@ -106,15 +106,16 @@ pub fn run_script(db: &Path, script: &str) -> Result<String, String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start the reference program: {e}"))?;
-    child
-        .stdin
-        .take()
-        .expect("stdin is piped")
-        .write_all(script.as_bytes())
-        .map_err(|e| format!("cannot write the script: {e}"))?;
+    // A thread writes the script while this thread reads the output. With
+    // one thread, a long script and a long output would wait for each other.
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let bytes = script.as_bytes().to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&bytes));
     let out = child
         .wait_with_output()
         .map_err(|e| format!("cannot wait for the reference program: {e}"))?;
+    // With `-bail`, the program can stop before it reads all of the script.
+    let _ = writer.join();
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }

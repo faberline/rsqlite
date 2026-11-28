@@ -43,12 +43,14 @@ impl Parser<'_> {
         if self.symbol("*") {
             return Ok(ResultColumn::Star);
         }
+        let start = self.at;
         let expr = self.expr()?;
+        let text = self.sql[self.tokens[start].start..self.tokens[self.at - 1].end].to_string();
         let alias = match self.keyword("AS") || self.at_name() {
             true => Some(self.name()?),
             false => None,
         };
-        Ok(ResultColumn::Expr { expr, alias })
+        Ok(ResultColumn::Expr { expr, alias, text })
     }
 
     /// The table of `FROM`: one table, without another name.

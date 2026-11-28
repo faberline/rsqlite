@@ -51,6 +51,9 @@ pub enum ResultColumn {
     Expr {
         expr: Expr,
         alias: Option<String>,
+        /// The SQL text of the expression. It is the name of the result
+        /// column when the expression is not a column and has no alias.
+        text: String,
     },
 }
 

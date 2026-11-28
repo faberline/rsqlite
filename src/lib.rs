@@ -3,8 +3,11 @@
 //! See `README.md` for the goal and for the parts that exist.
 
 mod btree;
+mod db;
 mod error;
+mod exec;
 mod format;
+mod number;
 mod schema;
 mod sql;
 mod storage;
@@ -14,7 +17,9 @@ pub use btree::{
     local_payload_size, page_header_offset, read_payload, InteriorCell, LeafCell, TableCursor,
     TablePage,
 };
+pub use db::{display_value, Database};
 pub use error::{Error, Result};
+pub use exec::QueryResult;
 pub use format::{
     decode_record, encode_record, has_sqlite3_magic, read_varint, varint_len, write_varint, Header,
     TextEncoding, HEADER_SIZE, REFERENCE_VERSION_NUMBER, SQLITE3_MAGIC,

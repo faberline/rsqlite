@@ -2,7 +2,9 @@
 //! See https://github.com/faberline/aw/blob/main/docs/standards/rust-tests.md
 
 mod btree;
+mod differential;
 mod harness;
 mod pager;
 mod reference;
 mod schema;
+mod select;
