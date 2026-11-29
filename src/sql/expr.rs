@@ -379,12 +379,13 @@ impl Parser<'_> {
 
     /// An integer constant, for `LIMIT` and `OFFSET`.
     pub(super) fn integer(&mut self) -> Result<i64> {
-        match self.expr()? {
-            Expr::Literal(Value::Integer(i)) => Ok(i),
-            _ => Err(unsupported(
-                "a LIMIT or OFFSET that is not an integer constant",
-            )),
-        }
+        let integer = match self.expr()? {
+            Expr::Literal(Value::Integer(i)) => Some(i),
+            // SQLite reads a text that holds an integer as that integer.
+            Expr::Literal(Value::Text(text)) => text.trim().parse::<i64>().ok(),
+            _ => None,
+        };
+        integer.ok_or_else(|| unsupported("a LIMIT or OFFSET that is not an integer constant"))
     }
 }
 

@@ -687,6 +687,24 @@ fn parameters_get_numbers_and_values() {
 }
 
 #[test]
+fn limit_takes_a_text_that_holds_an_integer() {
+    let limit = |value: Value| {
+        let (statement, _) = parse_statement_with("SELECT a FROM t LIMIT ?", 0, &[value])
+            .unwrap()
+            .unwrap();
+        match statement {
+            Statement::Select(select) => select.limit,
+            other => panic!("not a SELECT: {other:?}"),
+        }
+    };
+    assert_eq!(limit(Value::Text(" 2 ".into())), Some(2));
+    assert!(matches!(
+        parse_statement_with("SELECT a FROM t LIMIT ?", 0, &[Value::Text("x".into())]),
+        Err(Error::Unsupported(_))
+    ));
+}
+
+#[test]
 fn a_parameter_number_must_be_in_range() {
     let message = |sql: &str| match parse_statement_with(sql, 0, &[]) {
         Err(Error::Sql(message)) => message,
