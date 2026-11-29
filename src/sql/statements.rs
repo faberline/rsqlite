@@ -33,8 +33,10 @@ const ALIAS_STOP: [&str; 19] = [
 
 impl Parser<'_> {
     pub(super) fn select(&mut self) -> Result<Select> {
-        self.reject(&["DISTINCT"], "SELECT DISTINCT")?;
-        let _ = self.keyword("ALL");
+        let distinct = self.keyword("DISTINCT");
+        if !distinct {
+            let _ = self.keyword("ALL");
+        }
         let mut columns = vec![self.result_column()?];
         while self.symbol(",") {
             columns.push(self.result_column()?);
@@ -57,6 +59,7 @@ impl Parser<'_> {
         }
         let (limit, offset) = self.limit()?;
         Ok(Select {
+            distinct,
             columns,
             from,
             where_clause,

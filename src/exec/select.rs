@@ -245,6 +245,16 @@ fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
     }
 }
 
+/// True when two result rows hold equal values in every column. NULL equals
+/// NULL here, as `compare_values` gives.
+fn same_row(left: &[Value], right: &[Value]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(a, b)| compare_values(a, b) == std::cmp::Ordering::Equal)
+}
+
 /// Run a `SELECT`.
 pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResult> {
     let mut tables = Vec::new();
@@ -324,6 +334,17 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
     // An aggregate query gives exactly one row, with no sort.
     if !specs.is_empty() {
         kept.push((Vec::new(), group.finish(&exprs)?));
+    }
+
+    // `SELECT DISTINCT`: keep the first row of each class of equal results.
+    if select.distinct {
+        let mut unique: Vec<(Vec<Value>, Vec<Value>)> = Vec::new();
+        for row in kept {
+            if !unique.iter().any(|(_, seen)| same_row(seen, &row.1)) {
+                unique.push(row);
+            }
+        }
+        kept = unique;
     }
 
     // The sort is stable: rows with equal keys stay in loop order.
