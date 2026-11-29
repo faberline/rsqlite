@@ -2,8 +2,8 @@
 
 use crate::reference::{self, to_val, TempDir, Val};
 use rsqlite::{
-    compare_index_keys, decode_record, encode_record, insert_index_key, insert_row, IndexCursor,
-    IndexPage, Pager, TableCursor, TextEncoding, Value,
+    compare_index_keys, decode_record, delete_index_key, delete_row, encode_record,
+    insert_index_key, insert_row, IndexCursor, IndexPage, Pager, TableCursor, TextEncoding, Value,
 };
 use std::cmp::Ordering;
 use std::path::Path;
@@ -258,4 +258,63 @@ fn index_keys_that_rsqlite_inserts_pass_the_integrity_check_of_the_reference() {
             reference::query(&db, &format!("SELECT count(*) FROM t WHERE a = {a};")).unwrap();
         assert_eq!(count, vec![vec![Val::Int(1)]]);
     }
+}
+
+#[test]
+fn index_keys_that_rsqlite_deletes_pass_the_integrity_check_of_the_reference() {
+    let dir = TempDir::new("btree-delete-index");
+    let db = dir.file("a.db");
+    reference::exec(
+        &db,
+        "PRAGMA page_size = 512;
+         CREATE TABLE t(a, b);
+         CREATE INDEX t_a ON t(a);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+         INSERT INTO t(rowid, a, b) SELECT i, i * 7919 % 3001, printf('%0200d', i) FROM n;",
+    )
+    .unwrap();
+    let table = root_page(&db, "t");
+    let index = root_page(&db, "t_a");
+
+    // 1237 is prime, so `step * 1237 % 3000` is a different value for each
+    // `step` from 0 to 2999: every row from 1 to 3000 is visited once. The
+    // rows with `i % 3 == 0` stay.
+    let mut pager = Pager::open(&db).unwrap();
+    for step in 0..3000i64 {
+        let i = step * 1237 % 3000 + 1;
+        if i % 3 != 0 {
+            assert!(delete_row(&mut pager, table, i).unwrap(), "row {i}");
+            assert!(
+                delete_index_key(
+                    &mut pager,
+                    index,
+                    &[Value::Integer(i * 7919 % 3001), Value::Integer(i)]
+                )
+                .unwrap(),
+                "key {i}"
+            );
+        }
+    }
+    pager.commit().unwrap();
+
+    let integrity = reference::query(&db, "PRAGMA integrity_check;").unwrap();
+    assert_eq!(integrity, vec![vec![Val::Text("ok".into())]]);
+
+    let mut pairs: Vec<(i64, i64)> = (1..=3000i64)
+        .filter(|i| i % 3 == 0)
+        .map(|i| (i * 7919 % 3001, i))
+        .collect();
+    pairs.sort();
+    let expected: Vec<Vec<Val>> = pairs
+        .iter()
+        .map(|(a, rowid)| vec![Val::Int(*a), Val::Int(*rowid)])
+        .collect();
+    let rows = reference::query(
+        &db,
+        "SELECT a, rowid FROM t INDEXED BY t_a ORDER BY a, rowid;",
+    )
+    .unwrap();
+    assert_eq!(rows, expected);
+    let count = reference::query(&db, "SELECT count(*) FROM t;").unwrap();
+    assert_eq!(count, vec![vec![Val::Int(1000)]]);
 }

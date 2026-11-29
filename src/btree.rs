@@ -3,6 +3,7 @@
 mod cursor;
 mod delete;
 mod index_cursor;
+mod index_delete;
 mod index_insert;
 mod index_page;
 mod insert;
@@ -17,6 +18,7 @@ mod tests_insert;
 pub use cursor::{read_payload, TableCursor};
 pub use delete::delete_row;
 pub use index_cursor::{compare_index_keys, IndexCursor};
+pub use index_delete::delete_index_key;
 pub use index_insert::insert_index_key;
 pub use index_page::{index_local_payload_size, IndexCell, IndexPage};
 pub use insert::{insert_row, max_rowid};
