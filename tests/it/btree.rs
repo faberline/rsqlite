@@ -2,8 +2,8 @@
 
 use crate::reference::{self, to_val, TempDir, Val};
 use rsqlite::{
-    compare_index_keys, decode_record, IndexCursor, IndexPage, Pager, TableCursor, TextEncoding,
-    Value,
+    compare_index_keys, decode_record, encode_record, insert_index_key, insert_row, IndexCursor,
+    IndexPage, Pager, TableCursor, TextEncoding, Value,
 };
 use std::cmp::Ordering;
 use std::path::Path;
@@ -207,5 +207,55 @@ fn an_index_with_overflow_pages_and_three_levels_is_read_in_order() {
             compare_index_keys(&key(&pair[0]), &key(&pair[1]), &[]),
             Ordering::Less
         );
+    }
+}
+
+#[test]
+fn index_keys_that_rsqlite_inserts_pass_the_integrity_check_of_the_reference() {
+    let dir = TempDir::new("btree-insert-index");
+    let db = dir.file("a.db");
+    reference::exec(
+        &db,
+        "PRAGMA page_size = 512;
+         CREATE TABLE t(a, b);
+         CREATE INDEX t_a ON t(a);",
+    )
+    .unwrap();
+    let table = root_page(&db, "t");
+    let index = root_page(&db, "t_a");
+
+    // 3001 is prime, so the values `i * 7919 % 3001` are different for each `i`
+    // from 1 to 3000.
+    let mut pager = Pager::open(&db).unwrap();
+    for i in 1..=3000i64 {
+        let a = i * 7919 % 3001;
+        let row = encode_record(&[Value::Integer(a), Value::Text(format!("{i:0200}"))]);
+        assert!(insert_row(&mut pager, table, i, &row).unwrap());
+        assert!(
+            insert_index_key(&mut pager, index, &[Value::Integer(a), Value::Integer(i)]).unwrap()
+        );
+    }
+    pager.commit().unwrap();
+
+    let integrity = reference::query(&db, "PRAGMA integrity_check;").unwrap();
+    assert_eq!(integrity, vec![vec![Val::Text("ok".into())]]);
+
+    let mut pairs: Vec<(i64, i64)> = (1..=3000i64).map(|i| (i * 7919 % 3001, i)).collect();
+    pairs.sort();
+    let expected: Vec<Vec<Val>> = pairs
+        .iter()
+        .map(|(a, rowid)| vec![Val::Int(*a), Val::Int(*rowid)])
+        .collect();
+    let rows = reference::query(
+        &db,
+        "SELECT a, rowid FROM t INDEXED BY t_a ORDER BY a, rowid;",
+    )
+    .unwrap();
+    assert_eq!(rows, expected);
+
+    for (a, _) in pairs.iter().take(5) {
+        let count =
+            reference::query(&db, &format!("SELECT count(*) FROM t WHERE a = {a};")).unwrap();
+        assert_eq!(count, vec![vec![Val::Int(1)]]);
     }
 }

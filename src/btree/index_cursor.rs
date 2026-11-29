@@ -36,7 +36,7 @@ enum Step {
 
 /// Read the whole payload of an index entry: the local part and the overflow
 /// pages.
-fn read_index_payload(pager: &mut Pager, cell: &IndexCell) -> Result<Vec<u8>> {
+pub(super) fn read_index_payload(pager: &mut Pager, cell: &IndexCell) -> Result<Vec<u8>> {
     if cell.local.len() == cell.payload_size {
         return Ok(cell.local.clone());
     }

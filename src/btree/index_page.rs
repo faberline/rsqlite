@@ -157,7 +157,7 @@ impl IndexPage {
     }
 
     /// The bytes of each cell.
-    fn cell_bytes(&self) -> Vec<Vec<u8>> {
+    pub(super) fn cell_bytes(&self) -> Vec<Vec<u8>> {
         let (cells, interior) = match self {
             IndexPage::Leaf(cells) => (cells, false),
             IndexPage::Interior { cells, .. } => (cells, true),
