@@ -18,6 +18,8 @@ pub enum Token {
     Blob(Vec<u8>),
     /// An operator or a punctuation mark.
     Symbol(&'static str),
+    /// A bound parameter as written: `?`, `?NNN`, `:name`, `@name` or `$name`.
+    Param(String),
 }
 
 /// A token and the bytes of the SQL text that it came from.
@@ -29,9 +31,9 @@ pub struct Spanned {
 }
 
 /// The symbols. A longer symbol comes before its prefix.
-const SYMBOLS: [&str; 25] = [
+const SYMBOLS: [&str; 24] = [
     "||", "<<", ">>", "<=", ">=", "<>", "==", "!=", "(", ")", ",", ";", "*", ".", "=", "<", ">",
-    "+", "-", "/", "%", "&", "|", "~", "?",
+    "+", "-", "/", "%", "&", "|", "~",
 ];
 
 fn unrecognized(text: &str) -> Error {
@@ -169,6 +171,18 @@ pub fn tokenize_statement(sql: &str, from: usize) -> Result<(Vec<Spanned>, usize
                 let len = word_len(rest);
                 (Token::Word(rest[..len].to_string()), len)
             }
+            b'?' => {
+                let digits = rest.as_bytes()[1..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_digit())
+                    .count();
+                let len = 1 + digits;
+                (Token::Param(rest[..len].to_string()), len)
+            }
+            b':' | b'@' | b'$' if rest[1..].chars().next().is_some_and(is_word_char) => {
+                let len = 1 + word_len(&rest[1..]);
+                (Token::Param(rest[..len].to_string()), len)
+            }
             _ => match SYMBOLS.iter().find(|symbol| rest.starts_with(**symbol)) {
                 Some(symbol) => (Token::Symbol(symbol), symbol.len()),
                 None => return Err(unrecognized(&rest[..1])),
@@ -258,11 +272,10 @@ mod tests {
 
     #[test]
     fn symbols_and_comments() {
-        let text =
-            "a<=b -- note ; x\n<> /* c ; */ == != || << >> >= ( ) , * . = < > + - / % & | ~ ?";
+        let text = "a<=b -- note ; x\n<> /* c ; */ == != || << >> >= ( ) , * . = < > + - / % & | ~";
         let symbols: Vec<Token> = [
             "<=", "<>", "==", "!=", "||", "<<", ">>", ">=", "(", ")", ",", "*", ".", "=", "<", ">",
-            "+", "-", "/", "%", "&", "|", "~", "?",
+            "+", "-", "/", "%", "&", "|", "~",
         ]
         .into_iter()
         .map(Token::Symbol)
@@ -272,6 +285,24 @@ mod tests {
         assert_eq!(tokens(text), want);
         assert_eq!(tokens("a -- to the end"), vec![word("a")]);
         assert_eq!(tokens("a /* no end"), vec![word("a")]);
+    }
+
+    #[test]
+    fn parameters_are_tokens() {
+        assert_eq!(
+            tokens("? ?7 :a @b $c ?"),
+            vec![
+                Token::Param("?".into()),
+                Token::Param("?7".into()),
+                Token::Param(":a".into()),
+                Token::Param("@b".into()),
+                Token::Param("$c".into()),
+                Token::Param("?".into()),
+            ]
+        );
+        // A mark with no name is not a token.
+        assert_eq!(error("a:"), "unrecognized token: \":\"");
+        assert_eq!(error("a: b"), "unrecognized token: \":\"");
     }
 
     #[test]
@@ -304,6 +335,6 @@ mod tests {
         );
         assert_eq!(error("a @ b"), "unrecognized token: \"@\"");
         assert_eq!(error("a ! b"), "unrecognized token: \"!\"");
-        assert_eq!(error("$a"), "unrecognized token: \"$\"");
+        assert_eq!(error("$ a"), "unrecognized token: \"$\"");
     }
 }

@@ -8,7 +8,7 @@
 use super::ast::{AggregateFunc, BinaryOp, CompareOp, Expr, PatternOp};
 use super::parser::{unsupported, Parser};
 use super::token::Token;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::value::Value;
 
 const OPERATOR_WORDS: [&str; 5] = ["REGEXP", "MATCH", "IN", "BETWEEN", "COLLATE"];
@@ -260,7 +260,11 @@ impl Parser<'_> {
             Some(Token::Text(t)) => Value::Text(t.clone()),
             Some(Token::Blob(b)) => Value::Blob(b.clone()),
             Some(Token::Symbol("(")) => return self.brackets(),
-            Some(Token::Symbol("?")) => return Err(unsupported("a bound parameter")),
+            Some(Token::Param(text)) => {
+                let text = text.clone();
+                self.advance(1);
+                return self.param(&text);
+            }
             Some(Token::Word(_)) | Some(Token::Quoted(_)) => return self.word(),
             _ => return Err(self.syntax_error()),
         };
@@ -362,15 +366,79 @@ impl Parser<'_> {
         })
     }
 
-    /// An integer constant, for `LIMIT` and `OFFSET`.
+    /// A bound parameter: its number, and its value as a literal. `?` takes
+    /// the next number, `?NNN` has its own number, and a name has the number
+    /// of its first use.
+    pub(super) fn param(&mut self, text: &str) -> Result<Expr> {
+        let Some(params) = self.params else {
+            return Err(unsupported("a bound parameter"));
+        };
+        let number = if text == "?" {
+            self.next_number + 1
+        } else if let Some(digits) = text.strip_prefix('?') {
+            match digits.parse::<usize>() {
+                Ok(n) if (1..=MAX_PARAMETER).contains(&n) => n,
+                _ => {
+                    return Err(Error::Sql(format!(
+                        "variable number must be between ?1 and ?{MAX_PARAMETER}"
+                    )))
+                }
+            }
+        } else {
+            match self.names.iter().find(|(name, _)| name == text) {
+                Some((_, number)) => *number,
+                None => {
+                    let number = self.next_number + 1;
+                    self.names.push((text.to_string(), number));
+                    number
+                }
+            }
+        };
+        self.next_number = self.next_number.max(number);
+        Ok(Expr::Literal(match params.get(number - 1) {
+            Some(Value::Real(r)) if r.is_nan() => Value::Null,
+            Some(value) => value.clone(),
+            None => Value::Null,
+        }))
+    }
+
+    /// An integer constant, for `LIMIT` and `OFFSET`. A bound parameter is
+    /// a constant too, and its value is read the way the reference reads it.
     pub(super) fn integer(&mut self) -> Result<i64> {
         match self.expr()? {
-            Expr::Literal(Value::Integer(i)) => Ok(i),
+            Expr::Literal(value) => {
+                limit_integer(&value).ok_or_else(|| Error::Sql("datatype mismatch".into()))
+            }
             _ => Err(unsupported(
                 "a LIMIT or OFFSET that is not an integer constant",
             )),
         }
     }
+}
+
+/// The highest parameter number that `?NNN` can have.
+const MAX_PARAMETER: usize = 32766;
+
+/// The integer that `LIMIT` or `OFFSET` takes from a value, or `None` when
+/// the reference refuses the value with "datatype mismatch".
+fn limit_integer(value: &Value) -> Option<i64> {
+    match value {
+        Value::Integer(i) => Some(*i),
+        Value::Real(r) => whole_real(*r),
+        Value::Text(text) => {
+            let text = text.trim();
+            match text.parse::<i64>() {
+                Ok(i) => Some(i),
+                Err(_) => text.parse::<f64>().ok().and_then(whole_real),
+            }
+        }
+        Value::Null | Value::Blob(_) => None,
+    }
+}
+
+/// The integer of a real that is a whole number of the integer range.
+fn whole_real(r: f64) -> Option<i64> {
+    (r.is_finite() && r.fract() == 0.0 && r.abs() < 9.2e18).then_some(r as i64)
 }
 
 /// The aggregate function with this name, in any letter case.

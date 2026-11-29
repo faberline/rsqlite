@@ -138,7 +138,7 @@ fn features_that_are_not_supported() {
             "IS DISTINCT FROM",
         ),
         ("SELECT a FROM t WHERE (a, b) = (1, 2)", "a row value"),
-        ("SELECT a FROM t WHERE a = ?", "a bound parameter"),
+        ("CREATE TABLE t(a DEFAULT ?)", "a bound parameter"),
         (
             "SELECT CASE WHEN a THEN 1 END FROM t",
             "the expression CASE",
@@ -148,10 +148,6 @@ fn features_that_are_not_supported() {
         (
             "SELECT a FROM t ORDER BY a NULLS LAST",
             "NULLS FIRST and NULLS LAST",
-        ),
-        (
-            "SELECT a FROM t LIMIT 'x'",
-            "a LIMIT or OFFSET that is not an integer constant",
         ),
         (
             "INSERT OR REPLACE INTO t VALUES (1)",
@@ -351,4 +347,16 @@ fn aggregate_calls_with_the_wrong_arguments() {
         wrong("total")
     );
     assert_eq!(parse("SELECT avg(a, b) FROM t").unwrap_err(), wrong("avg"));
+}
+
+#[test]
+fn a_text_limit_is_a_datatype_mismatch() {
+    match parse("SELECT a FROM t LIMIT 'x'").unwrap_err() {
+        Error::Sql(message) => assert_eq!(message, "datatype mismatch"),
+        other => panic!("not an SQL error: {other:?}"),
+    }
+    assert_eq!(
+        unsupported("SELECT a FROM t LIMIT 1 + 1"),
+        "a LIMIT or OFFSET that is not an integer constant"
+    );
 }
