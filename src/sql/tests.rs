@@ -76,6 +76,7 @@ fn a_select_with_every_clause() {
         descending,
     };
     let want = Select {
+        distinct: false,
         columns: vec![
             ResultColumn::Star,
             item(col("a"), "a"),
@@ -627,4 +628,19 @@ fn aggregate_calls_parse() {
         )
     );
     assert_eq!(expr("count()"), aggregate(AggregateFunc::Count, None));
+}
+
+#[test]
+fn select_distinct_sets_the_flag() {
+    assert!(select("SELECT DISTINCT a FROM t").distinct);
+    assert!(!select("SELECT ALL a FROM t").distinct);
+    assert!(!select("SELECT a FROM t").distinct);
+}
+
+#[test]
+fn distinct_and_all_together_are_a_syntax_error() {
+    assert!(matches!(
+        error("SELECT DISTINCT ALL a FROM t"),
+        Error::Syntax(_)
+    ));
 }

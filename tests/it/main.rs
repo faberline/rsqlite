@@ -7,6 +7,7 @@ mod btree;
 mod change;
 mod cli;
 mod differential;
+mod distinct;
 mod harness;
 mod journal;
 mod mvp;

@@ -111,7 +111,6 @@ fn features_that_are_not_supported() {
         ("SELECT a FROM t HAVING a", "GROUP BY and HAVING"),
         ("SELECT a FROM t WINDOW w AS ()", "a window definition"),
         ("SELECT 1 UNION SELECT 2", "a compound SELECT"),
-        ("SELECT DISTINCT a FROM t", "SELECT DISTINCT"),
         ("SELECT abs(a) FROM t", "the function abs()"),
         (
             "SELECT count(DISTINCT a) FROM t",

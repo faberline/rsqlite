@@ -90,7 +90,7 @@ for each line. The number is the issue that adds the feature.
   an index ([#26](https://github.com/faberline/rsqlite/issues/26)).
 - Joins
   ([#27](https://github.com/faberline/rsqlite/issues/27)).
-- `GROUP BY`, `HAVING`, `DISTINCT`, and `DISTINCT` in an aggregate function
+- `GROUP BY`, `HAVING`, and `DISTINCT` in an aggregate function
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
 - `LIKE`, `GLOB`, `IN`, `BETWEEN`, `CASE`, `CAST`, bound parameters, all
   functions, `CHECK`, `COLLATE` and a default that is an expression
