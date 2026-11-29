@@ -15,6 +15,7 @@ mod mvp;
 mod pager;
 mod params;
 mod pattern;
+mod predicate;
 mod reference;
 mod schema;
 mod select;

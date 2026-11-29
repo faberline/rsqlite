@@ -42,6 +42,16 @@ pub(crate) enum Bound {
     },
     /// The result of the aggregate call with this index in the `SELECT`.
     Aggregate(usize),
+    /// `value [NOT] IN (items)`. The conversion is the one of the affinity of
+    /// the value.
+    InList(Conversion, bool, Box<Bound>, Vec<Bound>),
+    /// `CASE [base] WHEN when THEN then ... [ELSE otherwise] END`. Each
+    /// branch has the conversion of its comparison with the base.
+    Case {
+        base: Option<Box<Bound>>,
+        branches: Vec<(Conversion, Bound, Bound)>,
+        otherwise: Option<Box<Bound>>,
+    },
 }
 
 /// An aggregate call of a `SELECT`, with its argument bound to the columns.
@@ -151,6 +161,49 @@ pub(crate) fn bind_with(
                 escape,
                 value,
                 pattern,
+            }
+        }
+        Expr::InList {
+            negated,
+            value,
+            list,
+        } => {
+            let value = bind_with(value, tables, aggregates)?;
+            let convert = conversion(affinity(&value, tables), None);
+            let items = list
+                .iter()
+                .map(|item| bind_with(item, tables, aggregates))
+                .collect::<Result<Vec<Bound>>>()?;
+            Bound::InList(convert, *negated, Box::new(value), items)
+        }
+        Expr::Case {
+            base,
+            branches,
+            otherwise,
+        } => {
+            let base = base
+                .as_deref()
+                .map(|base| bind_with(base, tables, aggregates))
+                .transpose()?;
+            let base_affinity = base.as_ref().and_then(|base| affinity(base, tables));
+            let mut bound_branches = Vec::new();
+            for (when, then) in branches {
+                let when = bind_with(when, tables, aggregates)?;
+                // Without a base there is no comparison, so no conversion.
+                let convert = match base {
+                    Some(_) => conversion(base_affinity, affinity(&when, tables)),
+                    None => Conversion::None,
+                };
+                bound_branches.push((convert, when, bind_with(then, tables, aggregates)?));
+            }
+            let otherwise = otherwise
+                .as_deref()
+                .map(|otherwise| bind_with(otherwise, tables, aggregates))
+                .transpose()?;
+            Bound::Case {
+                base: base.map(Box::new),
+                branches: bound_branches,
+                otherwise: otherwise.map(Box::new),
             }
         }
         Expr::Aggregate { func, arg } => {
@@ -274,6 +327,75 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Result<Value> {
         )),
         // The executor replaces each aggregate by its result before this.
         Bound::Aggregate(_) => Ok(Value::Null),
+        Bound::InList(convert, negated, value, items) => {
+            eval_in(*convert, *negated, value, items, row)
+        }
+        Bound::Case {
+            base,
+            branches,
+            otherwise,
+        } => eval_case(base.as_deref(), branches, otherwise.as_deref(), row),
+    }
+}
+
+/// `value [NOT] IN (items)`. The items are read in order, and the first
+/// equal one decides. An item that is NULL, or a NULL value, makes a result
+/// that is not true NULL. An empty list is false, even for a NULL value.
+fn eval_in(
+    convert: Conversion,
+    negated: bool,
+    value: &Bound,
+    items: &[Bound],
+    row: &Row,
+) -> Result<Value> {
+    let value = eval(value, row)?;
+    let mut truth = Some(false);
+    if !items.is_empty() {
+        let mut unknown = value == Value::Null;
+        for item in items {
+            let item = eval(item, row)?;
+            if item == Value::Null {
+                unknown = true;
+            } else if value != Value::Null
+                && compare(CompareOp::Eq, value.clone(), item, convert) == Value::Integer(1)
+            {
+                truth = Some(true);
+                break;
+            }
+        }
+        if truth != Some(true) && unknown {
+            truth = None;
+        }
+    }
+    Ok(from_truth(if negated { truth.map(|t| !t) } else { truth }))
+}
+
+/// `CASE`: the first branch that is taken gives its result. Without a base a
+/// branch is taken when its `WHEN` is true. With a base it is taken when the
+/// base equals the `WHEN`. A branch after the taken one is not evaluated.
+fn eval_case(
+    base: Option<&Bound>,
+    branches: &[(Conversion, Bound, Bound)],
+    otherwise: Option<&Bound>,
+    row: &Row,
+) -> Result<Value> {
+    let base = match base {
+        Some(base) => Some(eval(base, row)?),
+        None => None,
+    };
+    for (convert, when, then) in branches {
+        let when = eval(when, row)?;
+        let taken = match &base {
+            Some(base) => compare(CompareOp::Eq, base.clone(), when, *convert) == Value::Integer(1),
+            None => truth(&when) == Some(true),
+        };
+        if taken {
+            return eval(then, row);
+        }
+    }
+    match otherwise {
+        Some(otherwise) => eval(otherwise, row),
+        None => Ok(Value::Null),
     }
 }
 
@@ -525,5 +647,82 @@ mod tests {
         assert_eq!(specs.unwrap().len(), 1);
         let nested = bind_with(&expr("max(count(a))"), tables, &mut Some(Vec::new()));
         assert_eq!(nested.unwrap_err(), misuse("count"));
+    }
+
+    #[test]
+    fn in_list_follows_the_null_rules() {
+        let t = table("CREATE TABLE t(a INTEGER, b TEXT)");
+        let values = [Value::Integer(5), Value::Text("5".into())];
+        assert_eq!(run(&t, "a IN (1, 5)", &values), Value::Integer(1));
+        assert_eq!(run(&t, "a IN (1, 2)", &values), Value::Integer(0));
+        assert_eq!(run(&t, "a IN (1, NULL)", &values), Value::Null);
+        assert_eq!(run(&t, "a IN (5, NULL)", &values), Value::Integer(1));
+        assert_eq!(run(&t, "NULL IN (1)", &values), Value::Null);
+        assert_eq!(run(&t, "NULL IN ()", &values), Value::Integer(0));
+        assert_eq!(run(&t, "NULL NOT IN ()", &values), Value::Integer(1));
+        assert_eq!(run(&t, "a NOT IN (1, NULL)", &values), Value::Null);
+        assert_eq!(run(&t, "a NOT IN (1, 2)", &values), Value::Integer(1));
+        assert_eq!(run(&t, "a NOT IN (5)", &values), Value::Integer(0));
+        // The text affinity of `b` makes the 5 the text '5'.
+        assert_eq!(run(&t, "b IN (5)", &values), Value::Integer(1));
+        // Without a column on the left there is no affinity.
+        assert_eq!(run(&t, "5 IN ('5')", &values), Value::Integer(0));
+        let unknown = bind(&expr("a IN (x)"), std::slice::from_ref(&t));
+        assert!(unknown
+            .unwrap_err()
+            .to_string()
+            .contains("no such column: x"));
+    }
+
+    #[test]
+    fn case_follows_the_rules() {
+        let t = table("CREATE TABLE t(a INTEGER, b TEXT)");
+        let values = [Value::Integer(5), Value::Text("5".into())];
+        let text = |s: &str| Value::Text(s.into());
+        assert_eq!(
+            run(&t, "CASE WHEN a = 5 THEN 'y' ELSE 'n' END", &values),
+            text("y")
+        );
+        assert_eq!(
+            run(&t, "CASE WHEN a = 6 THEN 'y' END", &values),
+            Value::Null
+        );
+        assert_eq!(
+            run(&t, "CASE WHEN NULL THEN 1 ELSE 2 END", &values),
+            Value::Integer(2)
+        );
+        assert_eq!(
+            run(&t, "CASE a WHEN 4 THEN 'x' WHEN 5 THEN 'y' END", &values),
+            text("y")
+        );
+        assert_eq!(run(&t, "CASE b WHEN 5 THEN 'y' END", &values), text("y"));
+        assert_eq!(
+            run(&t, "CASE NULL WHEN NULL THEN 1 ELSE 2 END", &values),
+            Value::Integer(2)
+        );
+        // The branch after the taken one is not evaluated.
+        assert_eq!(
+            run(&t, "CASE WHEN 1 THEN 7 WHEN 1/0 THEN 8 END", &values),
+            Value::Integer(7)
+        );
+        for text in [
+            "CASE WHEN x THEN 1 END",
+            "CASE WHEN 1 THEN x END",
+            "CASE WHEN 1 THEN 1 ELSE x END",
+            "CASE x WHEN 1 THEN 1 END",
+        ] {
+            let error = bind(&expr(text), std::slice::from_ref(&t)).unwrap_err();
+            assert!(error.to_string().contains("no such column: x"), "{text}");
+        }
+    }
+
+    #[test]
+    fn between_runs() {
+        let t = table("CREATE TABLE t(a INTEGER)");
+        let values = [Value::Integer(5)];
+        assert_eq!(run(&t, "a BETWEEN 1 AND 5", &values), Value::Integer(1));
+        assert_eq!(run(&t, "a NOT BETWEEN 1 AND 5", &values), Value::Integer(0));
+        assert_eq!(run(&t, "a BETWEEN NULL AND 9", &values), Value::Null);
+        assert_eq!(run(&t, "a BETWEEN 6 AND NULL", &values), Value::Integer(0));
     }
 }

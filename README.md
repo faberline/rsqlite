@@ -68,6 +68,9 @@ A statement text can have more than one statement, with `;` between them.
     and `[^...]`. The results are the results of the reference version, also
     for NULL, numbers and blobs (they are used as text). `ESCAPE` with an
     expression that is not a constant gives the error "unsupported".
+  - `IN` with a list, `BETWEEN` (also with `NOT`) and `CASE` (with and
+    without a base expression), in every expression, with the results of the
+    reference version. `IN (SELECT ...)` gives the error "unsupported".
   - Operators in result columns, `WHERE`, `ORDER BY`, `UPDATE ... SET` and
     `INSERT ... VALUES`: `+`, `-`, `*`, `/`, `%`, `||`, `&`, `|`, `<<`, `>>`,
     and the prefix signs `-`, `+` and `~`, in the order and with the results
@@ -107,7 +110,7 @@ for each line. The number is the issue that adds the feature.
   an index ([#26](https://github.com/faberline/rsqlite/issues/26)).
 - `GROUP BY`, `HAVING`, and `DISTINCT` in an aggregate function
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
-- `IN`, `BETWEEN`, `CASE`, `CAST`, all
+- `CAST`, all
   functions, `CHECK`, `COLLATE` and a default that is an expression
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - The write-ahead log and `PRAGMA`
