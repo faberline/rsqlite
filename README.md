@@ -43,10 +43,12 @@ What exists:
 
 A statement text can have more than one statement, with `;` between them.
 
-- `SELECT` from one table or from more tables (cross join and inner join, by nested loops):
+- `SELECT` from one table or from more tables (cross join, inner join and left join, by nested loops):
   - `FROM a, b`, `JOIN`, `INNER JOIN`, `CROSS JOIN` with `ON`, and a table with two names
     (a self join). A column name that is in more than one table is an error, as in the
     reference version: `ambiguous column name: c`.
+  - `LEFT JOIN` and `LEFT OUTER JOIN` with `ON`: the `ON` decides the matches, and a row
+    of the left side with no match gives one row with NULLs. `WHERE` runs after the join.
   - Result columns: `*`, column names, constants, expressions with the operators below, the rowid names `rowid`,
     `_rowid_` and `oid`, and another name for a result column (`AS`).
   - `SELECT` without `FROM`, for constants.
@@ -103,7 +105,6 @@ for each line. The number is the issue that adds the feature.
 - Indexes: `CREATE INDEX`, `UNIQUE`, a primary key that is not
   `INTEGER PRIMARY KEY`, `WITHOUT ROWID`, and a change to a table that has
   an index ([#26](https://github.com/faberline/rsqlite/issues/26)).
-- `LEFT JOIN` ([#53](https://github.com/faberline/rsqlite/issues/53)).
 - `GROUP BY`, `HAVING`, and `DISTINCT` in an aggregate function
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
 - `IN`, `BETWEEN`, `CASE`, `CAST`, all
@@ -118,7 +119,8 @@ for each line. The number is the issue that adds the feature.
 - Subqueries, `UNION` and the other compound operators, `WITH`, views,
   `CREATE TABLE ... AS SELECT` and `INSERT ... SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
-- No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
+- No issue yet: `RIGHT JOIN`, `FULL JOIN`, `NATURAL` joins, `JOIN ... USING`,
+  `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER` and
   `CREATE VIRTUAL TABLE`.
 
