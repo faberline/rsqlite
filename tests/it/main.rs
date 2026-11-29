@@ -9,6 +9,7 @@ mod cli;
 mod differential;
 mod distinct;
 mod harness;
+mod join;
 mod journal;
 mod mvp;
 mod pager;
