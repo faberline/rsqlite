@@ -241,6 +241,19 @@ fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
         Bound::Binary(op, left, right) => Bound::Binary(*op, sub(left), sub(right)),
         Bound::Negate(inner) => Bound::Negate(sub(inner)),
         Bound::BitNot(inner) => Bound::BitNot(sub(inner)),
+        Bound::Pattern {
+            op,
+            negated,
+            escape,
+            value,
+            pattern,
+        } => Bound::Pattern {
+            op: *op,
+            negated: *negated,
+            escape: *escape,
+            value: sub(value),
+            pattern: sub(pattern),
+        },
         Bound::Literal(_) | Bound::Column(_) | Bound::Rowid(_) => bound.clone(),
     }
 }
@@ -369,8 +382,9 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
 
 #[cfg(test)]
 mod tests {
+    use super::super::pattern::Escape;
     use super::*;
-    use crate::sql::{BinaryOp, CompareOp};
+    use crate::sql::{BinaryOp, CompareOp, PatternOp};
     use crate::{Database, Error, MemStorage};
 
     #[test]
@@ -586,6 +600,30 @@ mod tests {
         assert_eq!(substitute(&Bound::Column(0), &[], false), null);
         assert_eq!(substitute(&Bound::Rowid(0), &[], false), null);
         assert_eq!(substitute(&Bound::Column(2), &[], true), Bound::Column(2));
+    }
+
+    #[test]
+    fn a_pattern_takes_the_result_of_an_aggregate_in_its_operands() {
+        // `max(a) LIKE '1%'`: the value of the pattern is the aggregate's
+        // result, and the pattern itself is a literal that stays.
+        let bound = Bound::Pattern {
+            op: PatternOp::Like,
+            negated: false,
+            escape: Escape::None,
+            value: Box::new(Bound::Aggregate(0)),
+            pattern: Box::new(Bound::Literal(Value::Text("1%".into()))),
+        };
+        let results = [Value::Text("12".into())];
+        assert_eq!(
+            substitute(&bound, &results, false),
+            Bound::Pattern {
+                op: PatternOp::Like,
+                negated: false,
+                escape: Escape::None,
+                value: Box::new(Bound::Literal(Value::Text("12".into()))),
+                pattern: Box::new(Bound::Literal(Value::Text("1%".into()))),
+            }
+        );
     }
 
     #[test]

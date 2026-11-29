@@ -65,7 +65,7 @@ fn concat(left: Value, right: Value) -> Value {
 }
 
 /// The text of a non-NULL operand of `||`.
-fn text_of(value: &Value) -> Option<String> {
+pub(super) fn text_of(value: &Value) -> Option<String> {
     match value {
         Value::Null => None,
         Value::Text(text) => Some(text.clone()),
