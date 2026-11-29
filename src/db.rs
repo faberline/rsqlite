@@ -4,7 +4,8 @@ use std::path::Path;
 
 use crate::error::{Error, Result};
 use crate::exec::{
-    number_to_text, run_create_table, run_delete, run_insert, run_select, run_update, QueryResult,
+    number_to_text, run_create_index, run_create_table, run_delete, run_drop_index, run_insert,
+    run_select, run_update, QueryResult,
 };
 use crate::sql::{parse_statement_with, Statement};
 use crate::storage::{Pager, Storage};
@@ -47,7 +48,8 @@ impl Database {
     /// Run the statements in `sql` and give the rows of the last `SELECT`.
     ///
     /// The result has no columns and no rows when `sql` has no `SELECT`.
-    /// `CREATE TABLE`, `INSERT`, `DELETE` and `UPDATE` change the database.
+    /// `CREATE TABLE`, `CREATE INDEX`, `DROP INDEX`, `INSERT`, `DELETE` and
+    /// `UPDATE` change the database.
     /// When such a statement gives an error, it changes nothing, and the
     /// statements before it stay.
     ///
@@ -116,6 +118,10 @@ impl Database {
                 Statement::CreateTable(create) => {
                     self.change(|pager| run_create_table(pager, &create))?
                 }
+                Statement::CreateIndex(create) => {
+                    self.change(|pager| run_create_index(pager, &create))?
+                }
+                Statement::DropIndex(drop) => self.change(|pager| run_drop_index(pager, &drop))?,
                 Statement::Insert(insert) => self.change(|pager| run_insert(pager, &insert))?,
                 Statement::Delete(delete) => self.change(|pager| run_delete(pager, &delete))?,
                 Statement::Update(update) => self.change(|pager| run_update(pager, &update))?,

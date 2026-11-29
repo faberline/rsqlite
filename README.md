@@ -100,9 +100,10 @@ the feature, and changes nothing. The test
 `each_unsupported_statement_says_so` in `tests/it/mvp.rs` has one statement
 for each line. The number is the issue that adds the feature.
 
-- Indexes: `CREATE INDEX`, `UNIQUE`, a primary key that is not
-  `INTEGER PRIMARY KEY`, `WITHOUT ROWID`, and a change to a table that has
-  an index ([#26](https://github.com/faberline/rsqlite/issues/26)).
+- Indexes: a primary key that is not `INTEGER PRIMARY KEY`, `WITHOUT ROWID`,
+  a descending index column, `COLLATE` and expressions in an index, a partial
+  index, a `UNIQUE` constraint in `CREATE TABLE`, and a change to a table that
+  has an index ([#26](https://github.com/faberline/rsqlite/issues/26)).
 - `LEFT JOIN` ([#53](https://github.com/faberline/rsqlite/issues/53)).
 - `GROUP BY`, `HAVING`, and `DISTINCT` in an aggregate function
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
@@ -130,8 +131,9 @@ a database with UTF-16 text are read-only in the same way. A database with a
 WAL file that is not empty does not open.
 
 The library can read an index B-tree (`IndexCursor`), insert a key in it
-(`insert_index_key`) and delete a key from it (`delete_index_key`), but no
-SQL statement uses an index yet.
+(`insert_index_key`) and delete a key from it (`delete_index_key`).
+`CREATE INDEX` and `DROP INDEX` make and remove an index B-tree. No other
+statement uses an index yet.
 
 ## Known differences from SQLite 3.54.1
 

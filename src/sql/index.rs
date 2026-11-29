@@ -1,0 +1,77 @@
+//! The parser of `CREATE INDEX` and `DROP INDEX`.
+//!
+//! An index is a list of columns of one table. A part that rsqlite cannot
+//! do (a descending column, a collation, a partial index) is "unsupported".
+
+use super::ast::{CreateIndex, DropIndex};
+use super::parser::{unsupported, Parser};
+use crate::error::Result;
+
+impl Parser<'_> {
+    /// The statement after the keyword `CREATE`, when the next word is
+    /// `UNIQUE` or `INDEX`.
+    pub(super) fn create_index(&mut self) -> Result<CreateIndex> {
+        let unique = self.keyword("UNIQUE");
+        self.expect_keyword("INDEX")?;
+        let if_not_exists = self.keyword("IF");
+        if if_not_exists {
+            self.expect_keyword("NOT")?;
+            self.expect_keyword("EXISTS")?;
+        }
+        let name_at = self.at;
+        let name = self.name()?;
+        if self.at_symbol(".") {
+            return Err(unsupported("a schema name before an index name"));
+        }
+        self.expect_keyword("ON")?;
+        let table = self.table_name()?;
+        self.expect_symbol("(")?;
+        let mut columns = Vec::new();
+        loop {
+            columns.push(self.name()?);
+            let _ = self.keyword("ASC");
+            if self.keyword("DESC") {
+                return Err(unsupported("a descending index column"));
+            }
+            if self.at_keyword("COLLATE") {
+                return Err(unsupported("COLLATE in an index"));
+            }
+            if !self.symbol(",") {
+                break;
+            }
+        }
+        self.expect_symbol(")")?;
+        self.reject(&["WHERE"], "a partial index")?;
+        // The text of the statement as SQLite keeps it: from the name to the
+        // last token, without `IF NOT EXISTS`.
+        let start = self.tokens[name_at].start;
+        let end = self.tokens[self.at - 1].end;
+        let prefix = if unique {
+            "CREATE UNIQUE INDEX "
+        } else {
+            "CREATE INDEX "
+        };
+        let sql = format!("{prefix}{}", &self.sql[start..end]);
+        Ok(CreateIndex {
+            name,
+            table,
+            unique,
+            if_not_exists,
+            columns,
+            sql,
+        })
+    }
+
+    /// The statement after the words `DROP INDEX`.
+    pub(super) fn drop_index(&mut self) -> Result<DropIndex> {
+        let if_exists = self.keyword("IF");
+        if if_exists {
+            self.expect_keyword("EXISTS")?;
+        }
+        let name = self.name()?;
+        if self.at_symbol(".") {
+            return Err(unsupported("a schema name before an index name"));
+        }
+        Ok(DropIndex { name, if_exists })
+    }
+}
