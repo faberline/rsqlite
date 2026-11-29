@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 
 use super::index_cursor::{compare_index_keys, read_index_payload, IndexCursor};
+use super::index_delete::delete_index_key;
 use super::index_insert::insert_index_key;
 use super::index_page::{IndexCell, IndexPage};
 use super::page::TablePage;
@@ -175,5 +176,319 @@ fn a_cycle_of_index_pages_is_corrupt() {
     };
     let mut pager = pager(vec![cycle]);
     let result = insert_index_key(&mut pager, 2, &small(9, 9));
+    assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
+}
+
+/// A cell of an index page for `key`, with its whole payload in the page.
+fn cell(key: &[Value], left_child: u32) -> IndexCell {
+    let payload = encode_record(key);
+    IndexCell {
+        left_child,
+        payload_size: payload.len(),
+        local: payload,
+        overflow: 0,
+    }
+}
+
+/// A key whose cell is 88 bytes in a leaf: a text of 80 bytes and `a` twice.
+/// Five of them fill a page, and a sixth does not fit.
+fn wide(a: i64) -> Vec<Value> {
+    vec![
+        Value::Text("y".repeat(80)),
+        Value::Integer(a),
+        Value::Integer(a),
+    ]
+}
+
+/// Delete `order` (indexes into the sorted keys of a filled tree) and check
+/// the tree after each delete. At the end the tree is empty, and every page
+/// but page 1 and the root is free.
+fn empty_the_tree(order: &[usize]) {
+    let mut pager = pager(vec![IndexPage::Leaf(Vec::new())]);
+    let all = fill(&mut pager, 1500);
+    let mut want = all.clone();
+    for index in order {
+        let key = &all[*index];
+        assert!(delete_index_key(&mut pager, 2, key).unwrap(), "{index}");
+        want.retain(|other| other != key);
+        assert!(!delete_index_key(&mut pager, 2, key).unwrap(), "{index}");
+        assert_eq!(keys(&mut pager, 2), want, "after {index}");
+    }
+    assert!(want.is_empty());
+    assert_eq!(parse(&mut pager, 2), IndexPage::Leaf(Vec::new()));
+    assert_eq!(
+        pager.header().freelist_pages,
+        pager.page_count() - 2,
+        "the free pages are all the pages of the tree and its overflow chains"
+    );
+}
+
+#[test]
+fn keys_go_out_in_a_random_order_and_the_cursor_reads_the_rest() {
+    let order: Vec<usize> = (0..1500).map(|step| step * 347 % 1500).collect();
+    empty_the_tree(&order);
+}
+
+#[test]
+fn keys_go_out_in_ascending_order() {
+    let order: Vec<usize> = (0..1500).collect();
+    empty_the_tree(&order);
+}
+
+#[test]
+fn keys_go_out_in_descending_order() {
+    let order: Vec<usize> = (0..1500).rev().collect();
+    empty_the_tree(&order);
+}
+
+#[test]
+fn an_entry_that_is_not_in_the_tree_gives_false_and_changes_nothing() {
+    let mut pager = pager(vec![IndexPage::Leaf(Vec::new())]);
+    let want = fill(&mut pager, 1500);
+    let (pages, free) = (pager.page_count(), pager.header().freelist_pages);
+    let mut other_rowid = want[0].clone();
+    let last = other_rowid.len() - 1;
+    other_rowid[last] = Value::Integer(99999);
+    for key in [small(5000, 1), small(-1, 1), other_rowid] {
+        assert!(!delete_index_key(&mut pager, 2, &key).unwrap(), "{key:?}");
+    }
+    assert_eq!(pager.page_count(), pages);
+    assert_eq!(pager.header().freelist_pages, free);
+    assert_eq!(keys(&mut pager, 2), want);
+}
+
+#[test]
+fn an_interior_entry_is_replaced_by_the_last_entry_of_its_left_subtree() {
+    let mut pager = pager(vec![IndexPage::Leaf(Vec::new())]);
+    let mut want = fill(&mut pager, 1500);
+    let root = cells_of(parse(&mut pager, 2));
+    let payload = read_index_payload(&mut pager, &root[0]).unwrap();
+    let key = decode_record(&payload, TextEncoding::Utf8).unwrap();
+    let at = want.iter().position(|other| *other == key).unwrap();
+    assert!(at > 0);
+    assert!(delete_index_key(&mut pager, 2, &key).unwrap());
+    // The entry before the deleted one is now the cell of the root.
+    let root = cells_of(parse(&mut pager, 2));
+    let payload = read_index_payload(&mut pager, &root[0]).unwrap();
+    assert_eq!(
+        decode_record(&payload, TextEncoding::Utf8).unwrap(),
+        want[at - 1]
+    );
+    want.remove(at);
+    assert_eq!(keys(&mut pager, 2), want);
+}
+
+#[test]
+fn a_merge_that_fits_keeps_the_right_sibling_page() {
+    // The left leaf (page 3) becomes empty: its right sibling (page 4) takes
+    // the separator, and the root has no cell, so it becomes the leaf.
+    let mut pager = pager(vec![
+        IndexPage::Interior {
+            cells: vec![cell(&small(10, 1), 3)],
+            right_child: 4,
+        },
+        IndexPage::Leaf(vec![cell(&small(5, 1), 0)]),
+        IndexPage::Leaf(vec![cell(&small(15, 1), 0)]),
+    ]);
+    assert!(delete_index_key(&mut pager, 2, &small(5, 1)).unwrap());
+    assert_eq!(keys(&mut pager, 2), [small(10, 1), small(15, 1)]);
+    // Page 3 is freed by the merge, page 4 by the collapse of the root.
+    assert_eq!(pager.header().freelist_pages, 2);
+}
+
+#[test]
+fn a_merge_that_fits_redirects_the_pointer_of_the_right_sibling() {
+    // Page 4 is the empty child in the middle. Its left sibling (page 3)
+    // stays, so the pointer of page 4 moves to page 3 and the cell between
+    // them goes. The merged page is page 3.
+    let mut pager = pager(vec![
+        IndexPage::Interior {
+            cells: vec![cell(&small(10, 1), 3), cell(&small(20, 1), 4)],
+            right_child: 5,
+        },
+        IndexPage::Leaf(vec![cell(&small(5, 1), 0)]),
+        IndexPage::Leaf(vec![cell(&small(15, 1), 0)]),
+        IndexPage::Leaf(vec![cell(&small(30, 1), 0)]),
+    ]);
+    assert!(delete_index_key(&mut pager, 2, &small(15, 1)).unwrap());
+    assert_eq!(
+        keys(&mut pager, 2),
+        [small(5, 1), small(10, 1), small(20, 1), small(30, 1)]
+    );
+    let root = cells_of(parse(&mut pager, 2));
+    assert_eq!(root.len(), 1);
+    assert_eq!(root[0].left_child, 3);
+    assert_eq!(pager.header().freelist_pages, 1);
+}
+
+#[test]
+fn a_merge_that_does_not_fit_in_one_page_divides_it_to_the_right() {
+    let mut pager = pager(vec![
+        IndexPage::Interior {
+            cells: vec![cell(&wide(7), 3)],
+            right_child: 4,
+        },
+        IndexPage::Leaf(vec![cell(&wide(6), 0)]),
+        IndexPage::Leaf((8..=12).map(|a| cell(&wide(a), 0)).collect()),
+    ]);
+    assert!(delete_index_key(&mut pager, 2, &wide(6)).unwrap());
+    assert_eq!(keys(&mut pager, 2), (7..=12).map(wide).collect::<Vec<_>>());
+    assert_eq!(pager.header().freelist_pages, 0);
+    let root = cells_of(parse(&mut pager, 2));
+    assert_eq!(root.len(), 1);
+    assert_eq!(root[0].left_child, 3);
+    for number in [3, 4] {
+        assert!(!cells_of(parse(&mut pager, number)).is_empty());
+    }
+}
+
+#[test]
+fn a_merge_that_does_not_fit_in_one_page_divides_it_to_the_left() {
+    let mut pager = pager(vec![
+        IndexPage::Interior {
+            cells: vec![cell(&wide(12), 3)],
+            right_child: 4,
+        },
+        IndexPage::Leaf((7..=11).map(|a| cell(&wide(a), 0)).collect()),
+        IndexPage::Leaf(vec![cell(&wide(13), 0)]),
+    ]);
+    assert!(delete_index_key(&mut pager, 2, &wide(13)).unwrap());
+    assert_eq!(keys(&mut pager, 2), (7..=12).map(wide).collect::<Vec<_>>());
+    assert_eq!(pager.header().freelist_pages, 0);
+    let root = cells_of(parse(&mut pager, 2));
+    assert_eq!(root.len(), 1);
+    assert_eq!(root[0].left_child, 3);
+    for number in [3, 4] {
+        assert!(!cells_of(parse(&mut pager, number)).is_empty());
+    }
+}
+
+/// A key of two texts, the rowid last: `b` and `n`.
+fn b(n: i64) -> Vec<Value> {
+    vec![Value::Text("b".into()), Value::Integer(n)]
+}
+
+/// A key of a text of 80 `a` and the rowid `n`. Its cell is 90 bytes in an
+/// interior page, so it does not fit where a `b` cell of 10 bytes was.
+fn a80(n: i64) -> Vec<Value> {
+    vec![Value::Text("a".repeat(80)), Value::Integer(n)]
+}
+
+#[test]
+fn an_interior_page_that_is_full_is_divided_when_a_larger_cell_replaces_a_cell() {
+    // Page 2 (root): one cell `c`, with the interior page 3 on its left.
+    // Page 3 has 38 cells `b(2j+2)`, and its cell 0 is replaced by `a80(2)`
+    // when `b(2)` is deleted. The replacement does not fit in page 3, which
+    // is divided: its middle cell goes up to the root.
+    let mut pages = vec![
+        IndexPage::Interior {
+            cells: vec![cell(&[Value::Text("c".into()), Value::Integer(1)], 3)],
+            right_child: 4,
+        },
+        IndexPage::Interior {
+            cells: (0..38).map(|j| cell(&b(2 * j + 2), 5 + j as u32)).collect(),
+            right_child: 43,
+        },
+        IndexPage::Leaf(vec![cell(&[Value::Text("d".into()), Value::Integer(1)], 0)]),
+        IndexPage::Leaf(vec![cell(&a80(1), 0), cell(&a80(2), 0)]),
+    ];
+    for j in 1..38 {
+        pages.push(IndexPage::Leaf(vec![cell(&b(2 * j + 1), 0)]));
+    }
+    pages.push(IndexPage::Leaf(vec![cell(&b(79), 0)]));
+    let mut pager = pager(pages);
+    let mut want: Vec<Vec<Value>> = vec![a80(1), a80(2)];
+    want.extend((1..=38).map(|j| b(2 * j)));
+    want.extend((1..38).map(|j| b(2 * j + 1)));
+    want.push(b(79));
+    want.push(vec![Value::Text("c".into()), Value::Integer(1)]);
+    want.push(vec![Value::Text("d".into()), Value::Integer(1)]);
+    want.sort_by(|x, y| compare_keys(x, y));
+    assert_eq!(keys(&mut pager, 2), want);
+    let pages_before = pager.page_count();
+
+    assert!(delete_index_key(&mut pager, 2, &b(2)).unwrap());
+
+    assert_eq!(pager.page_count(), pages_before + 1);
+    assert_eq!(cells_of(parse(&mut pager, 2)).len(), 2);
+    want.retain(|key| *key != b(2));
+    assert_eq!(keys(&mut pager, 2), want);
+}
+
+#[test]
+fn a_cycle_of_index_pages_is_corrupt_for_a_key_that_is_not_in_it() {
+    let key = encode_record(&[Value::Integer(5), Value::Integer(1)]);
+    let cycle = IndexPage::Interior {
+        cells: vec![IndexCell {
+            left_child: 2,
+            payload_size: key.len(),
+            local: key,
+            overflow: 0,
+        }],
+        right_child: 2,
+    };
+    let mut pager = pager(vec![cycle]);
+    let result = delete_index_key(&mut pager, 2, &small(9, 9));
+    assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
+}
+
+#[test]
+fn a_cycle_of_index_pages_is_corrupt_below_an_entry() {
+    let key = encode_record(&[Value::Integer(5), Value::Integer(1)]);
+    let cycle = IndexPage::Interior {
+        cells: vec![IndexCell {
+            left_child: 2,
+            payload_size: key.len(),
+            local: key,
+            overflow: 0,
+        }],
+        right_child: 2,
+    };
+    let mut pager = pager(vec![cycle]);
+    let result = delete_index_key(&mut pager, 2, &small(5, 1));
+    assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
+}
+
+#[test]
+fn an_empty_leaf_below_an_entry_is_corrupt() {
+    let mut pager = pager(vec![
+        IndexPage::Interior {
+            cells: vec![cell(&small(5, 1), 3)],
+            right_child: 4,
+        },
+        IndexPage::Leaf(Vec::new()),
+        IndexPage::Leaf(vec![cell(&small(9, 9), 0)]),
+    ]);
+    let result = delete_index_key(&mut pager, 2, &small(5, 1));
+    assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
+}
+
+#[test]
+fn an_interior_page_without_entries_is_corrupt() {
+    let mut pager = pager(vec![
+        IndexPage::Interior {
+            cells: Vec::new(),
+            right_child: 3,
+        },
+        IndexPage::Leaf(vec![cell(&small(5, 1), 0)]),
+    ]);
+    let result = delete_index_key(&mut pager, 2, &small(5, 1));
+    assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
+}
+
+#[test]
+fn two_pages_of_different_kinds_are_corrupt() {
+    let mut pager = pager(vec![
+        IndexPage::Interior {
+            cells: vec![cell(&small(5, 1), 3)],
+            right_child: 4,
+        },
+        IndexPage::Leaf(vec![cell(&small(1, 1), 0)]),
+        IndexPage::Interior {
+            cells: Vec::new(),
+            right_child: 3,
+        },
+    ]);
+    let result = delete_index_key(&mut pager, 2, &small(1, 1));
     assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
 }
