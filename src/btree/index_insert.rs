@@ -68,7 +68,7 @@ fn place(pager: &mut Pager, cells: &[IndexCell], key: &[Value]) -> Result<Option
 /// Cut the cells of a page that is too large. The left part has the cells
 /// before the cut, the cell at the cut moves up, and the right part has the
 /// cells after it. Both parts have at least one cell.
-fn divide(page: IndexPage) -> Result<(IndexPage, IndexCell, IndexPage)> {
+pub(super) fn divide(page: IndexPage) -> Result<(IndexPage, IndexCell, IndexPage)> {
     let sizes: Vec<usize> = page
         .cell_bytes()
         .iter()
