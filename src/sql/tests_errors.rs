@@ -122,13 +122,9 @@ fn features_that_are_not_supported() {
         ),
         ("SELECT min(a, b) FROM t", "the function min()"),
         ("SELECT max(a, b) FROM t", "the function max()"),
-        ("SELECT a FROM t WHERE a IN (SELECT 1)", "the operator IN"),
+        ("SELECT a FROM t WHERE a IN (SELECT 1)", "a subquery"),
         ("SELECT (SELECT 1)", "a subquery"),
         ("SELECT a FROM t WHERE a REGEXP 'x'", "the operator REGEXP"),
-        (
-            "SELECT a FROM t WHERE a not between 1 and 2",
-            "the operator BETWEEN",
-        ),
         (
             "SELECT a FROM t ORDER BY a COLLATE NOCASE",
             "the operator COLLATE",
@@ -139,10 +135,6 @@ fn features_that_are_not_supported() {
         ),
         ("SELECT a FROM t WHERE (a, b) = (1, 2)", "a row value"),
         ("SELECT a FROM t WHERE a = ?", "a bound parameter"),
-        (
-            "SELECT CASE WHEN a THEN 1 END FROM t",
-            "the expression CASE",
-        ),
         ("SELECT current_time", "the expression CURRENT_TIME"),
         ("SELECT t.* FROM t", "all columns of one table: `table.*`"),
         (

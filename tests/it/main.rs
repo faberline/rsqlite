@@ -14,6 +14,7 @@ mod journal;
 mod mvp;
 mod pager;
 mod pattern;
+mod predicate;
 mod reference;
 mod schema;
 mod select;

@@ -47,6 +47,19 @@ pub enum Expr {
         func: AggregateFunc,
         arg: Option<Box<Expr>>,
     },
+    /// `value [NOT] IN (list)`.
+    InList {
+        negated: bool,
+        value: Box<Expr>,
+        list: Vec<Expr>,
+    },
+    /// `CASE [base] WHEN when THEN then ... [ELSE otherwise] END`. A branch is
+    /// `(when, then)`.
+    Case {
+        base: Option<Box<Expr>>,
+        branches: Vec<(Expr, Expr)>,
+        otherwise: Option<Box<Expr>>,
+    },
 }
 
 /// An aggregate function.
