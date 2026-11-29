@@ -149,6 +149,8 @@ pub enum JoinKind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Select {
+    /// True for `SELECT DISTINCT`. `SELECT ALL` and `SELECT` give false.
+    pub distinct: bool,
     pub columns: Vec<ResultColumn>,
     /// The tables of `FROM`. `None` for a `SELECT` without `FROM`.
     pub from: Option<FromClause>,

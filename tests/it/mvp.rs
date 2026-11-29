@@ -222,7 +222,6 @@ fn each_unsupported_statement_says_so() {
     let statements = [
         "SELECT * FROM users LEFT JOIN plain ON 1",
         "SELECT name FROM users GROUP BY name",
-        "SELECT DISTINCT name FROM users",
         "SELECT name FROM users WHERE name LIKE 'a%'",
         "SELECT name FROM users WHERE id IN (1, 2)",
         "SELECT name FROM users WHERE id BETWEEN 1 AND 2",
