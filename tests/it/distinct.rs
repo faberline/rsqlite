@@ -128,3 +128,30 @@ fn is_distinct_from_is_still_unsupported() {
         .unwrap_err();
     assert!(error.to_string().contains("IS DISTINCT FROM"), "{error}");
 }
+
+#[test]
+fn distinct_over_a_join() {
+    let dir = TempDir::new("distinct-join");
+    let db = dir.path().join("a.db");
+    reference::exec(
+        &db,
+        "CREATE TABLE a(id, n); \
+         INSERT INTO a VALUES (1, 'x'), (2, 'y'), (3, 'x'); \
+         CREATE TABLE b(aid, v); \
+         INSERT INTO b VALUES (1, 10), (1, 10), (2, 10), (3, NULL), (3, 20);",
+    )
+    .unwrap();
+    same(
+        &db,
+        &[
+            "SELECT DISTINCT a.n FROM a, b",
+            "SELECT DISTINCT b.v FROM a JOIN b ON a.id = b.aid",
+            "SELECT DISTINCT a.n, b.v FROM a JOIN b ON a.id = b.aid ORDER BY a.n, b.v",
+            "SELECT ALL b.v FROM a JOIN b ON a.id = b.aid",
+        ],
+    );
+    assert_eq!(
+        reference::query(&db, "PRAGMA integrity_check;").unwrap(),
+        vec![vec![Val::Text("ok".into())]]
+    );
+}
