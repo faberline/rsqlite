@@ -88,7 +88,7 @@ pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<()> {
         let mut values: Vec<Option<Value>> = vec![None; table.columns.len()];
         let mut rowid = None;
         for (target, expr) in targets.iter().zip(exprs) {
-            let value = eval(&bind(expr, &[])?, &no_row);
+            let value = eval(&bind(expr, &[])?, &no_row)?;
             match target {
                 Target::Column(index) if table.rowid_alias == Some(*index) => rowid = Some(value),
                 Target::Column(index) => values[*index] = Some(value),

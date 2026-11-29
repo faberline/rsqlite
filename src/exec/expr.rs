@@ -234,38 +234,43 @@ pub(crate) fn column_name(bound: &Bound, tables: &[Table]) -> Option<String> {
     }
 }
 
-/// The value of the expression for one row.
-pub(crate) fn eval(bound: &Bound, row: &Row) -> Value {
+/// The value of the expression for one row, or the error of a function.
+pub(crate) fn eval(bound: &Bound, row: &Row) -> Result<Value> {
     match bound {
-        Bound::Literal(value) => value.clone(),
-        Bound::Column(index) => row.values[*index].clone(),
-        Bound::Rowid(source) => Value::Integer(row.rowids[*source]),
-        Bound::Not(inner) => from_truth(truth(&eval(inner, row)).map(|t| !t)),
+        Bound::Literal(value) => Ok(value.clone()),
+        Bound::Column(index) => Ok(row.values[*index].clone()),
+        Bound::Rowid(source) => Ok(Value::Integer(row.rowids[*source])),
+        Bound::Not(inner) => Ok(from_truth(truth(&eval(inner, row)?).map(|t| !t))),
         Bound::Compare(op, convert, left, right) => {
-            compare(*op, eval(left, row), eval(right, row), *convert)
+            Ok(compare(*op, eval(left, row)?, eval(right, row)?, *convert))
         }
-        Bound::And(left, right) => {
-            from_truth(and(truth(&eval(left, row)), truth(&eval(right, row))))
-        }
-        Bound::Or(left, right) => from_truth(or(truth(&eval(left, row)), truth(&eval(right, row)))),
-        Bound::Binary(op, left, right) => arith(*op, eval(left, row), eval(right, row)),
-        Bound::Negate(inner) => negate(eval(inner, row)),
-        Bound::BitNot(inner) => bit_not(eval(inner, row)),
+        // Both sides are evaluated, as before: no short-circuit.
+        Bound::And(left, right) => Ok(from_truth(and(
+            truth(&eval(left, row)?),
+            truth(&eval(right, row)?),
+        ))),
+        Bound::Or(left, right) => Ok(from_truth(or(
+            truth(&eval(left, row)?),
+            truth(&eval(right, row)?),
+        ))),
+        Bound::Binary(op, left, right) => Ok(arith(*op, eval(left, row)?, eval(right, row)?)),
+        Bound::Negate(inner) => Ok(negate(eval(inner, row)?)),
+        Bound::BitNot(inner) => Ok(bit_not(eval(inner, row)?)),
         Bound::Pattern {
             op,
             negated,
             escape,
             value,
             pattern,
-        } => pattern_value(
+        } => Ok(pattern_value(
             *op,
             *negated,
             *escape,
-            &eval(value, row),
-            &eval(pattern, row),
-        ),
+            &eval(value, row)?,
+            &eval(pattern, row)?,
+        )),
         // The executor replaces each aggregate by its result before this.
-        Bound::Aggregate(_) => Value::Null,
+        Bound::Aggregate(_) => Ok(Value::Null),
     }
 }
 
@@ -315,6 +320,7 @@ mod tests {
                 values,
             },
         )
+        .unwrap()
     }
 
     #[test]
@@ -372,7 +378,7 @@ mod tests {
             rowids: &[],
             values: &[],
         };
-        assert_eq!(eval(&no_table, &row), one);
+        assert_eq!(eval(&no_table, &row).unwrap(), one);
     }
 
     #[test]
@@ -463,13 +469,25 @@ mod tests {
                 rowids: &[7, 9],
                 values: &[],
             },
-        );
+        )
+        .unwrap();
         assert_eq!(rowid, Value::Integer(9));
         let row = Row {
             rowids: &[1, 2],
             values: &[Value::Null, Value::Null, Value::Null, Value::Integer(5)],
         };
-        assert_eq!(eval(&Bound::Column(3), &row), Value::Integer(5));
+        assert_eq!(eval(&Bound::Column(3), &row).unwrap(), Value::Integer(5));
+    }
+
+    #[test]
+    fn eval_gives_the_value_in_a_result() {
+        let t = table("CREATE TABLE t(a)");
+        let bound = bind(&expr("1 + 2"), std::slice::from_ref(&t)).unwrap();
+        let row = Row {
+            rowids: &[9],
+            values: &[],
+        };
+        assert_eq!(eval(&bound, &row), Ok(Value::Integer(3)));
     }
 
     #[test]
@@ -490,7 +508,7 @@ mod tests {
             rowids: &[],
             values: &[],
         };
-        assert_eq!(eval(&Bound::Aggregate(0), &row), Value::Null);
+        assert_eq!(eval(&Bound::Aggregate(0), &row).unwrap(), Value::Null);
         let mut specs = Some(Vec::new());
         let bound = bind_with(&expr("max(a) + 1"), tables, &mut specs).unwrap();
         assert!(matches!(bound, Bound::Binary(_, _, _)));
