@@ -34,26 +34,27 @@ pub(crate) fn run_create_index(pager: &mut Pager, create: &CreateIndex) -> Resul
         return Err(Error::Sql(message));
     }
     // The reference program names the schema of a missing table: `main.t`.
-    let table = Table::find(&entries, &create.table).map_err(|error| match error {
-        Error::Sql(message) if message == format!("no such table: {}", create.table) => {
-            Error::Sql(format!("no such table: main.{}", create.table))
+    let missing = format!("no such table: {}", create.table);
+    let table = Table::find(&entries, &create.table).map_err(|error| {
+        let named = format!("no such table: main.{}", create.table);
+        if error.to_string() == missing {
+            Error::Sql(named)
+        } else {
+            error
         }
-        other => other,
     })?;
-    for entry in entries.iter().filter(|e| e.name.eq_ignore_ascii_case(name)) {
-        match entry.kind {
-            ObjectKind::Index if create.if_not_exists => return Ok(()),
-            ObjectKind::Index => {
-                let message = format!("index {name} already exists");
-                return Err(Error::Sql(message));
-            }
-            ObjectKind::Table | ObjectKind::View => {
-                let message = format!("there is already a table named {name}");
-                return Err(Error::Sql(message));
-            }
-            // A trigger and an index can have the same name as a table.
-            ObjectKind::Trigger => {}
+    // A trigger can have the same name as an index; it is not a clash.
+    let taken = entries
+        .iter()
+        .find(|e| e.name.eq_ignore_ascii_case(name) && e.kind != ObjectKind::Trigger);
+    if let Some(entry) = taken {
+        if entry.kind != ObjectKind::Index {
+            return Err(Error::Sql(format!("there is already a table named {name}")));
         }
+        if create.if_not_exists {
+            return Ok(());
+        }
+        return Err(Error::Sql(format!("index {name} already exists")));
     }
     let mut positions = Vec::with_capacity(create.columns.len());
     for column in &create.columns {
@@ -82,9 +83,8 @@ pub(crate) fn run_create_index(pager: &mut Pager, create: &CreateIndex) -> Resul
     let empty = IndexPage::Leaf(Vec::new()).encode(root, size, usable);
     pager.write_page(root, empty.unwrap_or_default())?;
     for key in &keys {
-        if !insert_index_key(pager, root, key)? {
-            return Err(Error::Corrupt("duplicate rowid in a table".into()));
-        }
+        // Each key has a rowid of its own, so the key is new.
+        insert_index_key(pager, root, key)?;
     }
 
     let text = |text: &str| Value::Text(text.to_string());

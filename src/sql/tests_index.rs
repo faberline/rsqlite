@@ -3,21 +3,6 @@
 use super::*;
 use crate::error::Error;
 
-fn index(sql: &str) -> CreateIndex {
-    let mut indexes = parse(sql).unwrap().into_iter().filter_map(|s| match s {
-        Statement::CreateIndex(index) => Some(index),
-        _ => None,
-    });
-    indexes.next().unwrap()
-}
-
-fn drop_index(sql: &str) -> DropIndex {
-    match parse(sql).unwrap().as_slice() {
-        [Statement::DropIndex(drop)] => drop.clone(),
-        other => panic!("{sql}: {other:?}"),
-    }
-}
-
 fn unsupported(sql: &str) -> String {
     let error = parse(sql).unwrap_err();
     assert!(matches!(error, Error::Unsupported(_)), "{sql}: {error:?}");
@@ -32,38 +17,38 @@ fn syntax(sql: &str) -> String {
 
 #[test]
 fn create_index_is_parsed() {
-    let got = index("CREATE UNIQUE INDEX IF NOT EXISTS i ON t(a, b ASC);");
-    let want = CreateIndex {
+    let got = parse("CREATE UNIQUE INDEX IF NOT EXISTS i ON t(a, b ASC);").unwrap();
+    let want = Statement::CreateIndex(CreateIndex {
         name: "i".into(),
         table: "t".into(),
         unique: true,
         if_not_exists: true,
         columns: vec!["a".into(), "b".into()],
         sql: "CREATE UNIQUE INDEX i ON t(a, b ASC)".into(),
-    };
-    assert_eq!(got, want);
-    let got = index("CREATE INDEX \"x y\" ON t(a)");
-    assert_eq!(got.name, "x y");
-    assert!(!got.unique && !got.if_not_exists);
-    assert_eq!(got.sql, "CREATE INDEX \"x y\" ON t(a)");
+    });
+    assert_eq!(got, vec![want]);
+    let got = parse("CREATE INDEX \"x y\" ON t(a)").unwrap();
+    let want = Statement::CreateIndex(CreateIndex {
+        name: "x y".into(),
+        table: "t".into(),
+        unique: false,
+        if_not_exists: false,
+        columns: vec!["a".into()],
+        sql: "CREATE INDEX \"x y\" ON t(a)".into(),
+    });
+    assert_eq!(got, vec![want]);
 }
 
 #[test]
 fn drop_index_is_parsed() {
-    assert_eq!(
-        drop_index("DROP INDEX i"),
-        DropIndex {
+    let want = |if_exists| {
+        vec![Statement::DropIndex(DropIndex {
             name: "i".into(),
-            if_exists: false
-        }
-    );
-    assert_eq!(
-        drop_index("DROP INDEX IF EXISTS i;"),
-        DropIndex {
-            name: "i".into(),
-            if_exists: true
-        }
-    );
+            if_exists,
+        })]
+    };
+    assert_eq!(parse("DROP INDEX i").unwrap(), want(false));
+    assert_eq!(parse("DROP INDEX IF EXISTS i;").unwrap(), want(true));
 }
 
 #[test]
