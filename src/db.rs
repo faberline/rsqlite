@@ -6,7 +6,7 @@ use crate::error::{Error, Result};
 use crate::exec::{
     number_to_text, run_create_table, run_delete, run_insert, run_select, run_update, QueryResult,
 };
-use crate::sql::{parse_statement, Statement};
+use crate::sql::{parse_statement_with, Statement};
 use crate::storage::{Pager, Storage};
 use crate::value::Value;
 
@@ -56,20 +56,44 @@ impl Database {
     /// `ROLLBACK` drops them. A transaction that is open when the
     /// `Database` is dropped is dropped too.
     pub fn query(&mut self, sql: &str) -> Result<QueryResult> {
+        self.query_with(sql, &[])
+    }
+
+    /// The same as [`Database::query`], with bound parameters. The first
+    /// parameter of each statement is `?` or `?1`, and a parameter that has
+    /// no value in `params` is NULL. A name such as `:a` takes the next
+    /// number, and the same name is the same number.
+    pub fn query_with(&mut self, sql: &str, params: &[Value]) -> Result<QueryResult> {
         let mut last = QueryResult {
             columns: Vec::new(),
             rows: Vec::new(),
         };
-        self.execute(sql, &mut |result| last = result)?;
+        self.run(sql, params, &mut |result| last = result)?;
         Ok(last)
     }
 
     /// Run the statements in `sql` and give the rows of each `SELECT` to
     /// `each`. The rules of [`Database::query`] apply.
     pub fn execute(&mut self, sql: &str, each: &mut dyn FnMut(QueryResult)) -> Result<()> {
+        self.run(sql, &[], each)
+    }
+
+    /// The same as [`Database::execute`], with bound parameters, as
+    /// [`Database::query_with`]. The rows are not given.
+    pub fn execute_with(&mut self, sql: &str, params: &[Value]) -> Result<()> {
+        self.run(sql, params, &mut |_| {})
+    }
+
+    /// Run the statements in `sql` with the values `params`.
+    fn run(
+        &mut self,
+        sql: &str,
+        params: &[Value],
+        each: &mut dyn FnMut(QueryResult),
+    ) -> Result<()> {
         self.pager.refresh()?;
         let mut from = 0;
-        while let Some((statement, next)) = parse_statement(sql, from)? {
+        while let Some((statement, next)) = parse_statement_with(sql, from, params)? {
             from = next;
             match statement {
                 Statement::Select(select) => each(run_select(&mut self.pager, &select)?),

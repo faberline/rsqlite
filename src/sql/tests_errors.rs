@@ -138,7 +138,7 @@ fn features_that_are_not_supported() {
             "IS DISTINCT FROM",
         ),
         ("SELECT a FROM t WHERE (a, b) = (1, 2)", "a row value"),
-        ("SELECT a FROM t WHERE a = ?", "a bound parameter"),
+        ("CREATE TABLE t(a DEFAULT ?)", "a bound parameter"),
         (
             "SELECT CASE WHEN a THEN 1 END FROM t",
             "the expression CASE",
@@ -150,7 +150,7 @@ fn features_that_are_not_supported() {
             "NULLS FIRST and NULLS LAST",
         ),
         (
-            "SELECT a FROM t LIMIT 'x'",
+            "SELECT a FROM t LIMIT 'x' + 1",
             "a LIMIT or OFFSET that is not an integer constant",
         ),
         (

@@ -644,3 +644,102 @@ fn distinct_and_all_together_are_a_syntax_error() {
         Error::Syntax(_)
     ));
 }
+
+/// The values of the literal result columns of `sql`.
+fn literal_columns(sql: &str, params: &[Value]) -> Vec<Value> {
+    let (statement, _) = parse_statement_with(sql, 0, params).unwrap().unwrap();
+    let Statement::Select(select) = statement else {
+        panic!("not a SELECT: {sql}")
+    };
+    select
+        .columns
+        .iter()
+        .map(|column| match column {
+            ResultColumn::Expr {
+                expr: Expr::Literal(value),
+                ..
+            } => value.clone(),
+            other => panic!("not a literal: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn parameters_get_numbers_and_values() {
+    // `?` takes the next number, `?NNN` sets it, a name takes the next
+    // number and the same name is the same number.
+    let params = [
+        Value::Integer(10),
+        Value::Integer(20),
+        Value::Text("t".into()),
+    ];
+    assert_eq!(
+        literal_columns("SELECT ?, ?3, ?, :x, @x, $y, ?1, :x", &params),
+        [
+            Value::Integer(10),
+            Value::Text("t".into()),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Integer(10),
+            Value::Null,
+        ]
+    );
+    // Without values every parameter is NULL, and `parse` has no values.
+    assert_eq!(literal_columns("SELECT ?", &[]), [Value::Null]);
+    assert_eq!(parse("SELECT ?").unwrap().len(), 1);
+    assert!(matches!(
+        error("SELECT ?0"),
+        Error::Sql(m) if m == "variable number must be between ?1 and ?32766"
+    ));
+    assert!(matches!(error("SELECT ?32767"), Error::Sql(_)));
+    // A parameter is not allowed in `CREATE TABLE`, even with values.
+    let create = parse_statement_with("CREATE TABLE t(a DEFAULT ?)", 0, &params);
+    assert!(matches!(
+        create,
+        Err(Error::Unsupported(m)) if m == "a bound parameter"
+    ));
+}
+
+#[test]
+fn limit_reads_a_bound_value_like_the_reference() {
+    let limit = |value: Value| parse_statement_with("SELECT 1 LIMIT ?", 0, &[value]).map(|_| ());
+    for ok in [
+        Value::Integer(3),
+        Value::Real(2.0),
+        Value::Real(-0.0),
+        Value::Text("2".into()),
+        Value::Text(" 2 ".into()),
+        Value::Text("2.0".into()),
+    ] {
+        assert!(limit(ok.clone()).is_ok(), "{ok:?}");
+    }
+    for bad in [
+        Value::Null,
+        Value::Real(1.5),
+        Value::Real(1e300),
+        Value::Text(String::new()),
+        Value::Text("2x".into()),
+        Value::Blob(vec![0]),
+    ] {
+        match limit(bad.clone()) {
+            Err(Error::Sql(m)) => assert_eq!(m, "datatype mismatch", "{bad:?}"),
+            other => panic!("{bad:?}: {other:?}"),
+        }
+    }
+    // A written constant follows the same rule.
+    assert!(matches!(
+        error("SELECT 1 LIMIT NULL"),
+        Error::Sql(m) if m == "datatype mismatch"
+    ));
+    assert!(matches!(
+        error("SELECT 1 LIMIT 1.5"),
+        Error::Sql(m) if m == "datatype mismatch"
+    ));
+    // A value of an expression that is not one literal is still unsupported.
+    assert!(matches!(
+        error("SELECT 1 LIMIT ? + 1"),
+        Error::Unsupported(_)
+    ));
+}

@@ -233,7 +233,11 @@ impl Parser<'_> {
             Some(Token::Text(t)) => Value::Text(t.clone()),
             Some(Token::Blob(b)) => Value::Blob(b.clone()),
             Some(Token::Symbol("(")) => return self.brackets(),
-            Some(Token::Symbol("?")) => return Err(unsupported("a bound parameter")),
+            Some(Token::Param(text)) => {
+                let text = text.clone();
+                self.advance(1);
+                return self.param(&text);
+            }
             Some(Token::Word(_)) | Some(Token::Quoted(_)) => return self.word(),
             _ => return Err(self.syntax_error()),
         };
@@ -335,15 +339,71 @@ impl Parser<'_> {
         })
     }
 
-    /// An integer constant, for `LIMIT` and `OFFSET`.
+    /// A bound parameter: its value is a literal, as a constant is. `text` is
+    /// the parameter as written.
+    pub(super) fn param(&mut self, text: &str) -> Result<Expr> {
+        let Some(params) = self.params else {
+            return Err(unsupported("a bound parameter"));
+        };
+        let number = if text == "?" {
+            self.next_number + 1
+        } else if let Some(digits) = text.strip_prefix('?') {
+            match digits.parse::<usize>() {
+                Ok(n) if (1..=32766).contains(&n) => n,
+                _ => {
+                    return Err(crate::error::Error::Sql(
+                        "variable number must be between ?1 and ?32766".into(),
+                    ))
+                }
+            }
+        } else {
+            match self.names.iter().find(|(name, _)| name == text) {
+                Some((_, number)) => *number,
+                None => {
+                    let number = self.next_number + 1;
+                    self.names.push((text.to_string(), number));
+                    number
+                }
+            }
+        };
+        self.next_number = self.next_number.max(number);
+        let value = match params.get(number - 1) {
+            Some(Value::Real(r)) if r.is_nan() => Value::Null,
+            Some(value) => value.clone(),
+            None => Value::Null,
+        };
+        Ok(Expr::Literal(value))
+    }
+
+    /// An integer constant, for `LIMIT` and `OFFSET`. A literal, written or
+    /// bound, is read as the reference version reads it.
     pub(super) fn integer(&mut self) -> Result<i64> {
         match self.expr()? {
-            Expr::Literal(Value::Integer(i)) => Ok(i),
+            Expr::Literal(value) => literal_integer(&value),
             _ => Err(unsupported(
                 "a LIMIT or OFFSET that is not an integer constant",
             )),
         }
     }
+}
+
+/// The integer that `LIMIT` and `OFFSET` read from a value. A real number
+/// must be a whole number, and text must hold a number that is one.
+fn literal_integer(value: &Value) -> Result<i64> {
+    let whole =
+        |r: f64| (r.is_finite() && r.fract() == 0.0 && r.abs() < 9.2e18).then_some(r as i64);
+    let found = match value {
+        Value::Integer(i) => Some(*i),
+        Value::Real(r) => whole(*r),
+        Value::Text(text) => {
+            let text = text.trim();
+            text.parse::<i64>()
+                .ok()
+                .or_else(|| text.parse::<f64>().ok().and_then(whole))
+        }
+        Value::Null | Value::Blob(_) => None,
+    };
+    found.ok_or_else(|| crate::error::Error::Sql("datatype mismatch".into()))
 }
 
 /// The aggregate function with this name, in any letter case.

@@ -227,7 +227,7 @@ fn each_unsupported_statement_says_so() {
         "SELECT name FROM users WHERE id BETWEEN 1 AND 2",
         "SELECT CASE WHEN 1 THEN 2 END",
         "SELECT CAST(1 AS TEXT)",
-        "SELECT ?",
+        "CREATE TABLE n(a DEFAULT ?)",
         "SELECT (SELECT 1)",
         "SELECT * FROM (SELECT 1)",
         "SELECT 1 UNION SELECT 2",
