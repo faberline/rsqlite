@@ -153,7 +153,9 @@ These are the differences in the features that `rsqlite` has.
   larger than the file that the reference version makes
   ([#31](https://github.com/faberline/rsqlite/issues/31)).
 - **Memory.** A transaction keeps its changed pages in memory until `COMMIT`.
-- **`LIMIT` and `OFFSET`.** Only an integer constant works. An expression, for
+- **`LIMIT` and `OFFSET`.** One constant or one bound parameter works. A whole
+  number works, also as a real or a text (`LIMIT 2.0`, `LIMIT '2'`). Another
+  value gives "datatype mismatch", as in the reference. An expression, for
   example `LIMIT 1 + 1`, gives "unsupported".
 - **`BEGIN IMMEDIATE` and `BEGIN EXCLUSIVE`** are the same as `BEGIN`: the
   first change of the transaction takes the write lock.
