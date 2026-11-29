@@ -112,7 +112,10 @@ fn parameters_in_select_match_constants() {
             for shape in shapes {
                 let sql = shape.replace("{p}", form);
                 let constants = shape.replace("{p}", &constant);
-                same_as_constants(&db, &sql, std::slice::from_ref(&value), &constants);
+                // Two copies of the value: a bare `?` used twice is two
+                // parameters, and `?1` or a name is one parameter, so both work.
+                let params = [value.clone(), value.clone()];
+                same_as_constants(&db, &sql, &params, &constants);
             }
         }
     }
