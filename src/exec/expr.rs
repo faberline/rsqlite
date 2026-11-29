@@ -1,8 +1,13 @@
-//! Expressions with their names bound to the columns of one table.
+//! Expressions with their names bound to the columns of the tables of a
+//! `FROM` clause.
+//!
+//! The row of a join is the values of all its tables, one table after
+//! another. A column is an index into that row, and a rowid names the table
+//! whose rowid it is.
 
 use super::arith::{arith, bit_not, negate};
 use super::compare::{and, compare, conversion, from_truth, or, truth, Conversion};
-use super::table::Table;
+use super::table::{Column, Table};
 use crate::error::{Error, Result};
 use crate::sql::{Affinity, AggregateFunc, BinaryOp, CompareOp, Expr};
 use crate::value::Value;
@@ -14,9 +19,10 @@ pub(crate) const ROWID_NAMES: [&str; 3] = ["rowid", "oid", "_rowid_"];
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Bound {
     Literal(Value),
-    /// The column with this index.
+    /// The column with this index in the row of the tables.
     Column(usize),
-    Rowid,
+    /// The rowid of the table with this index in the `FROM` clause.
+    Rowid(usize),
     Not(Box<Bound>),
     Compare(CompareOp, Conversion, Box<Bound>, Box<Bound>),
     And(Box<Bound>, Box<Bound>),
@@ -35,9 +41,10 @@ pub(crate) struct AggregateSpec {
     pub(crate) arg: Option<Bound>,
 }
 
-/// One row of a table: its rowid and the values of its columns.
+/// One row of the tables of a `FROM` clause: the rowid of each table, and
+/// the values of all their columns.
 pub(crate) struct Row<'a> {
-    pub(crate) rowid: i64,
+    pub(crate) rowids: &'a [i64],
     pub(crate) values: &'a [Value],
 }
 
@@ -46,10 +53,33 @@ fn no_such_column(table: &Option<String>, name: &str) -> Error {
     Error::Sql(format!("no such column: {qualifier}{name}"))
 }
 
-/// Bind the names in `expr` to the columns of `table`. `None` is a `SELECT`
-/// without `FROM`, which has no columns. An aggregate call is an error here.
-pub(crate) fn bind(expr: &Expr, table: Option<&Table>) -> Result<Bound> {
-    bind_with(expr, table, &mut None)
+fn ambiguous(name: &str) -> Error {
+    Error::Sql(format!("ambiguous column name: {name}"))
+}
+
+fn is_rowid_name(name: &str) -> bool {
+    ROWID_NAMES.iter().any(|r| name.eq_ignore_ascii_case(r))
+}
+
+/// The index in the row of the first column of the table `source`.
+fn offset_of(tables: &[Table], source: usize) -> usize {
+    tables[..source].iter().map(|t| t.columns.len()).sum()
+}
+
+/// The column with this index in the row of the tables.
+pub(crate) fn column_at(tables: &[Table], index: usize) -> &Column {
+    tables
+        .iter()
+        .flat_map(|table| table.columns.iter())
+        .nth(index)
+        .expect("a bound column is a column of the tables")
+}
+
+/// Bind the names in `expr` to the columns of `tables`. An empty list is a
+/// `SELECT` without `FROM`, which has no columns. An aggregate call is an
+/// error here.
+pub(crate) fn bind(expr: &Expr, tables: &[Table]) -> Result<Bound> {
+    bind_with(expr, tables, &mut None)
 }
 
 /// Bind the names in `expr`. An aggregate call is added to `aggregates`, and
@@ -57,7 +87,7 @@ pub(crate) fn bind(expr: &Expr, table: Option<&Table>) -> Result<Bound> {
 /// error: the clause does not allow one.
 pub(crate) fn bind_with(
     expr: &Expr,
-    table: Option<&Table>,
+    tables: &[Table],
     aggregates: &mut Option<Vec<AggregateSpec>>,
 ) -> Result<Bound> {
     Ok(match expr {
@@ -65,38 +95,27 @@ pub(crate) fn bind_with(
         Expr::Column {
             table: qualifier,
             name,
-        } => {
-            let known = table.filter(|table| {
-                let matches = |q: &String| q.eq_ignore_ascii_case(&table.name);
-                qualifier.as_ref().is_none_or(matches)
-            });
-            let table = known.ok_or_else(|| no_such_column(qualifier, name))?;
-            match table.column_index(name) {
-                Some(index) => Bound::Column(index),
-                None if ROWID_NAMES.iter().any(|r| name.eq_ignore_ascii_case(r)) => Bound::Rowid,
-                None => return Err(no_such_column(qualifier, name)),
-            }
-        }
-        Expr::Not(inner) => Bound::Not(Box::new(bind_with(inner, table, aggregates)?)),
+        } => resolve(qualifier, name, tables)?,
+        Expr::Not(inner) => Bound::Not(Box::new(bind_with(inner, tables, aggregates)?)),
         Expr::Compare(op, left, right) => {
-            let (left, right) = bind_pair(left, right, table, aggregates)?;
-            let convert = conversion(affinity(&left, table), affinity(&right, table));
+            let (left, right) = bind_pair(left, right, tables, aggregates)?;
+            let convert = conversion(affinity(&left, tables), affinity(&right, tables));
             Bound::Compare(*op, convert, left, right)
         }
         Expr::And(left, right) => {
-            let (left, right) = bind_pair(left, right, table, aggregates)?;
+            let (left, right) = bind_pair(left, right, tables, aggregates)?;
             Bound::And(left, right)
         }
         Expr::Or(left, right) => {
-            let (left, right) = bind_pair(left, right, table, aggregates)?;
+            let (left, right) = bind_pair(left, right, tables, aggregates)?;
             Bound::Or(left, right)
         }
         Expr::Binary(op, left, right) => {
-            let (left, right) = bind_pair(left, right, table, aggregates)?;
+            let (left, right) = bind_pair(left, right, tables, aggregates)?;
             Bound::Binary(*op, left, right)
         }
-        Expr::Negate(inner) => Bound::Negate(Box::new(bind_with(inner, table, aggregates)?)),
-        Expr::BitNot(inner) => Bound::BitNot(Box::new(bind_with(inner, table, aggregates)?)),
+        Expr::Negate(inner) => Bound::Negate(Box::new(bind_with(inner, tables, aggregates)?)),
+        Expr::BitNot(inner) => Bound::BitNot(Box::new(bind_with(inner, tables, aggregates)?)),
         Expr::Aggregate { func, arg } => {
             let Some(specs) = aggregates.as_mut() else {
                 let name = func.name();
@@ -105,7 +124,7 @@ pub(crate) fn bind_with(
             // The argument of an aggregate has no aggregate in it.
             let arg = arg
                 .as_deref()
-                .map(|arg| bind_with(arg, table, &mut None))
+                .map(|arg| bind_with(arg, tables, &mut None))
                 .transpose()?;
             specs.push(AggregateSpec { func: *func, arg });
             Bound::Aggregate(specs.len() - 1)
@@ -116,33 +135,67 @@ pub(crate) fn bind_with(
 fn bind_pair(
     left: &Expr,
     right: &Expr,
-    table: Option<&Table>,
+    tables: &[Table],
     aggregates: &mut Option<Vec<AggregateSpec>>,
 ) -> Result<(Box<Bound>, Box<Bound>)> {
-    let left = Box::new(bind_with(left, table, aggregates)?);
-    let right = Box::new(bind_with(right, table, aggregates)?);
+    let left = Box::new(bind_with(left, tables, aggregates)?);
+    let right = Box::new(bind_with(right, tables, aggregates)?);
     Ok((left, right))
 }
 
+/// Find the column that `qualifier.name` (or `name`) means.
+///
+/// With a qualifier, the table is the one whose name is the qualifier. Without
+/// one, the name must be the name of a column of exactly one table. A rowid
+/// name is a column name only when no column has it. Then it is the rowid of
+/// the only table, and with two or more tables it is ambiguous.
+fn resolve(qualifier: &Option<String>, name: &str, tables: &[Table]) -> Result<Bound> {
+    if let Some(q) = qualifier {
+        let source = tables
+            .iter()
+            .position(|table| table.name.eq_ignore_ascii_case(q))
+            .ok_or_else(|| no_such_column(qualifier, name))?;
+        return match tables[source].column_index(name) {
+            Some(index) => Ok(Bound::Column(offset_of(tables, source) + index)),
+            None if is_rowid_name(name) => Ok(Bound::Rowid(source)),
+            None => Err(no_such_column(qualifier, name)),
+        };
+    }
+    let found: Vec<(usize, usize)> = tables
+        .iter()
+        .enumerate()
+        .filter_map(|(source, table)| table.column_index(name).map(|index| (source, index)))
+        .collect();
+    match found.as_slice() {
+        [(source, index)] => Ok(Bound::Column(offset_of(tables, *source) + index)),
+        [] if is_rowid_name(name) && tables.len() == 1 => Ok(Bound::Rowid(0)),
+        [] if is_rowid_name(name) && tables.len() > 1 => Err(ambiguous(name)),
+        [] => Err(no_such_column(qualifier, name)),
+        _ => Err(ambiguous(name)),
+    }
+}
+
 /// The affinity of an expression: a column has one, other expressions do not.
-fn affinity(bound: &Bound, table: Option<&Table>) -> Option<Affinity> {
+fn affinity(bound: &Bound, tables: &[Table]) -> Option<Affinity> {
     match bound {
-        Bound::Column(index) => table.map(|table| table.columns[*index].affinity),
-        Bound::Rowid => Some(Affinity::Integer),
+        Bound::Column(index) => Some(column_at(tables, *index).affinity),
+        Bound::Rowid(_) => Some(Affinity::Integer),
         _ => None,
     }
 }
 
-/// The name of a result column that is a column of the table, as SQLite
+/// The name of a result column that is a column of the tables, as SQLite
 /// gives it: the declared name of the column.
-pub(crate) fn column_name(bound: &Bound, table: Option<&Table>) -> Option<String> {
-    let table = table?;
+pub(crate) fn column_name(bound: &Bound, tables: &[Table]) -> Option<String> {
     match bound {
-        Bound::Column(index) => Some(table.columns[*index].name.clone()),
-        Bound::Rowid => Some(match table.rowid_alias {
-            Some(alias) => table.columns[alias].name.clone(),
-            None => "rowid".to_string(),
-        }),
+        Bound::Column(index) => Some(column_at(tables, *index).name.clone()),
+        Bound::Rowid(source) => {
+            let table = &tables[*source];
+            Some(match table.rowid_alias {
+                Some(alias) => table.columns[alias].name.clone(),
+                None => "rowid".to_string(),
+            })
+        }
         _ => None,
     }
 }
@@ -152,7 +205,7 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Value {
     match bound {
         Bound::Literal(value) => value.clone(),
         Bound::Column(index) => row.values[*index].clone(),
-        Bound::Rowid => Value::Integer(row.rowid),
+        Bound::Rowid(source) => Value::Integer(row.rowids[*source]),
         Bound::Not(inner) => from_truth(truth(&eval(inner, row)).map(|t| !t)),
         Bound::Compare(op, convert, left, right) => {
             compare(*op, eval(left, row), eval(right, row), *convert)
@@ -176,15 +229,19 @@ mod tests {
     use crate::sql::{parse, ResultColumn, Statement};
 
     fn table(sql: &str) -> Table {
+        named("t", sql)
+    }
+
+    fn named(name: &str, sql: &str) -> Table {
         let entry = SchemaEntry {
             rowid: 1,
             kind: ObjectKind::Table,
-            name: "t".into(),
-            table_name: "t".into(),
+            name: name.into(),
+            table_name: name.into(),
             root_page: 2,
             sql: Some(sql.into()),
         };
-        Table::find(&[entry], "t").unwrap()
+        Table::find(&[entry], name).unwrap()
     }
 
     fn expr(text: &str) -> Expr {
@@ -203,8 +260,14 @@ mod tests {
     }
 
     fn run(table: &Table, text: &str, values: &[Value]) -> Value {
-        let bound = bind(&expr(text), Some(table)).unwrap();
-        eval(&bound, &Row { rowid: 9, values })
+        let bound = bind(&expr(text), std::slice::from_ref(table)).unwrap();
+        eval(
+            &bound,
+            &Row {
+                rowids: &[9],
+                values,
+            },
+        )
     }
 
     #[test]
@@ -227,17 +290,18 @@ mod tests {
     #[test]
     fn a_name_that_is_not_a_column_is_an_error() {
         let t = table("CREATE TABLE t(a)");
-        let error = |text: &str, table: Option<&Table>| bind(&expr(text), table).unwrap_err();
+        let one = std::slice::from_ref(&t);
+        let error = |text: &str, tables: &[Table]| bind(&expr(text), tables).unwrap_err();
         let sql = |m: &str| Error::Sql(m.into());
-        assert_eq!(error("x", Some(&t)), sql("no such column: x"));
-        assert_eq!(error("t.x", Some(&t)), sql("no such column: t.x"));
-        assert_eq!(error("u.a", Some(&t)), sql("no such column: u.a"));
-        assert_eq!(error("a", None), sql("no such column: a"));
-        assert_eq!(error("NOT x", Some(&t)), sql("no such column: x"));
-        assert_eq!(error("1 = x", Some(&t)), sql("no such column: x"));
-        assert_eq!(error("x = 1", Some(&t)), sql("no such column: x"));
-        assert_eq!(error("1 AND x", Some(&t)), sql("no such column: x"));
-        assert_eq!(error("x OR 1", Some(&t)), sql("no such column: x"));
+        assert_eq!(error("x", one), sql("no such column: x"));
+        assert_eq!(error("t.x", one), sql("no such column: t.x"));
+        assert_eq!(error("u.a", one), sql("no such column: u.a"));
+        assert_eq!(error("a", &[]), sql("no such column: a"));
+        assert_eq!(error("NOT x", one), sql("no such column: x"));
+        assert_eq!(error("1 = x", one), sql("no such column: x"));
+        assert_eq!(error("x = 1", one), sql("no such column: x"));
+        assert_eq!(error("1 AND x", one), sql("no such column: x"));
+        assert_eq!(error("x OR 1", one), sql("no such column: x"));
     }
 
     #[test]
@@ -256,9 +320,9 @@ mod tests {
         assert_eq!(run(&t, "0 AND NULL", &values), zero);
         assert_eq!(run(&t, "NULL OR 1", &values), one);
         assert_eq!(run(&t, "NULL OR 0", &values), Value::Null);
-        let no_table = bind(&expr("1 < 2"), None).unwrap();
+        let no_table = bind(&expr("1 < 2"), &[]).unwrap();
         let row = Row {
-            rowid: 0,
+            rowids: &[],
             values: &[],
         };
         assert_eq!(eval(&no_table, &row), one);
@@ -274,39 +338,8 @@ mod tests {
         assert_eq!(run(&t, "-b", &values), Value::Integer(-4));
         assert_eq!(run(&t, "a / 4", &values), Value::Integer(1));
         assert_eq!(run(&t, "a % 4", &values), Value::Integer(2));
-        let error = bind(&expr("1 + x"), Some(&t)).unwrap_err();
+        let error = bind(&expr("1 + x"), std::slice::from_ref(&t)).unwrap_err();
         assert!(error.to_string().contains("no such column: x"), "{error}");
-    }
-
-    #[test]
-    fn an_aggregate_is_an_error_unless_the_clause_allows_it() {
-        let t = table("CREATE TABLE t(a)");
-        let misuse = |text: &str| Error::Sql(format!("misuse of aggregate function {text}()"));
-        assert_eq!(
-            bind(&expr("count(*)"), Some(&t)).unwrap_err(),
-            misuse("count")
-        );
-        assert_eq!(
-            bind(&expr("1 + sum(a)"), Some(&t)).unwrap_err(),
-            misuse("sum")
-        );
-        // An aggregate that is not replaced by its result is NULL.
-        assert_eq!(
-            eval(
-                &Bound::Aggregate(0),
-                &Row {
-                    rowid: 0,
-                    values: &[]
-                }
-            ),
-            Value::Null
-        );
-        let mut specs = Some(Vec::new());
-        let bound = bind_with(&expr("max(a) + 1"), Some(&t), &mut specs).unwrap();
-        assert!(matches!(bound, Bound::Binary(_, _, _)));
-        assert_eq!(specs.unwrap().len(), 1);
-        let nested = bind_with(&expr("max(count(a))"), Some(&t), &mut Some(Vec::new()));
-        assert_eq!(nested.unwrap_err(), misuse("count"));
     }
 
     #[test]
@@ -314,12 +347,83 @@ mod tests {
         let with_alias = table("CREATE TABLE t(Id INTEGER PRIMARY KEY, B)");
         let plain = table("CREATE TABLE t(Id, B)");
         let name = |table: &Table, text: &str| {
-            column_name(&bind(&expr(text), Some(table)).unwrap(), Some(table))
+            let tables = std::slice::from_ref(table);
+            column_name(&bind(&expr(text), tables).unwrap(), tables)
         };
         assert_eq!(name(&plain, "b"), Some("B".into()));
         assert_eq!(name(&plain, "oid"), Some("rowid".into()));
         assert_eq!(name(&with_alias, "rowid"), Some("Id".into()));
         assert_eq!(name(&plain, "b = 1"), None);
-        assert_eq!(column_name(&Bound::Literal(Value::Null), None), None);
+        assert_eq!(column_name(&Bound::Literal(Value::Null), &[]), None);
+    }
+
+    #[test]
+    fn ambiguous_and_qualified_names() {
+        let tables = [
+            named("a", "CREATE TABLE a(id, n)"),
+            named("b", "CREATE TABLE b(id, m)"),
+        ];
+        let bind_text = |text: &str| bind(&expr(text), &tables);
+        let sql = |m: &str| Error::Sql(m.into());
+        assert_eq!(
+            bind_text("id").unwrap_err(),
+            sql("ambiguous column name: id")
+        );
+        assert_eq!(bind_text("n").unwrap(), Bound::Column(1));
+        assert_eq!(bind_text("m").unwrap(), Bound::Column(3));
+        assert_eq!(bind_text("b.id").unwrap(), Bound::Column(2));
+        assert_eq!(bind_text("A.ID").unwrap(), Bound::Column(0));
+        assert_eq!(bind_text("z.id").unwrap_err(), sql("no such column: z.id"));
+        assert_eq!(bind_text("a.m").unwrap_err(), sql("no such column: a.m"));
+        assert_eq!(
+            bind_text("rowid").unwrap_err(),
+            sql("ambiguous column name: rowid")
+        );
+        assert_eq!(bind_text("b.rowid").unwrap(), Bound::Rowid(1));
+        assert_eq!(bind_text("z").unwrap_err(), sql("no such column: z"));
+    }
+
+    #[test]
+    fn a_join_row_has_one_rowid_for_each_source() {
+        let rowid = eval(
+            &Bound::Rowid(1),
+            &Row {
+                rowids: &[7, 9],
+                values: &[],
+            },
+        );
+        assert_eq!(rowid, Value::Integer(9));
+        let row = Row {
+            rowids: &[1, 2],
+            values: &[Value::Null, Value::Null, Value::Null, Value::Integer(5)],
+        };
+        assert_eq!(eval(&Bound::Column(3), &row), Value::Integer(5));
+    }
+
+    #[test]
+    fn an_aggregate_is_an_error_unless_the_clause_allows_it() {
+        let t = table("CREATE TABLE t(a)");
+        let tables = std::slice::from_ref(&t);
+        let misuse = |text: &str| Error::Sql(format!("misuse of aggregate function {text}()"));
+        assert_eq!(
+            bind(&expr("count(*)"), tables).unwrap_err(),
+            misuse("count")
+        );
+        assert_eq!(
+            bind(&expr("1 + sum(a)"), tables).unwrap_err(),
+            misuse("sum")
+        );
+        // An aggregate that is not replaced by its result is NULL.
+        let row = Row {
+            rowids: &[],
+            values: &[],
+        };
+        assert_eq!(eval(&Bound::Aggregate(0), &row), Value::Null);
+        let mut specs = Some(Vec::new());
+        let bound = bind_with(&expr("max(a) + 1"), tables, &mut specs).unwrap();
+        assert!(matches!(bound, Bound::Binary(_, _, _)));
+        assert_eq!(specs.unwrap().len(), 1);
+        let nested = bind_with(&expr("max(count(a))"), tables, &mut Some(Vec::new()));
+        assert_eq!(nested.unwrap_err(), misuse("count"));
     }
 }
