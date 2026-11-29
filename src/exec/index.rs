@@ -33,7 +33,13 @@ pub(crate) fn run_create_index(pager: &mut Pager, create: &CreateIndex) -> Resul
         let message = format!("table {} may not be indexed", create.table);
         return Err(Error::Sql(message));
     }
-    let table = Table::find(&entries, &create.table)?;
+    // The reference program names the schema of a missing table: `main.t`.
+    let table = Table::find(&entries, &create.table).map_err(|error| match error {
+        Error::Sql(message) if message == format!("no such table: {}", create.table) => {
+            Error::Sql(format!("no such table: main.{}", create.table))
+        }
+        other => other,
+    })?;
     for entry in entries.iter().filter(|e| e.name.eq_ignore_ascii_case(name)) {
         match entry.kind {
             ObjectKind::Index if create.if_not_exists => return Ok(()),

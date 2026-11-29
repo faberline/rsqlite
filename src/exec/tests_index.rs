@@ -105,7 +105,7 @@ fn index_errors() {
     let message = |db: &mut Database, sql: &str| db.query(sql).unwrap_err().to_string();
     assert_eq!(
         message(&mut db, "CREATE INDEX i ON nope(a)"),
-        "no such table: nope"
+        "no such table: main.nope"
     );
     db.query("CREATE TABLE t(a); CREATE INDEX i ON t(a)")
         .unwrap();
