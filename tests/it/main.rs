@@ -7,6 +7,7 @@ mod change;
 mod cli;
 mod differential;
 mod harness;
+mod join;
 mod journal;
 mod mvp;
 mod pager;

@@ -21,7 +21,7 @@ fn matching(
     filter: &Option<Expr>,
 ) -> Result<Vec<(i64, Vec<Value>)>> {
     let filter = match filter {
-        Some(expr) => Some(bind(expr, Some(table))?),
+        Some(expr) => Some(bind(expr, std::slice::from_ref(table))?),
         None => None,
     };
     let encoding = pager.header().text_encoding;
@@ -30,7 +30,7 @@ fn matching(
     while let Some((rowid, payload)) = cursor.next_row(pager)? {
         let values = table.row(rowid, decode_record(&payload, encoding)?)?;
         let row = Row {
-            rowid,
+            rowids: &[rowid],
             values: &values,
         };
         let keep = |f: &Bound| truth(&eval(f, &row)) == Some(true);
@@ -65,11 +65,11 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<()> {
             None if ROWID_NAMES.iter().any(|r| name.eq_ignore_ascii_case(r)) => None,
             None => return Err(Error::Sql(format!("no such column: {name}"))),
         };
-        sets.push((target, bind(expr, Some(&table))?));
+        sets.push((target, bind(expr, std::slice::from_ref(&table))?));
     }
     for (rowid, old) in matching(pager, &table, &update.where_clause)? {
         let row = Row {
-            rowid,
+            rowids: &[rowid],
             values: &old,
         };
         let mut new = old.clone();
