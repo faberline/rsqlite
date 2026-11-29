@@ -184,3 +184,17 @@ fn the_file_is_still_correct() {
         vec![vec![Val::Text("ok".into())]]
     );
 }
+
+#[test]
+fn an_aggregate_over_a_join_counts_the_joined_rows() {
+    let dir = TempDir::new("join-aggregate");
+    let db = joins_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT count(*), sum(a.n) FROM a, b",
+            "SELECT count(*), sum(a.n) FROM a JOIN b ON a.id = b.aid",
+            "SELECT count(*), total(b.aid), min(a.s), max(b.v) FROM a CROSS JOIN b",
+        ],
+    );
+}
