@@ -3,6 +3,7 @@
 use super::ast::Statement;
 use super::token::{tokenize_statement, Spanned, Token};
 use crate::error::{Error, Result};
+use crate::value::Value;
 
 /// The words that cannot be a name without quote marks.
 const RESERVED: [&str; 58] = [
@@ -97,6 +98,13 @@ pub(super) struct Parser<'a> {
     pub(super) sql: &'a str,
     pub(super) tokens: Vec<Spanned>,
     pub(super) at: usize,
+    /// The values of the bound parameters. `None` where a parameter is not
+    /// allowed (in `CREATE TABLE`).
+    pub(super) params: Option<&'a [Value]>,
+    /// The largest parameter number so far in this statement.
+    pub(super) next_number: usize,
+    /// The named parameters seen so far, with their numbers.
+    pub(super) names: Vec<(String, usize)>,
 }
 
 impl Parser<'_> {
@@ -212,6 +220,8 @@ impl Parser<'_> {
             return self.select().map(Statement::Select);
         }
         if self.keyword("CREATE") {
+            // A parameter in `CREATE TABLE` is not supported.
+            self.params = None;
             return self.create_table().map(Statement::CreateTable);
         }
         if self.keyword("INSERT") {
@@ -248,8 +258,18 @@ impl Parser<'_> {
 
 /// Parse the first statement of `sql` at or after the byte `from`. Returns
 /// the statement and the byte after it. Returns `None` when only white space,
-/// comments and `;` are left.
-pub fn parse_statement(sql: &str, mut from: usize) -> Result<Option<(Statement, usize)>> {
+/// comments and `;` are left. A parameter without a value is NULL.
+pub fn parse_statement(sql: &str, from: usize) -> Result<Option<(Statement, usize)>> {
+    parse_statement_with(sql, from, &[])
+}
+
+/// The same as [`parse_statement`], with the values of the bound parameters.
+/// The numbers of the parameters start at 1 in each statement.
+pub fn parse_statement_with(
+    sql: &str,
+    mut from: usize,
+    params: &[Value],
+) -> Result<Option<(Statement, usize)>> {
     loop {
         let (tokens, next) = tokenize_statement(sql, from)?;
         if tokens.is_empty() && next >= sql.len() {
@@ -259,7 +279,14 @@ pub fn parse_statement(sql: &str, mut from: usize) -> Result<Option<(Statement, 
         if tokens.is_empty() {
             continue;
         }
-        let mut parser = Parser { sql, tokens, at: 0 };
+        let mut parser = Parser {
+            sql,
+            tokens,
+            at: 0,
+            params: Some(params),
+            next_number: 0,
+            names: Vec::new(),
+        };
         let statement = parser.statement()?;
         if parser.peek().is_some() {
             return Err(parser.syntax_error());

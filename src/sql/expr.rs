@@ -14,6 +14,8 @@ use crate::value::Value;
 const OPERATOR_WORDS: [&str; 8] = [
     "LIKE", "GLOB", "REGEXP", "MATCH", "IN", "BETWEEN", "COLLATE", "ESCAPE",
 ];
+/// The largest number of a parameter, as SQLite has it.
+const MAX_PARAMETER: usize = 32766;
 const OTHER_EXPRESSIONS: [&str; 6] = [
     "CASE",
     "CAST",
@@ -233,11 +235,51 @@ impl Parser<'_> {
             Some(Token::Text(t)) => Value::Text(t.clone()),
             Some(Token::Blob(b)) => Value::Blob(b.clone()),
             Some(Token::Symbol("(")) => return self.brackets(),
-            Some(Token::Symbol("?")) => return Err(unsupported("a bound parameter")),
+            Some(Token::Param(text)) => {
+                let text = text.clone();
+                self.advance(1);
+                return self.param(&text);
+            }
             Some(Token::Word(_)) | Some(Token::Quoted(_)) => return self.word(),
             _ => return Err(self.syntax_error()),
         };
         self.advance(1);
+        Ok(Expr::Literal(value))
+    }
+
+    /// A bound parameter, as the constant of its value. `text` is the
+    /// parameter as written: `?`, `?NNN`, `:name`, `@name` or `$name`. The
+    /// same name is the same number. A parameter with no value is NULL.
+    pub(super) fn param(&mut self, text: &str) -> Result<Expr> {
+        let Some(params) = self.params else {
+            return Err(unsupported("a bound parameter"));
+        };
+        let number = if text == "?" {
+            self.next_number + 1
+        } else if let Some(digits) = text.strip_prefix('?') {
+            digits
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (1..=MAX_PARAMETER).contains(n))
+                .ok_or_else(|| {
+                    crate::error::Error::Sql(format!(
+                        "variable number must be between ?1 and ?{MAX_PARAMETER}"
+                    ))
+                })?
+        } else if let Some((_, number)) = self.names.iter().find(|(name, _)| name == text) {
+            *number
+        } else {
+            let number = self.next_number + 1;
+            self.names.push((text.to_string(), number));
+            number
+        };
+        self.next_number = self.next_number.max(number);
+        let value = match params.get(number - 1) {
+            // SQLite stores NaN as NULL.
+            Some(Value::Real(r)) if r.is_nan() => Value::Null,
+            Some(value) => value.clone(),
+            None => Value::Null,
+        };
         Ok(Expr::Literal(value))
     }
 

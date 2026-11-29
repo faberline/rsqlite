@@ -19,4 +19,4 @@ pub use ast::{
     Expr, FromClause, Insert, Join, JoinKind, OrderTerm, ResultColumn, Select, Statement, TableRef,
     Update,
 };
-pub use parser::{parse, parse_statement};
+pub use parser::{parse, parse_statement, parse_statement_with};

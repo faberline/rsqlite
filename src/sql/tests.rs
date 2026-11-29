@@ -628,3 +628,73 @@ fn aggregate_calls_parse() {
     );
     assert_eq!(expr("count()"), aggregate(AggregateFunc::Count, None));
 }
+
+/// The constants of the result columns of `sql`, with the parameters `params`.
+fn constants(sql: &str, params: &[Value]) -> Vec<Value> {
+    let (statement, _) = parse_statement_with(sql, 0, params).unwrap().unwrap();
+    let Statement::Select(select) = statement else {
+        panic!("not a SELECT: {sql}");
+    };
+    select
+        .columns
+        .into_iter()
+        .map(|column| match column {
+            ResultColumn::Expr {
+                expr: Expr::Literal(value),
+                ..
+            } => value,
+            other => panic!("not a constant: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn parameters_get_numbers_and_values() {
+    let values = [
+        Value::Integer(10),
+        Value::Integer(20),
+        Value::Text("t".into()),
+    ];
+    // `?` takes the next number. `?3` sets the number, and a later `?` goes
+    // on after it. A name takes the next number once, and then keeps it.
+    assert_eq!(
+        constants("SELECT ?, ?3, ?, :x, @x, $y, ?1", &values),
+        vec![
+            Value::Integer(10),
+            Value::Text("t".into()),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Integer(10),
+        ]
+    );
+    // The first name is number 1, so it has the first value.
+    assert_eq!(
+        constants("SELECT :a, ?, :a", &values),
+        vec![Value::Integer(10), Value::Integer(20), Value::Integer(10)]
+    );
+    // A NaN value is NULL.
+    assert_eq!(
+        constants("SELECT ?", &[Value::Real(f64::NAN)]),
+        vec![Value::Null]
+    );
+    // Without values, each parameter is NULL.
+    assert_eq!(
+        constants("SELECT ?, :a", &[]),
+        vec![Value::Null, Value::Null]
+    );
+}
+
+#[test]
+fn a_parameter_number_must_be_in_range() {
+    let message = |sql: &str| match parse_statement_with(sql, 0, &[]) {
+        Err(Error::Sql(message)) => message,
+        other => panic!("{sql}: {other:?}"),
+    };
+    let want = "variable number must be between ?1 and ?32766";
+    assert_eq!(message("SELECT ?0"), want);
+    assert_eq!(message("SELECT ?32767"), want);
+    assert_eq!(message("SELECT ?99999999999999999999999"), want);
+    assert_eq!(constants("SELECT ?32766", &[]), vec![Value::Null]);
+}

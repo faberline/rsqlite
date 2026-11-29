@@ -139,7 +139,7 @@ fn features_that_are_not_supported() {
             "IS DISTINCT FROM",
         ),
         ("SELECT a FROM t WHERE (a, b) = (1, 2)", "a row value"),
-        ("SELECT a FROM t WHERE a = ?", "a bound parameter"),
+        ("CREATE TABLE t(a DEFAULT ?)", "a bound parameter"),
         (
             "SELECT CASE WHEN a THEN 1 END FROM t",
             "the expression CASE",

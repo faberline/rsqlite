@@ -30,7 +30,8 @@ What exists:
   reference version left. A journal that names a master journal is put back
   only when that master journal file exists. Tests stop a commit at each step
   and examine the file.
-- The library: `Database::open`, `Database::query` and `Database::execute`.
+- The library: `Database::open`, `Database::query`, `Database::execute`,
+  `Database::query_with` and `Database::execute_with`.
   A file that does not exist opens as an empty database. The first commit
   makes the file.
 - The command-line program `rsqlite <database file> "<SQL>"`. See
@@ -74,6 +75,11 @@ A statement text can have more than one statement, with `;` between them.
   nothing, and the earlier statements of the transaction stay.
 - Constants: integers, real numbers, text, blobs (`x'00ff'`) and `NULL`.
   The text of a real number is the text that the reference version prints.
+- Bound parameters `?`, `?NNN`, `:name`, `@name` and `$name` in `SELECT`,
+  `INSERT`, `UPDATE`, `DELETE`, `WHERE`, `LIMIT` and `OFFSET`, with the values
+  given by `Database::query_with` and `Database::execute_with`. The numbers
+  start at 1 in each statement, and a parameter with no value is `NULL`. A
+  parameter in `CREATE TABLE` is not supported.
 - Error messages for a table or column that does not exist, a syntax error,
   a `NOT NULL` or rowid conflict, and a wrong use of a transaction are the
   messages of the reference version.
@@ -92,7 +98,7 @@ for each line. The number is the issue that adds the feature.
   ([#27](https://github.com/faberline/rsqlite/issues/27)).
 - `GROUP BY`, `HAVING`, `DISTINCT`, and `DISTINCT` in an aggregate function
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
-- `LIKE`, `GLOB`, `IN`, `BETWEEN`, `CASE`, `CAST`, bound parameters, all
+- `LIKE`, `GLOB`, `IN`, `BETWEEN`, `CASE`, `CAST`, all
   functions, `CHECK`, `COLLATE` and a default that is an expression
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - The write-ahead log and `PRAGMA`
