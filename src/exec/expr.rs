@@ -1,6 +1,6 @@
 //! Expressions with their names bound to the columns of one table.
 
-use super::arith::{arith, negate};
+use super::arith::{arith, bit_not, negate};
 use super::compare::{and, compare, conversion, from_truth, or, truth, Conversion};
 use super::table::Table;
 use crate::error::{Error, Result};
@@ -23,6 +23,7 @@ pub(crate) enum Bound {
     Or(Box<Bound>, Box<Bound>),
     Binary(BinaryOp, Box<Bound>, Box<Bound>),
     Negate(Box<Bound>),
+    BitNot(Box<Bound>),
 }
 
 /// One row of a table: its rowid and the values of its columns.
@@ -78,6 +79,7 @@ pub(crate) fn bind(expr: &Expr, table: Option<&Table>) -> Result<Bound> {
             Bound::Binary(*op, left, right)
         }
         Expr::Negate(inner) => Bound::Negate(Box::new(bind(inner, table)?)),
+        Expr::BitNot(inner) => Bound::BitNot(Box::new(bind(inner, table)?)),
     })
 }
 
@@ -120,6 +122,7 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Value {
         Bound::Or(left, right) => from_truth(or(truth(&eval(left, row)), truth(&eval(right, row)))),
         Bound::Binary(op, left, right) => arith(*op, eval(left, row), eval(right, row)),
         Bound::Negate(inner) => negate(eval(inner, row)),
+        Bound::BitNot(inner) => bit_not(eval(inner, row)),
     }
 }
 

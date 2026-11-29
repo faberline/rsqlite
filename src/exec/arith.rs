@@ -1,5 +1,6 @@
 //! The arithmetic operators, with the results of SQLite 3.54.1.
 
+use super::compare::number_to_text;
 use crate::number::parse_real;
 use crate::sql::BinaryOp;
 use crate::value::Value;
@@ -29,13 +30,89 @@ impl Number {
 
 /// The result of `left op right`.
 pub(crate) fn arith(op: BinaryOp, left: Value, right: Value) -> Value {
-    let (Some(l), Some(r)) = (number(&left), number(&right)) else {
+    // `||` and the bit operators do not turn their operands into numbers
+    // first: `||` joins texts, and a bit operator cuts to integers.
+    match op {
+        BinaryOp::Concat => concat(left, right),
+        BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::ShiftLeft | BinaryOp::ShiftRight => {
+            bits(op, &left, &right)
+        }
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+            numeric(op, &left, &right)
+        }
+    }
+}
+
+/// `+`, `-`, `*`, `/` and `%`: both operands become numbers. NULL on
+/// either side gives NULL.
+fn numeric(op: BinaryOp, left: &Value, right: &Value) -> Value {
+    let (Some(l), Some(r)) = (number(left), number(right)) else {
         return Value::Null;
     };
     match op {
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => add_sub_mul(op, l, r),
         BinaryOp::Div => divide(l, r),
-        BinaryOp::Rem => remainder(&left, &right, l, r),
+        _ => remainder(left, right, l, r),
+    }
+}
+
+/// `||`: both operands become text. NULL on either side gives NULL.
+fn concat(left: Value, right: Value) -> Value {
+    match (text_of(&left), text_of(&right)) {
+        (Some(l), Some(r)) => Value::Text(l + &r),
+        _ => Value::Null,
+    }
+}
+
+/// The text of a non-NULL operand of `||`.
+fn text_of(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::Text(text) => Some(text.clone()),
+        Value::Blob(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        number => Some(number_to_text(number).unwrap_or_default()),
+    }
+}
+
+/// `&`, `|`, `<<` and `>>`: both operands are cut to integers. NULL on
+/// either side gives NULL.
+fn bits(op: BinaryOp, left: &Value, right: &Value) -> Value {
+    let (Some(l), Some(r)) = (number(left), number(right)) else {
+        return Value::Null;
+    };
+    let (a, b) = (cut(left, &l), cut(right, &r));
+    match op {
+        BinaryOp::BitAnd => Value::Integer(a & b),
+        BinaryOp::BitOr => Value::Integer(a | b),
+        BinaryOp::ShiftLeft => Value::Integer(shift(a, b, true)),
+        _ => Value::Integer(shift(a, b, false)),
+    }
+}
+
+/// An arithmetic shift of `value` by `count`. A negative count shifts the
+/// other way by `-count`. A count of 64 or more gives 0, or -1 for a
+/// negative value shifted right.
+fn shift(value: i64, count: i64, left: bool) -> i64 {
+    let (left, count) = if count < 0 {
+        (!left, if count > -64 { -count } else { 64 })
+    } else {
+        (left, count)
+    };
+    if count >= 64 {
+        return if left || value >= 0 { 0 } else { -1 };
+    }
+    if left {
+        ((value as u64) << count) as i64
+    } else {
+        value >> count
+    }
+}
+
+/// `~value`: the bitwise not of the integer. NULL gives NULL.
+pub(crate) fn bit_not(value: Value) -> Value {
+    match number(&value) {
+        None => Value::Null,
+        Some(n) => Value::Integer(!cut(&value, &n)),
     }
 }
 
@@ -354,5 +431,69 @@ mod tests {
         assert_eq!(negate(text("abc")), int(0));
         assert_eq!(negate(text("5")), int(-5));
         assert_eq!(add1(text("1\u{0}2")), int(2));
+    }
+
+    #[test]
+    fn concatenation_makes_text() {
+        assert_eq!(arith(BinaryOp::Concat, text("a"), text("b")), text("ab"));
+        assert_eq!(arith(BinaryOp::Concat, int(1), int(2)), text("12"));
+        assert_eq!(arith(BinaryOp::Concat, real(1.5), int(2)), text("1.52"));
+        assert_eq!(
+            arith(BinaryOp::Concat, Value::Blob(b"hi".to_vec()), text("!")),
+            text("hi!")
+        );
+        assert_eq!(arith(BinaryOp::Concat, Value::Null, text("a")), Value::Null);
+        assert_eq!(arith(BinaryOp::Concat, text("a"), Value::Null), Value::Null);
+    }
+
+    #[test]
+    fn bit_operators_use_integers() {
+        assert_eq!(arith(BinaryOp::BitAnd, int(12), int(10)), int(8));
+        assert_eq!(arith(BinaryOp::BitOr, int(12), int(10)), int(14));
+        assert_eq!(arith(BinaryOp::BitAnd, real(5.9), int(3)), int(1));
+        assert_eq!(arith(BinaryOp::BitOr, text("12abc"), int(1)), int(13));
+        assert_eq!(arith(BinaryOp::BitAnd, text("abc"), int(7)), int(0));
+        assert_eq!(arith(BinaryOp::BitAnd, Value::Null, int(1)), Value::Null);
+        assert_eq!(arith(BinaryOp::BitOr, int(1), Value::Null), Value::Null);
+        // A text or a blob with a sign, and a blob, are cut to their prefix.
+        assert_eq!(arith(BinaryOp::BitAnd, text("-12"), int(0xff)), int(244));
+        assert_eq!(arith(BinaryOp::BitOr, text("+5"), int(0)), int(5));
+        assert_eq!(arith(BinaryOp::BitAnd, text("  7 "), int(3)), int(3));
+        assert_eq!(
+            arith(BinaryOp::BitOr, Value::Blob(b"-1".to_vec()), int(0)),
+            int(-1)
+        );
+        assert_eq!(
+            arith(BinaryOp::BitAnd, Value::Blob(b"9".to_vec()), int(7)),
+            int(1)
+        );
+    }
+
+    #[test]
+    fn shifts() {
+        let shl = |a: i64, b: i64| arith(BinaryOp::ShiftLeft, int(a), int(b));
+        let shr = |a: i64, b: i64| arith(BinaryOp::ShiftRight, int(a), int(b));
+        assert_eq!(shl(1, 3), int(8));
+        assert_eq!(shr(-8, 1), int(-4));
+        assert_eq!(shl(1, 63), int(i64::MIN));
+        assert_eq!(shl(1, 64), int(0));
+        assert_eq!(shr(8, 64), int(0));
+        assert_eq!(shr(-8, 64), int(-1));
+        assert_eq!(shr(-8, 1000), int(-1));
+        assert_eq!(shl(5, 0), int(5));
+        assert_eq!(shl(8, -1), int(4));
+        assert_eq!(shr(8, -1), int(16));
+        assert_eq!(shl(1, -64), int(0));
+        assert_eq!(shr(-1, -64), int(0));
+        assert_eq!(shl(5, i64::MIN), int(0));
+        assert_eq!(shr(-5, i64::MIN), int(0));
+    }
+
+    #[test]
+    fn bit_not_gives_the_complement() {
+        assert_eq!(bit_not(int(5)), int(-6));
+        assert_eq!(bit_not(real(5.5)), int(-6));
+        assert_eq!(bit_not(Value::Null), Value::Null);
+        assert_eq!(bit_not(text("7")), int(-8));
     }
 }

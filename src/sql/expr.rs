@@ -2,8 +2,8 @@
 //!
 //! The operator order is the order of SQLite, from the weakest: `OR`, `AND`,
 //! `NOT`, the equality group (`=`, `!=`, `IS`), the order group (`<`, `<=`,
-//! `>`, `>=`), the sum group (`+`, `-`), the product group (`*`, `/`, `%`),
-//! and a sign.
+//! `>`, `>=`), the bit group (`&`, `|`, `<<`, `>>`), the sum group (`+`, `-`),
+//! the product group (`*`, `/`, `%`), `||`, and a sign (`-`, `+`, `~`).
 
 use super::ast::{BinaryOp, CompareOp, Expr};
 use super::parser::{unsupported, Parser};
@@ -11,8 +11,6 @@ use super::token::Token;
 use crate::error::Result;
 use crate::value::Value;
 
-/// The operators of SQLite that rsqlite does not have.
-const OPERATOR_SYMBOLS: [&str; 5] = ["||", "&", "|", "<<", ">>"];
 const OPERATOR_WORDS: [&str; 8] = [
     "LIKE", "GLOB", "REGEXP", "MATCH", "IN", "BETWEEN", "COLLATE", "ESCAPE",
 ];
@@ -82,7 +80,7 @@ impl Parser<'_> {
     }
 
     fn relational(&mut self) -> Result<Expr> {
-        let mut left = self.additive()?;
+        let mut left = self.bits()?;
         loop {
             let op = if self.symbol("<") {
                 CompareOp::Lt
@@ -95,7 +93,27 @@ impl Parser<'_> {
             } else {
                 return Ok(left);
             };
-            left = compare(op, left, self.additive()?);
+            left = compare(op, left, self.bits()?);
+        }
+    }
+
+    /// `&`, `|`, `<<` and `>>` at one level, from left to right.
+    fn bits(&mut self) -> Result<Expr> {
+        let mut left = self.additive()?;
+        loop {
+            let op = if self.symbol("&") {
+                BinaryOp::BitAnd
+            } else if self.symbol("|") {
+                BinaryOp::BitOr
+            } else if self.symbol("<<") {
+                BinaryOp::ShiftLeft
+            } else if self.symbol(">>") {
+                BinaryOp::ShiftRight
+            } else {
+                return Ok(left);
+            };
+            let right = self.additive()?;
+            left = Expr::Binary(op, Box::new(left), Box::new(right));
         }
     }
 
@@ -117,7 +135,7 @@ impl Parser<'_> {
 
     /// `*`, `/` and `%`, from left to right.
     fn multiplicative(&mut self) -> Result<Expr> {
-        let mut left = self.operand()?;
+        let mut left = self.concat()?;
         loop {
             let op = if self.symbol("*") {
                 BinaryOp::Mul
@@ -128,20 +146,27 @@ impl Parser<'_> {
             } else {
                 return Ok(left);
             };
-            let right = self.operand()?;
+            let right = self.concat()?;
             left = Expr::Binary(op, Box::new(left), Box::new(right));
         }
     }
 
-    /// One operand of a comparison. An operator after it that rsqlite does
-    /// not have gives the error "unsupported".
+    /// `||`, from left to right.
+    fn concat(&mut self) -> Result<Expr> {
+        let mut left = self.operand()?;
+        while self.symbol("||") {
+            let right = self.operand()?;
+            left = Expr::Binary(BinaryOp::Concat, Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
+    /// One operand: a unary expression. An operator after it that rsqlite
+    /// does not have gives the error "unsupported".
     fn operand(&mut self) -> Result<Expr> {
         let expr = self.unary()?;
         let not = usize::from(self.at_keyword("NOT"));
         match self.tokens.get(self.at + not).map(|t| &t.token) {
-            Some(Token::Symbol(s)) if not == 0 && OPERATOR_SYMBOLS.contains(s) => {
-                Err(unsupported(&format!("the operator `{s}`")))
-            }
             Some(Token::Word(w)) if OPERATOR_WORDS.iter().any(|o| w.eq_ignore_ascii_case(o)) => {
                 Err(unsupported(&format!(
                     "the operator {}",
@@ -156,6 +181,9 @@ impl Parser<'_> {
     pub(super) fn unary(&mut self) -> Result<Expr> {
         if self.at_keyword("NOT") {
             return self.not_expr();
+        }
+        if self.symbol("~") {
+            return Ok(Expr::BitNot(Box::new(self.unary()?)));
         }
         let minus = self.symbol("-");
         if !minus && !self.symbol("+") {
@@ -206,7 +234,6 @@ impl Parser<'_> {
             Some(Token::Blob(b)) => Value::Blob(b.clone()),
             Some(Token::Symbol("(")) => return self.brackets(),
             Some(Token::Symbol("?")) => return Err(unsupported("a bound parameter")),
-            Some(Token::Symbol("~")) => return Err(unsupported("the operator `~`")),
             Some(Token::Word(_)) | Some(Token::Quoted(_)) => return self.word(),
             _ => return Err(self.syntax_error()),
         };

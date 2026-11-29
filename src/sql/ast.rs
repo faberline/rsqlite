@@ -32,6 +32,8 @@ pub enum Expr {
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
     /// `-expr` where `expr` is not a number literal.
     Negate(Box<Expr>),
+    /// `~expr`.
+    BitNot(Box<Expr>),
 }
 
 /// A comparison operator. `Is` and `IsNot` compare NULL as a value.
@@ -47,7 +49,7 @@ pub enum CompareOp {
     IsNot,
 }
 
-/// An arithmetic operator.
+/// An arithmetic, text or bit operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinaryOp {
     Add,
@@ -55,6 +57,11 @@ pub enum BinaryOp {
     Mul,
     Div,
     Rem,
+    Concat,
+    BitAnd,
+    BitOr,
+    ShiftLeft,
+    ShiftRight,
 }
 
 /// One item of the result list of a `SELECT`.
