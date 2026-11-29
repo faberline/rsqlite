@@ -100,7 +100,7 @@ pub(crate) fn bind_with(
         Expr::Aggregate { func, arg } => {
             let Some(specs) = aggregates.as_mut() else {
                 let name = func.name();
-                return Err(Error::Sql(format!("misuse of aggregate: {name}()")));
+                return Err(Error::Sql(format!("misuse of aggregate function {name}()")));
             };
             // The argument of an aggregate has no aggregate in it.
             let arg = arg
@@ -281,7 +281,7 @@ mod tests {
     #[test]
     fn an_aggregate_is_an_error_unless_the_clause_allows_it() {
         let t = table("CREATE TABLE t(a)");
-        let misuse = |text: &str| Error::Sql(format!("misuse of aggregate: {text}()"));
+        let misuse = |text: &str| Error::Sql(format!("misuse of aggregate function {text}()"));
         assert_eq!(
             bind(&expr("count(*)"), Some(&t)).unwrap_err(),
             misuse("count")

@@ -493,11 +493,11 @@ mod tests {
         );
         assert_eq!(
             db.query("SELECT a FROM t WHERE count(*) > 1").unwrap_err(),
-            Error::Sql("misuse of aggregate: count()".into())
+            Error::Sql("misuse of aggregate function count()".into())
         );
         assert_eq!(
             db.query("SELECT count(count(*)) FROM t").unwrap_err(),
-            Error::Sql("misuse of aggregate: count()".into())
+            Error::Sql("misuse of aggregate function count()".into())
         );
     }
 
