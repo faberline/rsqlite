@@ -28,6 +28,14 @@ fn parse(pager: &mut Pager, number: u32) -> IndexPage {
     IndexPage::parse(&bytes, number, SIZE).unwrap()
 }
 
+/// The cells of a page of either kind.
+fn cells_of(page: IndexPage) -> Vec<IndexCell> {
+    match page {
+        IndexPage::Interior { cells, .. } => cells,
+        IndexPage::Leaf(cells) => cells,
+    }
+}
+
 /// A key with two values: `a` and the rowid. Its payload fits in a page.
 fn small(a: i64, rowid: i64) -> Vec<Value> {
     vec![Value::Integer(a), Value::Integer(rowid)]
@@ -116,12 +124,16 @@ fn an_entry_that_is_in_the_tree_gives_false_and_changes_nothing() {
 fn an_interior_entry_that_is_in_the_tree_gives_false() {
     let mut pager = pager(vec![IndexPage::Leaf(Vec::new())]);
     fill(&mut pager, 1500);
-    let IndexPage::Interior { cells, .. } = parse(&mut pager, 2) else {
-        panic!("the root is a leaf");
-    };
+    assert!(matches!(parse(&mut pager, 2), IndexPage::Interior { .. }));
+    let cells = cells_of(parse(&mut pager, 2));
     let payload = read_index_payload(&mut pager, &cells[0]).unwrap();
     let key = decode_record(&payload, TextEncoding::Utf8).unwrap();
     assert!(!insert_index_key(&mut pager, 2, &key).unwrap());
+}
+
+#[test]
+fn the_cells_of_a_leaf_are_its_cells() {
+    assert!(cells_of(IndexPage::Leaf(Vec::new())).is_empty());
 }
 
 #[test]
