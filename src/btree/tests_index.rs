@@ -315,14 +315,13 @@ fn a_merge_that_fits_with_an_empty_middle_child_keeps_the_right_sibling() {
         keys(&mut pager, 2),
         [small(5, 1), small(10, 1), small(20, 1), small(30, 1)]
     );
-    match parse(&mut pager, 2) {
-        IndexPage::Interior { cells, right_child } => {
-            assert_eq!(cells.len(), 1);
-            assert_eq!(cells[0].left_child, 3);
-            assert_eq!(right_child, 5);
+    assert_eq!(
+        parse(&mut pager, 2),
+        IndexPage::Interior {
+            cells: vec![cell(&small(10, 1), 3)],
+            right_child: 5,
         }
-        IndexPage::Leaf(_) => panic!("the root is a leaf"),
-    }
+    );
     assert_eq!(cells_of(parse(&mut pager, 5)).len(), 2);
     assert_eq!(pager.header().freelist_pages, 1);
 }
@@ -345,14 +344,13 @@ fn a_merge_that_fits_with_an_empty_right_child_keeps_the_left_sibling() {
         keys(&mut pager, 2),
         [small(5, 1), small(10, 1), small(15, 1), small(20, 1)]
     );
-    match parse(&mut pager, 2) {
-        IndexPage::Interior { cells, right_child } => {
-            assert_eq!(cells.len(), 1);
-            assert_eq!(cells[0].left_child, 3);
-            assert_eq!(right_child, 4);
+    assert_eq!(
+        parse(&mut pager, 2),
+        IndexPage::Interior {
+            cells: vec![cell(&small(10, 1), 3)],
+            right_child: 4,
         }
-        IndexPage::Leaf(_) => panic!("the root is a leaf"),
-    }
+    );
     assert_eq!(cells_of(parse(&mut pager, 4)).len(), 2);
     assert_eq!(pager.header().freelist_pages, 1);
 }
