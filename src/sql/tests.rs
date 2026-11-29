@@ -93,13 +93,135 @@ fn a_select_with_every_clause() {
                 text: "'k'".into(),
             },
         ],
-        from: Some("t".into()),
+        from: Some(FromClause {
+            first: TableRef {
+                name: "t".into(),
+                alias: None,
+            },
+            joins: vec![],
+        }),
         where_clause: Some(cmp(CompareOp::Eq, col("a"), int(1))),
         order_by: vec![term("a", true), term("b", false), term("c", false)],
         limit: Some(10),
         offset: 2,
     };
     assert_eq!(got, want);
+}
+
+fn table_ref(name: &str, alias: Option<&str>) -> TableRef {
+    TableRef {
+        name: name.into(),
+        alias: alias.map(Into::into),
+    }
+}
+
+fn qualified(table: &str, name: &str) -> Expr {
+    Expr::Column {
+        table: Some(table.into()),
+        name: name.into(),
+    }
+}
+
+#[test]
+fn from_clause_forms() {
+    let from = |sql: &str| select(sql).from.unwrap();
+    let alone = |first: TableRef| FromClause {
+        first,
+        joins: vec![],
+    };
+    let join = |kind, table, on| Join { kind, table, on };
+    let i_equal = |left: &str, right: &str| {
+        Some(cmp(
+            CompareOp::Eq,
+            qualified(left, "i"),
+            qualified(right, "i"),
+        ))
+    };
+
+    assert_eq!(from("SELECT * FROM a"), alone(table_ref("a", None)));
+    assert_eq!(
+        from("SELECT * FROM a AS x"),
+        alone(table_ref("a", Some("x")))
+    );
+    assert_eq!(from("SELECT * FROM a x"), alone(table_ref("a", Some("x"))));
+    assert_eq!(
+        from("SELECT * FROM a, b"),
+        FromClause {
+            first: table_ref("a", None),
+            joins: vec![join(JoinKind::Inner, table_ref("b", None), None)],
+        }
+    );
+    assert_eq!(
+        from("SELECT * FROM a CROSS JOIN b"),
+        FromClause {
+            first: table_ref("a", None),
+            joins: vec![join(JoinKind::Inner, table_ref("b", None), None)],
+        }
+    );
+    assert_eq!(
+        from("SELECT * FROM a JOIN b"),
+        FromClause {
+            first: table_ref("a", None),
+            joins: vec![join(JoinKind::Inner, table_ref("b", None), None)],
+        }
+    );
+    assert_eq!(
+        from("SELECT * FROM a INNER JOIN b ON a.i = b.i"),
+        FromClause {
+            first: table_ref("a", None),
+            joins: vec![join(
+                JoinKind::Inner,
+                table_ref("b", None),
+                i_equal("a", "b")
+            )],
+        }
+    );
+    assert_eq!(
+        from("SELECT * FROM a LEFT JOIN b ON a.i = b.i"),
+        FromClause {
+            first: table_ref("a", None),
+            joins: vec![join(
+                JoinKind::Left,
+                table_ref("b", None),
+                i_equal("a", "b")
+            )],
+        }
+    );
+    assert_eq!(
+        from("SELECT * FROM a LEFT OUTER JOIN b AS y ON a.i = y.i"),
+        FromClause {
+            first: table_ref("a", None),
+            joins: vec![join(
+                JoinKind::Left,
+                table_ref("b", Some("y")),
+                i_equal("a", "y"),
+            )],
+        }
+    );
+    assert_eq!(
+        from("SELECT * FROM a, b JOIN c ON b.i = c.i"),
+        FromClause {
+            first: table_ref("a", None),
+            joins: vec![
+                join(JoinKind::Inner, table_ref("b", None), None),
+                join(JoinKind::Inner, table_ref("c", None), i_equal("b", "c")),
+            ],
+        }
+    );
+    // The alias stops at WHERE, and LEFT is a join word, not an alias.
+    let got = select("SELECT * FROM a x WHERE x.i = 1");
+    assert_eq!(got.from, Some(alone(table_ref("a", Some("x")))));
+    assert_eq!(
+        got.where_clause,
+        Some(cmp(CompareOp::Eq, qualified("x", "i"), int(1)))
+    );
+    assert_eq!(
+        from("SELECT * FROM a LEFT JOIN b ON 1"),
+        FromClause {
+            first: table_ref("a", None),
+            joins: vec![join(JoinKind::Left, table_ref("b", None), Some(int(1)))],
+        }
+    );
 }
 
 #[test]

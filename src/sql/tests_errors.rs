@@ -85,16 +85,26 @@ fn syntax_errors() {
     assert_eq!(syntax("SELECT a FROM t LIMIT"), "incomplete input");
     assert_eq!(syntax("SELECT a FROM t LIMIT 1 OFFSET"), "incomplete input");
     assert_eq!(syntax("SELECT a FROM t LIMIT 1,"), "incomplete input");
+    assert_eq!(syntax("SELECT * FROM a LEFT JOIN b"), "incomplete input");
+    assert_eq!(syntax("SELECT * FROM a LEFT JOIN b ON"), "incomplete input");
 }
 
 #[test]
 fn features_that_are_not_supported() {
     let cases = [
-        ("SELECT * FROM a, b", "a join"),
-        ("SELECT * FROM a JOIN b ON a.x = b.x", "a join"),
-        ("SELECT * FROM a LEFT JOIN b", "a join"),
-        ("SELECT * FROM t AS u", "another name for the table in FROM"),
-        ("SELECT * FROM t u", "another name for the table in FROM"),
+        (
+            "SELECT * FROM a RIGHT JOIN b ON a.x = b.x",
+            "RIGHT, FULL and NATURAL joins",
+        ),
+        (
+            "SELECT * FROM a FULL JOIN b",
+            "RIGHT, FULL and NATURAL joins",
+        ),
+        (
+            "SELECT * FROM a NATURAL JOIN b",
+            "RIGHT, FULL and NATURAL joins",
+        ),
+        ("SELECT * FROM a JOIN b USING (a)", "JOIN ... USING"),
         ("SELECT * FROM (SELECT 1)", "a subquery in FROM"),
         ("SELECT * FROM main.t", "a schema name before a table name"),
         ("SELECT a FROM t GROUP BY a", "GROUP BY and HAVING"),

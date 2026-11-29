@@ -46,6 +46,8 @@ A statement text can have more than one statement, with `;` between them.
   - Result columns: `*`, column names, constants, the rowid names `rowid`,
     `_rowid_` and `oid`, and another name for a result column (`AS`).
   - `SELECT` without `FROM`, for constants.
+  - Another name for the one table in `FROM`: `FROM t AS x` or `FROM t x`.
+    The qualifier of a column is then `x`, and `t.a` is an error.
   - `WHERE` with `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NOT`,
     `IS NULL`, `IS NOT NULL`, `AND`, `OR`, `NOT` and parentheses. The
     comparison of values of different types and the column affinity rules
@@ -78,7 +80,7 @@ for each line. The number is the issue that adds the feature.
 - Indexes: `CREATE INDEX`, `UNIQUE`, a primary key that is not
   `INTEGER PRIMARY KEY`, `WITHOUT ROWID`, and a change to a table that has
   an index ([#26](https://github.com/faberline/rsqlite/issues/26)).
-- Joins and another name for a table in `FROM`
+- Joins
   ([#27](https://github.com/faberline/rsqlite/issues/27)).
 - Aggregate functions, `GROUP BY`, `HAVING` and `DISTINCT`
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
