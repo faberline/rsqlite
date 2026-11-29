@@ -192,7 +192,7 @@ impl Group {
     fn add(&mut self, specs: &[AggregateSpec], row: &Row) -> Result<()> {
         let mut extreme_moved = false;
         for (index, (accumulator, spec)) in self.accumulators.iter_mut().zip(specs).enumerate() {
-            let value = spec.arg.as_ref().map(|arg| eval(arg, row));
+            let value = spec.arg.as_ref().map(|arg| eval(arg, row)).transpose()?;
             let moved = accumulator.add(value.as_ref())?;
             if Some(index) == self.extreme {
                 extreme_moved = moved;
@@ -218,10 +218,10 @@ impl Group {
             rowids: &rowids,
             values: &values,
         };
-        Ok(exprs
+        exprs
             .iter()
             .map(|expr| eval(&substitute(expr, &results, has_row), &row))
-            .collect())
+            .collect()
     }
 }
 
@@ -324,19 +324,27 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
     let mut keep = |row: &Row| -> Result<()> {
         if filter
             .as_ref()
-            .is_some_and(|f| truth(&eval(f, row)) != Some(true))
+            .map(|f| eval(f, row))
+            .transpose()?
+            .is_some_and(|v| truth(&v) != Some(true))
         {
             return Ok(());
         }
         if !specs.is_empty() {
             return group.add(&specs, row);
         }
-        let output: Vec<Value> = exprs.iter().map(|expr| eval(expr, row)).collect();
-        let sort_values = keys.iter().map(|key| match key {
-            SortKey::Output(index) => output[*index].clone(),
-            SortKey::Expr(expr) => eval(expr, row),
-        });
-        kept.push((sort_values.collect(), output));
+        let output: Vec<Value> = exprs
+            .iter()
+            .map(|expr| eval(expr, row))
+            .collect::<Result<_>>()?;
+        let sort_values = keys
+            .iter()
+            .map(|key| match key {
+                SortKey::Output(index) => Ok(output[*index].clone()),
+                SortKey::Expr(expr) => eval(expr, row),
+            })
+            .collect::<Result<Vec<Value>>>()?;
+        kept.push((sort_values, output));
         Ok(())
     };
     let sources: Vec<Rows> = tables
@@ -559,7 +567,7 @@ mod tests {
             rowids: &[],
             values: &[],
         };
-        eval(&substitute(&bound, results, true), &row)
+        eval(&substitute(&bound, results, true), &row).unwrap()
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! row that the `WHERE` keeps.
 
 use super::compare::{apply_affinity, truth};
-use super::expr::{bind, eval, Bound, Row, ROWID_NAMES};
+use super::expr::{bind, eval, Row, ROWID_NAMES};
 use super::insert::unique_error;
 use super::table::Table;
 use crate::btree::{delete_row, insert_row, TableCursor};
@@ -33,8 +33,11 @@ fn matching(
             rowids: &[rowid],
             values: &values,
         };
-        let keep = |f: &Bound| truth(&eval(f, &row)) == Some(true);
-        if filter.as_ref().is_none_or(keep) {
+        let keep = match &filter {
+            Some(f) => truth(&eval(f, &row)?) == Some(true),
+            None => true,
+        };
+        if keep {
             rows.push((rowid, values));
         }
     }
@@ -77,9 +80,9 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<()> {
         for (target, expr) in &sets {
             match target {
                 Some(index) => {
-                    new[*index] = apply_affinity(eval(expr, &row), table.columns[*index].affinity)
+                    new[*index] = apply_affinity(eval(expr, &row)?, table.columns[*index].affinity)
                 }
-                None => new_rowid = apply_affinity(eval(expr, &row), Affinity::Integer),
+                None => new_rowid = apply_affinity(eval(expr, &row)?, Affinity::Integer),
             }
         }
         let Value::Integer(new_rowid) = new_rowid else {
