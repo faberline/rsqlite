@@ -7,9 +7,10 @@
 
 use super::arith::{arith, bit_not, negate};
 use super::compare::{and, compare, conversion, from_truth, or, truth, Conversion};
+use super::pattern::{escape_of, pattern_value, Escape};
 use super::table::{Column, Table};
 use crate::error::{Error, Result};
-use crate::sql::{Affinity, AggregateFunc, BinaryOp, CompareOp, Expr};
+use crate::sql::{Affinity, AggregateFunc, BinaryOp, CompareOp, Expr, PatternOp};
 use crate::value::Value;
 
 /// The names that mean the rowid when no column has that name.
@@ -30,6 +31,14 @@ pub(crate) enum Bound {
     Binary(BinaryOp, Box<Bound>, Box<Bound>),
     Negate(Box<Bound>),
     BitNot(Box<Bound>),
+    /// `value [NOT] LIKE pattern [ESCAPE c]` or `value [NOT] GLOB pattern`.
+    Pattern {
+        op: PatternOp,
+        negated: bool,
+        escape: Escape,
+        value: Box<Bound>,
+        pattern: Box<Bound>,
+    },
     /// The result of the aggregate call with this index in the `SELECT`.
     Aggregate(usize),
 }
@@ -116,6 +125,32 @@ pub(crate) fn bind_with(
         }
         Expr::Negate(inner) => Bound::Negate(Box::new(bind_with(inner, tables, aggregates)?)),
         Expr::BitNot(inner) => Bound::BitNot(Box::new(bind_with(inner, tables, aggregates)?)),
+        Expr::Pattern {
+            op,
+            negated,
+            value,
+            pattern,
+            escape,
+        } => {
+            let (value, pattern) = bind_pair(value, pattern, tables, aggregates)?;
+            // The escape is a constant, so its error comes at bind time.
+            let escape = match escape.as_deref() {
+                None => Escape::None,
+                Some(Expr::Literal(literal)) => escape_of(literal)?,
+                Some(_) => {
+                    return Err(Error::Unsupported(
+                        "an ESCAPE that is not a constant".into(),
+                    ))
+                }
+            };
+            Bound::Pattern {
+                op: *op,
+                negated: *negated,
+                escape,
+                value,
+                pattern,
+            }
+        }
         Expr::Aggregate { func, arg } => {
             let Some(specs) = aggregates.as_mut() else {
                 let name = func.name();
@@ -216,6 +251,19 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Value {
         Bound::Or(left, right) => from_truth(or(truth(&eval(left, row)), truth(&eval(right, row)))),
         Bound::Binary(op, left, right) => arith(*op, eval(left, row), eval(right, row)),
         Bound::Negate(inner) => negate(eval(inner, row)),
+        Bound::Pattern {
+            op,
+            negated,
+            escape,
+            value,
+            pattern,
+        } => pattern_value(
+            *op,
+            *negated,
+            *escape,
+            &eval(value, row),
+            &eval(pattern, row),
+        ),
         Bound::BitNot(inner) => bit_not(eval(inner, row)),
         // The executor replaces each aggregate by its result before this.
         Bound::Aggregate(_) => Value::Null,
@@ -425,5 +473,29 @@ mod tests {
         assert_eq!(specs.unwrap().len(), 1);
         let nested = bind_with(&expr("max(count(a))"), tables, &mut Some(Vec::new()));
         assert_eq!(nested.unwrap_err(), misuse("count"));
+    }
+
+    #[test]
+    fn a_pattern_binds_and_runs() {
+        let t = table("CREATE TABLE t(a TEXT)");
+        let values = [Value::Text("xy".into())];
+        assert_eq!(run(&t, "a LIKE 'x%'", &values), Value::Integer(1));
+        assert_eq!(run(&t, "a NOT LIKE 'x%'", &values), Value::Integer(0));
+        assert_eq!(run(&t, "a GLOB 'X*'", &values), Value::Integer(0));
+        assert_eq!(
+            run(&t, "a LIKE 'x%' ESCAPE 'q'", &values),
+            Value::Integer(1)
+        );
+        assert_eq!(run(&t, "a LIKE NULL", &values), Value::Null);
+        assert_eq!(run(&t, "a LIKE 'x' ESCAPE NULL", &values), Value::Null);
+        let tables = std::slice::from_ref(&t);
+        assert_eq!(
+            bind(&expr("a LIKE 'x' ESCAPE 'ab'"), tables).unwrap_err(),
+            Error::Sql("ESCAPE expression must be a single character".into())
+        );
+        assert_eq!(
+            bind(&expr("a LIKE 'x' ESCAPE a"), tables).unwrap_err(),
+            Error::Unsupported("an ESCAPE that is not a constant".into())
+        );
     }
 }

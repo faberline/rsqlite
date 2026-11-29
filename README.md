@@ -63,6 +63,12 @@ A statement text can have more than one statement, with `;` between them.
     `INSERT ... VALUES`: `+`, `-`, `*`, `/`, `%`, `||`, `&`, `|`, `<<`, `>>`,
     and the prefix signs `-`, `+` and `~`, in the order and with the results
     of the reference version.
+  - `LIKE` and `GLOB`, also with `NOT`, in the same places. `LIKE` takes
+    `ESCAPE` with a constant of one character, and it ignores the case of
+    ASCII letters only. `GLOB` is case-sensitive and has `*`, `?`, `[...]` and
+    `[^...]`. The results are the results of the reference version, also for
+    NULL, numbers and blobs (they are used as text). `ESCAPE` with an
+    expression that is not a constant gives the error "unsupported".
   - `ORDER BY` with one or more terms, `ASC` and `DESC`, and a column number.
   - `LIMIT n`, `LIMIT n OFFSET m` and `LIMIT m, n`.
   - The tables `sqlite_schema` and `sqlite_master`.
@@ -94,7 +100,7 @@ for each line. The number is the issue that adds the feature.
 - `LEFT JOIN` ([#53](https://github.com/faberline/rsqlite/issues/53)).
 - `GROUP BY`, `HAVING`, `DISTINCT`, and `DISTINCT` in an aggregate function
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
-- `LIKE`, `GLOB`, `IN`, `BETWEEN`, `CASE`, `CAST`, bound parameters, all
+- `IN`, `BETWEEN`, `CASE`, `CAST`, bound parameters, all
   functions, `CHECK`, `COLLATE` and a default that is an expression
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - The write-ahead log and `PRAGMA`

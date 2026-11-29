@@ -12,6 +12,7 @@ mod join;
 mod journal;
 mod mvp;
 mod pager;
+mod pattern;
 mod reference;
 mod schema;
 mod select;

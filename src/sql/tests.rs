@@ -628,3 +628,82 @@ fn aggregate_calls_parse() {
     );
     assert_eq!(expr("count()"), aggregate(AggregateFunc::Count, None));
 }
+
+#[test]
+fn pattern_operators() {
+    let text = |s: &str| Expr::Literal(Value::Text(s.into()));
+    let pat = |op, negated, value, pattern, escape: Option<Expr>| Expr::Pattern {
+        op,
+        negated,
+        value: Box::new(value),
+        pattern: Box::new(pattern),
+        escape: escape.map(Box::new),
+    };
+    assert_eq!(
+        expr("a LIKE 'x%'"),
+        pat(PatternOp::Like, false, col("a"), text("x%"), None)
+    );
+    assert_eq!(
+        expr("a like 'x%'"),
+        pat(PatternOp::Like, false, col("a"), text("x%"), None)
+    );
+    assert_eq!(
+        expr("a NOT LIKE 'x%'"),
+        pat(PatternOp::Like, true, col("a"), text("x%"), None)
+    );
+    assert_eq!(
+        expr("a LIKE 'x' ESCAPE '!'"),
+        pat(PatternOp::Like, false, col("a"), text("x"), Some(text("!")))
+    );
+    assert_eq!(
+        expr("a NOT LIKE 'x' ESCAPE '!'"),
+        pat(PatternOp::Like, true, col("a"), text("x"), Some(text("!")))
+    );
+    assert_eq!(
+        expr("a GLOB 'x*'"),
+        pat(PatternOp::Glob, false, col("a"), text("x*"), None)
+    );
+    assert_eq!(
+        expr("a NOT GLOB 'x*'"),
+        pat(PatternOp::Glob, true, col("a"), text("x*"), None)
+    );
+    // The operators have the level of `=`, from left to right.
+    assert_eq!(
+        expr("a LIKE 'x' = 1"),
+        cmp(
+            CompareOp::Eq,
+            pat(PatternOp::Like, false, col("a"), text("x"), None),
+            int(1)
+        )
+    );
+    assert_eq!(
+        expr("NOT a LIKE 'x'"),
+        Expr::Not(Box::new(pat(
+            PatternOp::Like,
+            false,
+            col("a"),
+            text("x"),
+            None
+        )))
+    );
+    assert_eq!(
+        expr("a LIKE 'x' || 'y'"),
+        pat(
+            PatternOp::Like,
+            false,
+            col("a"),
+            Expr::Binary(BinaryOp::Concat, Box::new(text("x")), Box::new(text("y"))),
+            None
+        )
+    );
+    assert_eq!(syntax("SELECT 1 WHERE a LIKE"), "incomplete input");
+    assert_eq!(syntax("SELECT 1 WHERE a NOT LIKE"), "incomplete input");
+    assert_eq!(
+        syntax("SELECT 1 WHERE a LIKE 'x' ESCAPE"),
+        "incomplete input"
+    );
+    assert_eq!(
+        syntax("SELECT 1 WHERE a GLOB 'x' ESCAPE 'y'"),
+        "near \"ESCAPE\": syntax error"
+    );
+}

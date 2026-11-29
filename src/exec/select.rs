@@ -241,6 +241,19 @@ fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
         Bound::Binary(op, left, right) => Bound::Binary(*op, sub(left), sub(right)),
         Bound::Negate(inner) => Bound::Negate(sub(inner)),
         Bound::BitNot(inner) => Bound::BitNot(sub(inner)),
+        Bound::Pattern {
+            op,
+            negated,
+            escape,
+            value,
+            pattern,
+        } => Bound::Pattern {
+            op: *op,
+            negated: *negated,
+            escape: *escape,
+            value: sub(value),
+            pattern: sub(pattern),
+        },
         Bound::Literal(_) | Bound::Column(_) | Bound::Rowid(_) => bound.clone(),
     }
 }

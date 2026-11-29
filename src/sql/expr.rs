@@ -5,15 +5,13 @@
 //! `>`, `>=`), the bit group (`&`, `|`, `<<`, `>>`), the sum group (`+`, `-`),
 //! the product group (`*`, `/`, `%`), `||`, and a sign (`-`, `+`, `~`).
 
-use super::ast::{AggregateFunc, BinaryOp, CompareOp, Expr};
+use super::ast::{AggregateFunc, BinaryOp, CompareOp, Expr, PatternOp};
 use super::parser::{unsupported, Parser};
 use super::token::Token;
 use crate::error::Result;
 use crate::value::Value;
 
-const OPERATOR_WORDS: [&str; 8] = [
-    "LIKE", "GLOB", "REGEXP", "MATCH", "IN", "BETWEEN", "COLLATE", "ESCAPE",
-];
+const OPERATOR_WORDS: [&str; 5] = ["REGEXP", "MATCH", "IN", "BETWEEN", "COLLATE"];
 const OTHER_EXPRESSIONS: [&str; 6] = [
     "CASE",
     "CAST",
@@ -73,10 +71,39 @@ impl Parser<'_> {
                 };
                 self.reject(&["DISTINCT"], "IS DISTINCT FROM")?;
                 left = compare(op, left, self.relational()?);
+            } else if let Some((op, negated)) = self.pattern_operator() {
+                let pattern = Box::new(self.relational()?);
+                let escape = if op == PatternOp::Like && self.keyword("ESCAPE") {
+                    Some(Box::new(self.relational()?))
+                } else {
+                    None
+                };
+                left = Expr::Pattern {
+                    op,
+                    negated,
+                    value: Box::new(left),
+                    pattern,
+                    escape,
+                };
             } else {
                 return Ok(left);
             }
         }
+    }
+
+    /// `LIKE` or `GLOB`, with `NOT` before it. Takes the tokens when they are
+    /// there.
+    fn pattern_operator(&mut self) -> Option<(PatternOp, bool)> {
+        let not = usize::from(self.at_keyword("NOT"));
+        let op = if self.keyword_at(not, "LIKE") {
+            PatternOp::Like
+        } else if self.keyword_at(not, "GLOB") {
+            PatternOp::Glob
+        } else {
+            return None;
+        };
+        self.advance(not + 1);
+        Some((op, not == 1))
     }
 
     fn relational(&mut self) -> Result<Expr> {
