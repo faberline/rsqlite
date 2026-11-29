@@ -332,6 +332,72 @@ fn arithmetic_operator_order() {
 }
 
 #[test]
+fn bit_and_concat_operator_order() {
+    let bin = |op, l, r| Expr::Binary(op, Box::new(l), Box::new(r));
+    let a = || col("a");
+    let b = || col("b");
+    let c = || col("c");
+    // `||` binds more than `*`.
+    assert_eq!(
+        expr("a * b || c"),
+        bin(BinaryOp::Mul, a(), bin(BinaryOp::Concat, b(), c()))
+    );
+    assert_eq!(
+        expr("a || b || c"),
+        bin(BinaryOp::Concat, bin(BinaryOp::Concat, a(), b()), c())
+    );
+    // The bit operators bind less than `+`, and more than `<`.
+    assert_eq!(
+        expr("a & b + c"),
+        bin(BinaryOp::BitAnd, a(), bin(BinaryOp::Add, b(), c()))
+    );
+    assert_eq!(
+        expr("a + b & c"),
+        bin(BinaryOp::BitAnd, bin(BinaryOp::Add, a(), b()), c())
+    );
+    assert_eq!(
+        expr("a < b & c"),
+        cmp(CompareOp::Lt, a(), bin(BinaryOp::BitAnd, b(), c()))
+    );
+    assert_eq!(
+        expr("a & b < c"),
+        cmp(CompareOp::Lt, bin(BinaryOp::BitAnd, a(), b()), c())
+    );
+    assert_eq!(
+        expr("a = b | c"),
+        cmp(CompareOp::Eq, a(), bin(BinaryOp::BitOr, b(), c()))
+    );
+    // One level, from left to right.
+    assert_eq!(
+        expr("a | b & c"),
+        bin(BinaryOp::BitAnd, bin(BinaryOp::BitOr, a(), b()), c())
+    );
+    assert_eq!(
+        expr("a << b >> c"),
+        bin(
+            BinaryOp::ShiftRight,
+            bin(BinaryOp::ShiftLeft, a(), b()),
+            c()
+        )
+    );
+    // The prefix `~` is a sign: it binds more than `||`.
+    assert_eq!(
+        expr("~a || b"),
+        bin(BinaryOp::Concat, Expr::BitNot(Box::new(a())), b())
+    );
+    assert_eq!(
+        expr("~ -a"),
+        Expr::BitNot(Box::new(Expr::Negate(Box::new(a()))))
+    );
+    assert_eq!(
+        expr("~~a"),
+        Expr::BitNot(Box::new(Expr::BitNot(Box::new(a()))))
+    );
+    assert_eq!(syntax("SELECT a ||"), "incomplete input");
+    assert_eq!(syntax("SELECT ~"), "incomplete input");
+}
+
+#[test]
 fn comparisons() {
     let ops = [
         ("=", CompareOp::Eq),
