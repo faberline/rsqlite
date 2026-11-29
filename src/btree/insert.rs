@@ -31,7 +31,7 @@ pub fn max_rowid(pager: &mut Pager, root: u32) -> Result<Option<i64>> {
 
 /// Write the part of a payload that is not in the leaf to new overflow
 /// pages. Returns the first page, or 0 when `rest` is empty.
-fn write_overflow(pager: &mut Pager, rest: &[u8]) -> Result<u32> {
+pub(super) fn write_overflow(pager: &mut Pager, rest: &[u8]) -> Result<u32> {
     let size = pager.header().page_size as usize;
     let chunk = pager.usable_size() - 4;
     let mut numbers = Vec::new();
