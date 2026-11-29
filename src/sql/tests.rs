@@ -332,6 +332,106 @@ fn arithmetic_operator_order() {
     assert_eq!(syntax("SELECT 1 +"), "incomplete input");
 }
 
+/// The value of each result column of `sql`, which must be a literal, with
+/// the values `params` for the parameters.
+fn literals_with(sql: &str, params: &[Value]) -> Vec<Value> {
+    let (statement, _) = parse_statement_with(sql, 0, params).unwrap().unwrap();
+    let Statement::Select(select) = statement else {
+        panic!("not a SELECT: {sql}");
+    };
+    select
+        .columns
+        .into_iter()
+        .map(|column| match column {
+            ResultColumn::Expr {
+                expr: Expr::Literal(value),
+                ..
+            } => value,
+            other => panic!("not a literal: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn parameters_get_numbers_and_values() {
+    let params = [
+        Value::Integer(10),
+        Value::Integer(20),
+        Value::Text("t".into()),
+    ];
+    // `?` takes the next number after the largest one so far. A name
+    // gets its own number, and `:x` and `@x` are two names.
+    assert_eq!(
+        literals_with("SELECT ?, ?3, ?, :x, @x, $y, ?1", &params),
+        [
+            Value::Integer(10),
+            Value::Text("t".into()),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Integer(10),
+        ]
+    );
+    // A number with no value is NULL, and so is every parameter of `parse`.
+    assert_eq!(literals_with("SELECT ?2", &params[..1]), [Value::Null]);
+    assert_eq!(literals_with("SELECT ?", &[]), [Value::Null]);
+    assert_eq!(parse("SELECT ?").unwrap().len(), 1);
+    assert_eq!(
+        literals_with("SELECT ?", &[Value::Real(f64::NAN)]),
+        [Value::Null]
+    );
+    match error("SELECT ?0") {
+        Error::Sql(message) => {
+            assert_eq!(message, "variable number must be between ?1 and ?32766");
+        }
+        other => panic!("not an SQL error: {other:?}"),
+    }
+    assert!(parse("SELECT ?32766").is_ok());
+    assert!(parse("SELECT ?32767").is_err());
+    // A parameter in CREATE TABLE is not supported.
+    assert_eq!(
+        unsupported("CREATE TABLE t(a DEFAULT ?)"),
+        "a bound parameter"
+    );
+}
+
+#[test]
+fn limit_reads_a_bound_value_like_the_reference() {
+    let whole = [
+        Value::Integer(3),
+        Value::Real(2.0),
+        Value::Real(-0.0),
+        Value::Text("2".into()),
+        Value::Text(" 2 ".into()),
+        Value::Text("2.0".into()),
+    ];
+    for value in whole {
+        assert!(
+            parse_statement_with("SELECT 1 LIMIT ?", 0, std::slice::from_ref(&value)).is_ok(),
+            "{value:?}"
+        );
+    }
+    let refused = [
+        Value::Null,
+        Value::Real(1.5),
+        Value::Real(1e300),
+        Value::Text(String::new()),
+        Value::Text("2x".into()),
+        Value::Blob(vec![0]),
+    ];
+    for value in refused {
+        match parse_statement_with("SELECT 1 LIMIT ?", 0, std::slice::from_ref(&value)) {
+            Err(Error::Sql(message)) => assert_eq!(message, "datatype mismatch", "{value:?}"),
+            other => panic!("{value:?}: {other:?}"),
+        }
+    }
+    assert_eq!(
+        unsupported("SELECT 1 LIMIT 1 + 1"),
+        "a LIMIT or OFFSET that is not an integer constant"
+    );
+}
+
 #[test]
 fn bit_and_concat_operator_order() {
     let bin = |op, l, r| Expr::Binary(op, Box::new(l), Box::new(r));
