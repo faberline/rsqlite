@@ -32,6 +32,51 @@ pub enum Expr {
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
     /// `-expr` where `expr` is not a number literal.
     Negate(Box<Expr>),
+    /// An aggregate call. `arg` is `None` for `count(*)`.
+    Aggregate {
+        func: AggregateFunc,
+        arg: Option<Box<Expr>>,
+    },
+}
+
+/// One of the aggregate functions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AggregateFunc {
+    Count,
+    Sum,
+    Total,
+    Avg,
+    Min,
+    Max,
+}
+
+impl AggregateFunc {
+    /// The name of the function, in lower case.
+    pub fn name(self) -> &'static str {
+        match self {
+            AggregateFunc::Count => "count",
+            AggregateFunc::Sum => "sum",
+            AggregateFunc::Total => "total",
+            AggregateFunc::Avg => "avg",
+            AggregateFunc::Min => "min",
+            AggregateFunc::Max => "max",
+        }
+    }
+}
+
+impl Expr {
+    /// True when an aggregate call is anywhere in the expression.
+    pub fn has_aggregate(&self) -> bool {
+        match self {
+            Expr::Aggregate { .. } => true,
+            Expr::Literal(_) | Expr::Column { .. } => false,
+            Expr::Not(inner) | Expr::Negate(inner) => inner.has_aggregate(),
+            Expr::Compare(_, left, right)
+            | Expr::And(left, right)
+            | Expr::Or(left, right)
+            | Expr::Binary(_, left, right) => left.has_aggregate() || right.has_aggregate(),
+        }
+    }
 }
 
 /// A comparison operator. `Is` and `IsNot` compare NULL as a value.

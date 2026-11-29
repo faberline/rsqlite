@@ -15,7 +15,8 @@ mod tests_create;
 mod tests_errors;
 
 pub use ast::{
-    Affinity, BinaryOp, ColumnDef, ColumnDefault, CompareOp, CreateTable, Delete, Expr, FromClause,
-    Insert, Join, JoinKind, OrderTerm, ResultColumn, Select, Statement, TableRef, Update,
+    Affinity, AggregateFunc, BinaryOp, ColumnDef, ColumnDefault, CompareOp, CreateTable, Delete,
+    Expr, FromClause, Insert, Join, JoinKind, OrderTerm, ResultColumn, Select, Statement, TableRef,
+    Update,
 };
 pub use parser::{parse, parse_statement};

@@ -5,10 +5,10 @@
 //! `>`, `>=`), the sum group (`+`, `-`), the product group (`*`, `/`, `%`),
 //! and a sign.
 
-use super::ast::{BinaryOp, CompareOp, Expr};
+use super::ast::{AggregateFunc, BinaryOp, CompareOp, Expr};
 use super::parser::{unsupported, Parser};
 use super::token::Token;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::value::Value;
 
 /// The operators of SQLite that rsqlite does not have.
@@ -27,6 +27,20 @@ const OTHER_EXPRESSIONS: [&str; 6] = [
 
 fn compare(op: CompareOp, left: Expr, right: Expr) -> Expr {
     Expr::Compare(op, Box::new(left), Box::new(right))
+}
+
+/// The aggregate function with this name, in any case.
+fn aggregate_function(name: &str) -> Option<AggregateFunc> {
+    [
+        AggregateFunc::Count,
+        AggregateFunc::Sum,
+        AggregateFunc::Total,
+        AggregateFunc::Avg,
+        AggregateFunc::Min,
+        AggregateFunc::Max,
+    ]
+    .into_iter()
+    .find(|func| func.name().eq_ignore_ascii_case(name))
 }
 
 impl Parser<'_> {
@@ -249,7 +263,11 @@ impl Parser<'_> {
                 .get(self.at + 1)
                 .is_some_and(|t| t.token == Token::Symbol("("))
         {
-            let name = self.token_text(self.at);
+            let name = self.token_text(self.at).to_string();
+            if let Some(func) = aggregate_function(&name) {
+                self.advance(2);
+                return self.aggregate_call(func);
+            }
             return Err(unsupported(&format!("the function {name}()")));
         }
         let first = self.name()?;
@@ -265,6 +283,41 @@ impl Parser<'_> {
         Ok(Expr::Column {
             table: Some(first),
             name: self.name()?,
+        })
+    }
+
+    /// The arguments of an aggregate call. The name and `(` are taken.
+    fn aggregate_call(&mut self, func: AggregateFunc) -> Result<Expr> {
+        let name = func.name();
+        let arity = || Error::Sql(format!("wrong number of arguments to function {name}()"));
+        if self.symbol("*") {
+            if func != AggregateFunc::Count {
+                return Err(arity());
+            }
+            self.expect_symbol(")")?;
+            return Ok(Expr::Aggregate { func, arg: None });
+        }
+        if self.symbol(")") {
+            if func != AggregateFunc::Count {
+                return Err(arity());
+            }
+            return Ok(Expr::Aggregate { func, arg: None });
+        }
+        if self.keyword("DISTINCT") {
+            return Err(unsupported("DISTINCT in an aggregate call"));
+        }
+        let arg = self.expr()?;
+        if self.at_symbol(",") {
+            // `min` and `max` with two arguments are the scalar functions.
+            if matches!(func, AggregateFunc::Min | AggregateFunc::Max) {
+                return Err(unsupported(&format!("the function {name}()")));
+            }
+            return Err(arity());
+        }
+        self.expect_symbol(")")?;
+        Ok(Expr::Aggregate {
+            func,
+            arg: Some(Box::new(arg)),
         })
     }
 

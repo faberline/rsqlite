@@ -54,6 +54,9 @@ A statement text can have more than one statement, with `;` between them.
     are the rules of the reference version.
   - `ORDER BY` with one or more terms, `ASC` and `DESC`, and a column number.
   - `LIMIT n`, `LIMIT n OFFSET m` and `LIMIT m, n`.
+  - The aggregate functions `count` (also `count(*)`), `sum`, `total`, `avg`,
+    `min` and `max`, with one argument. A `SELECT` with one of them, and no
+    `GROUP BY`, gives one row, also for a table without rows.
   - The tables `sqlite_schema` and `sqlite_master`.
 - `CREATE TABLE`, with `IF NOT EXISTS`: column types, `NOT NULL`, constant
   defaults, an `INTEGER PRIMARY KEY` column and a `REFERENCES` clause.
@@ -82,7 +85,8 @@ for each line. The number is the issue that adds the feature.
   an index ([#26](https://github.com/faberline/rsqlite/issues/26)).
 - Joins
   ([#27](https://github.com/faberline/rsqlite/issues/27)).
-- Aggregate functions, `GROUP BY`, `HAVING` and `DISTINCT`
+- `GROUP BY`, `HAVING`, `DISTINCT` (also in an aggregate call) and
+  `group_concat`
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
 - `||`, the bit operators (`&`, `|`, `<<`, `>>`, `~`), `LIKE`, `GLOB`, `IN`,
   `BETWEEN`, `CASE`, `CAST`, bound parameters, all functions, `CHECK`, `COLLATE` and a default that is an

@@ -1,13 +1,14 @@
 //! `SELECT`: a full scan of one table, then a sort and a limit.
 
+use super::aggregate::Accumulator;
 use super::compare::{compare_values, truth};
-use super::expr::{bind, column_name, eval, Bound, Row};
+use super::expr::{bind, bind_with, column_name, eval, AggregateSpec, Bound, Row};
 use super::table::Table;
 use crate::btree::TableCursor;
 use crate::error::{Error, Result};
 use crate::format::decode_record;
 use crate::schema::read_schema;
-use crate::sql::{Expr, OrderTerm, ResultColumn, Select};
+use crate::sql::{AggregateFunc, Expr, OrderTerm, ResultColumn, Select};
 use crate::storage::Pager;
 use crate::value::Value;
 
@@ -38,8 +39,13 @@ fn ordinal(n: usize) -> String {
     format!("{n}{suffix}")
 }
 
-/// The result columns: their names and their expressions.
-fn result_columns(select: &Select, table: Option<&Table>) -> Result<(Vec<String>, Vec<Bound>)> {
+/// The result columns: their names and their expressions. An aggregate call
+/// in them is added to `aggregates`.
+fn result_columns(
+    select: &Select,
+    table: Option<&Table>,
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<(Vec<String>, Vec<Bound>)> {
     let mut names = Vec::new();
     let mut exprs = Vec::new();
     for column in &select.columns {
@@ -50,7 +56,7 @@ fn result_columns(select: &Select, table: Option<&Table>) -> Result<(Vec<String>
                 exprs.extend((0..table.columns.len()).map(Bound::Column));
             }
             ResultColumn::Expr { expr, alias, text } => {
-                let bound = bind(expr, table)?;
+                let bound = bind_with(expr, table, aggregates)?;
                 let name = alias.clone().or_else(|| column_name(&bound, table));
                 names.push(name.unwrap_or_else(|| text.clone()));
                 exprs.push(bound);
@@ -68,6 +74,7 @@ fn sort_key(
     select: &Select,
     table: Option<&Table>,
     count: usize,
+    aggregates: &mut Option<Vec<AggregateSpec>>,
 ) -> Result<SortKey> {
     match &term.expr {
         // Only an integer whose digits fit in 32 bits is a position. A larger
@@ -98,7 +105,26 @@ fn sort_key(
             }
             Ok(SortKey::Expr(bind(&term.expr, table)?))
         }
-        expr => Ok(SortKey::Expr(bind(expr, table)?)),
+        expr => Ok(SortKey::Expr(bind_with(expr, table, aggregates)?)),
+    }
+}
+
+/// `bound` with each aggregate replaced by its result. When `empty`, the
+/// group has no row, so a column is NULL.
+fn substitute(bound: &Bound, results: &[Value], empty: bool) -> Bound {
+    let sub = |inner: &Bound| Box::new(substitute(inner, results, empty));
+    match bound {
+        Bound::Aggregate(index) => Bound::Literal(results[*index].clone()),
+        Bound::Column(_) | Bound::Rowid if empty => Bound::Literal(Value::Null),
+        Bound::Not(inner) => Bound::Not(sub(inner)),
+        Bound::Compare(op, convert, left, right) => {
+            Bound::Compare(*op, *convert, sub(left), sub(right))
+        }
+        Bound::And(left, right) => Bound::And(sub(left), sub(right)),
+        Bound::Or(left, right) => Bound::Or(sub(left), sub(right)),
+        Bound::Binary(op, left, right) => Bound::Binary(*op, sub(left), sub(right)),
+        Bound::Negate(inner) => Bound::Negate(sub(inner)),
+        Bound::Literal(_) | Bound::Column(_) | Bound::Rowid => bound.clone(),
     }
 }
 
@@ -119,24 +145,61 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
         None => None,
     };
     let table = table.as_ref();
-    let (columns, exprs) = result_columns(select, table)?;
+    let mut aggregates = Some(Vec::new());
+    let (columns, exprs) = result_columns(select, table, &mut aggregates)?;
     let filter = match &select.where_clause {
         Some(expr) => Some(bind(expr, table)?),
         None => None,
     };
     let mut keys = Vec::new();
     for (position, term) in select.order_by.iter().enumerate() {
-        keys.push(sort_key(position, term, select, table, exprs.len())?);
+        keys.push(sort_key(
+            position,
+            term,
+            select,
+            table,
+            exprs.len(),
+            &mut aggregates,
+        )?);
     }
+    let aggregates = aggregates.unwrap_or_default();
+    let is_aggregate = select
+        .columns
+        .iter()
+        .any(|c| matches!(c, ResultColumn::Expr { expr, .. } if expr.has_aggregate()))
+        || select.order_by.iter().any(|t| t.expr.has_aggregate());
+
+    // The state of each aggregate call. With one `min` or `max`, the row
+    // of the query is the row of the new extreme; otherwise the last kept row.
+    let mut accumulators: Vec<Accumulator> = aggregates
+        .iter()
+        .map(|spec| Accumulator::new(spec.func))
+        .collect();
+    let single_extreme = matches!(
+        aggregates.as_slice(),
+        [spec] if matches!(spec.func, AggregateFunc::Min | AggregateFunc::Max)
+    );
+    let mut representative: Option<(i64, Vec<Value>)> = None;
 
     // Each kept row: its sort values, then its result values.
     let mut kept: Vec<(Vec<Value>, Vec<Value>)> = Vec::new();
-    let mut keep = |row: &Row| {
+    let mut keep = |row: &Row| -> Result<()> {
         if filter
             .as_ref()
             .is_some_and(|f| truth(&eval(f, row)) != Some(true))
         {
-            return;
+            return Ok(());
+        }
+        if is_aggregate {
+            let mut replaced = false;
+            for (spec, acc) in aggregates.iter().zip(accumulators.iter_mut()) {
+                let value = spec.arg.as_ref().map(|arg| eval(arg, row));
+                replaced |= acc.add(value.as_ref())?;
+            }
+            if !single_extreme || replaced {
+                representative = Some((row.rowid, row.values.to_vec()));
+            }
+            return Ok(());
         }
         let output: Vec<Value> = exprs.iter().map(|expr| eval(expr, row)).collect();
         let sort_values = keys.iter().map(|key| match key {
@@ -144,6 +207,7 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
             SortKey::Expr(expr) => eval(expr, row),
         });
         kept.push((sort_values.collect(), output));
+        Ok(())
     };
     match table {
         Some(table) => {
@@ -154,13 +218,32 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
                 keep(&Row {
                     rowid,
                     values: &values,
-                });
+                })?;
             }
         }
         None => keep(&Row {
             rowid: 0,
             values: &[],
-        }),
+        })?,
+    }
+
+    // An aggregate query gives one row, for the whole group.
+    if is_aggregate {
+        let results = accumulators
+            .iter()
+            .map(Accumulator::finish)
+            .collect::<Result<Vec<Value>>>()?;
+        let empty = representative.is_none();
+        let (rowid, values) = representative.unwrap_or_default();
+        let row = Row {
+            rowid,
+            values: &values,
+        };
+        let output = exprs
+            .iter()
+            .map(|expr| eval(&substitute(expr, &results, empty), &row))
+            .collect();
+        kept.push((Vec::new(), output));
     }
 
     // The sort is stable: rows with equal keys stay in rowid order.
@@ -186,6 +269,72 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exec::compare::Conversion;
+    use crate::sql::{BinaryOp, CompareOp};
+    use crate::value::Value;
+
+    #[test]
+    fn substitute_replaces_each_aggregate_and_the_columns_of_an_empty_group() {
+        let agg = |i| Box::new(Bound::Aggregate(i));
+        let tree = Bound::Binary(
+            BinaryOp::Add,
+            Box::new(Bound::And(
+                Box::new(Bound::Compare(
+                    CompareOp::Eq,
+                    Conversion::None,
+                    agg(0),
+                    Box::new(Bound::Rowid),
+                )),
+                Box::new(Bound::Or(
+                    Box::new(Bound::Literal(Value::Integer(1))),
+                    Box::new(Bound::Not(Box::new(Bound::Column(0)))),
+                )),
+            )),
+            Box::new(Bound::Negate(agg(1))),
+        );
+        let results = [Value::Integer(7), Value::Integer(3)];
+        let seven = || Box::new(Bound::Literal(Value::Integer(7)));
+        let one = || Box::new(Bound::Literal(Value::Integer(1)));
+        let null = || Box::new(Bound::Literal(Value::Null));
+        let group = substitute(&tree, &results, false);
+        assert_eq!(
+            group,
+            Bound::Binary(
+                BinaryOp::Add,
+                Box::new(Bound::And(
+                    Box::new(Bound::Compare(
+                        CompareOp::Eq,
+                        Conversion::None,
+                        seven(),
+                        Box::new(Bound::Rowid),
+                    )),
+                    Box::new(Bound::Or(
+                        one(),
+                        Box::new(Bound::Not(Box::new(Bound::Column(0)))),
+                    )),
+                )),
+                Box::new(Bound::Negate(Box::new(Bound::Literal(Value::Integer(3))))),
+            )
+        );
+        // With no row, the columns are NULL too.
+        let empty = substitute(&tree, &results, true);
+        assert_eq!(
+            empty,
+            Bound::Binary(
+                BinaryOp::Add,
+                Box::new(Bound::And(
+                    Box::new(Bound::Compare(
+                        CompareOp::Eq,
+                        Conversion::None,
+                        seven(),
+                        null()
+                    )),
+                    Box::new(Bound::Or(one(), Box::new(Bound::Not(null())))),
+                )),
+                Box::new(Bound::Negate(Box::new(Bound::Literal(Value::Integer(3))))),
+            )
+        );
+    }
 
     #[test]
     fn the_position_words() {

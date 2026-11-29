@@ -283,6 +283,57 @@ fn a_sign_before_a_number() {
 }
 
 #[test]
+fn aggregate_calls_parse() {
+    let agg = |func, arg: Option<Expr>| Expr::Aggregate {
+        func,
+        arg: arg.map(Box::new),
+    };
+    let columns =
+        select("SELECT count(*), count(a), SUM(a), total(a), avg(a), min(a), MAX(a) FROM t")
+            .columns;
+    let exprs: Vec<Expr> = columns
+        .into_iter()
+        .map(|column| match column {
+            ResultColumn::Expr { expr, .. } => expr,
+            ResultColumn::Star => panic!("a star"),
+        })
+        .collect();
+    assert_eq!(
+        exprs,
+        [
+            agg(AggregateFunc::Count, None),
+            agg(AggregateFunc::Count, Some(col("a"))),
+            agg(AggregateFunc::Sum, Some(col("a"))),
+            agg(AggregateFunc::Total, Some(col("a"))),
+            agg(AggregateFunc::Avg, Some(col("a"))),
+            agg(AggregateFunc::Min, Some(col("a"))),
+            agg(AggregateFunc::Max, Some(col("a"))),
+        ]
+    );
+    assert_eq!(
+        expr("count(a) + 1"),
+        Expr::Binary(
+            BinaryOp::Add,
+            Box::new(agg(AggregateFunc::Count, Some(col("a")))),
+            Box::new(int(1))
+        )
+    );
+    assert_eq!(expr("count()"), agg(AggregateFunc::Count, None));
+    let arity = |name: &str| Error::Sql(format!("wrong number of arguments to function {name}()"));
+    assert_eq!(error("SELECT sum(*) FROM t"), arity("sum"));
+    assert_eq!(error("SELECT sum() FROM t"), arity("sum"));
+    assert_eq!(error("SELECT sum(a, b) FROM t"), arity("sum"));
+    assert_eq!(error("SELECT count(a, b) FROM t"), arity("count"));
+    assert_eq!(error("SELECT max() FROM t"), arity("max"));
+    assert!(expr("NOT count(*)").has_aggregate());
+    assert!(expr("-count(*)").has_aggregate());
+    assert!(expr("a = 1 AND count(*) > 0 OR a").has_aggregate());
+    assert!(expr("a + max(a) * 2").has_aggregate());
+    assert!(!expr("NOT a OR (1 = 2 AND -b + 1 > 0)").has_aggregate());
+    assert_eq!(syntax("SELECT sum(a FROM t"), "near \"FROM\": syntax error");
+}
+
+#[test]
 fn arithmetic_operator_order() {
     let bin = |op, l, r| Expr::Binary(op, Box::new(l), Box::new(r));
     let a = || col("a");

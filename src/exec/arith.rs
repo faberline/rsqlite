@@ -49,6 +49,12 @@ pub(crate) fn negate(value: Value) -> Value {
     }
 }
 
+/// The number that a value gives, as a real. A text or a blob gives the number
+/// at its start, and NULL and text without a number give 0.0.
+pub(crate) fn to_real(value: &Value) -> f64 {
+    number(value).map_or(0.0, |n| n.as_f64())
+}
+
 /// A real result. SQLite gives NULL for a result that is not a number.
 fn real(value: f64) -> Value {
     if value.is_nan() {
