@@ -1,14 +1,15 @@
 //! `SELECT`: nested loops over the tables of `FROM` (a full scan of each),
 //! then a sort and a limit.
 
+use super::aggregate::Accumulator;
 use super::compare::{compare_values, truth};
-use super::expr::{bind, column_name, eval, Bound, Row};
+use super::expr::{bind, bind_with, column_name, eval, AggregateSpec, Bound, Row};
 use super::table::Table;
 use crate::btree::TableCursor;
 use crate::error::{Error, Result};
 use crate::format::decode_record;
 use crate::schema::read_schema;
-use crate::sql::{Expr, JoinKind, OrderTerm, ResultColumn, Select};
+use crate::sql::{AggregateFunc, Expr, JoinKind, OrderTerm, ResultColumn, Select};
 use crate::storage::Pager;
 use crate::value::Value;
 
@@ -43,7 +44,11 @@ fn ordinal(n: usize) -> String {
 }
 
 /// The result columns: their names and their expressions.
-fn result_columns(select: &Select, tables: &[Table]) -> Result<(Vec<String>, Vec<Bound>)> {
+fn result_columns(
+    select: &Select,
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<(Vec<String>, Vec<Bound>)> {
     let mut names = Vec::new();
     let mut exprs = Vec::new();
     for column in &select.columns {
@@ -57,7 +62,7 @@ fn result_columns(select: &Select, tables: &[Table]) -> Result<(Vec<String>, Vec
                 exprs.extend((0..columns.count()).map(Bound::Column));
             }
             ResultColumn::Expr { expr, alias, text } => {
-                let bound = bind(expr, tables)?;
+                let bound = bind_with(expr, tables, aggregates)?;
                 let name = alias.clone().or_else(|| column_name(&bound, tables));
                 names.push(name.unwrap_or_else(|| text.clone()));
                 exprs.push(bound);
@@ -75,6 +80,7 @@ fn sort_key(
     select: &Select,
     tables: &[Table],
     count: usize,
+    aggregates: &mut Option<Vec<AggregateSpec>>,
 ) -> Result<SortKey> {
     match &term.expr {
         // Only an integer whose digits fit in 32 bits is a position. A larger
@@ -108,9 +114,9 @@ fn sort_key(
                     }
                 }
             }
-            Ok(SortKey::Expr(bind(&term.expr, tables)?))
+            Ok(SortKey::Expr(bind_with(&term.expr, tables, aggregates)?))
         }
-        expr => Ok(SortKey::Expr(bind(expr, tables)?)),
+        expr => Ok(SortKey::Expr(bind_with(expr, tables, aggregates)?)),
     }
 }
 
@@ -152,6 +158,93 @@ fn combine(
     Ok(())
 }
 
+/// The state of an aggregate query while its rows are read: one accumulator
+/// for each aggregate call, and the row that the bare columns read.
+struct Group {
+    accumulators: Vec<Accumulator>,
+    /// The only `min` or `max` call, when the query has exactly one: a bare
+    /// column then reads the row of its extreme value.
+    extreme: Option<usize>,
+    /// The rowids and the values of that row. The last row when no `min` or
+    /// `max` call decides it.
+    row: Option<(Vec<i64>, Vec<Value>)>,
+}
+
+impl Group {
+    fn new(specs: &[AggregateSpec]) -> Group {
+        let extremes: Vec<usize> = specs
+            .iter()
+            .enumerate()
+            .filter(|(_, spec)| matches!(spec.func, AggregateFunc::Min | AggregateFunc::Max))
+            .map(|(index, _)| index)
+            .collect();
+        Group {
+            accumulators: specs
+                .iter()
+                .map(|spec| Accumulator::new(spec.func))
+                .collect(),
+            extreme: (extremes.len() == 1).then(|| extremes[0]),
+            row: None,
+        }
+    }
+
+    /// Add one row that the query keeps.
+    fn add(&mut self, specs: &[AggregateSpec], row: &Row) -> Result<()> {
+        let mut extreme_moved = false;
+        for (index, (accumulator, spec)) in self.accumulators.iter_mut().zip(specs).enumerate() {
+            let value = spec.arg.as_ref().map(|arg| eval(arg, row));
+            let moved = accumulator.add(value.as_ref())?;
+            if Some(index) == self.extreme {
+                extreme_moved = moved;
+            }
+        }
+        if self.extreme.is_none() || extreme_moved || self.row.is_none() {
+            self.row = Some((row.rowids.to_vec(), row.values.to_vec()));
+        }
+        Ok(())
+    }
+
+    /// The output row: each result expression, evaluated after its
+    /// aggregate calls are replaced by their results.
+    fn finish(self, exprs: &[Bound]) -> Result<Vec<Value>> {
+        let results = self
+            .accumulators
+            .iter()
+            .map(Accumulator::finish)
+            .collect::<Result<Vec<Value>>>()?;
+        let has_row = self.row.is_some();
+        let (rowids, values) = self.row.unwrap_or_default();
+        let row = Row {
+            rowids: &rowids,
+            values: &values,
+        };
+        Ok(exprs
+            .iter()
+            .map(|expr| eval(&substitute(expr, &results, has_row), &row))
+            .collect())
+    }
+}
+
+/// The expression with each aggregate call replaced by its result. Without a
+/// row, the columns of the group are NULL.
+fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
+    let sub = |inner: &Bound| Box::new(substitute(inner, results, has_row));
+    match bound {
+        Bound::Aggregate(index) => Bound::Literal(results[*index].clone()),
+        Bound::Column(_) | Bound::Rowid(_) if !has_row => Bound::Literal(Value::Null),
+        Bound::Not(inner) => Bound::Not(sub(inner)),
+        Bound::Compare(op, convert, left, right) => {
+            Bound::Compare(*op, *convert, sub(left), sub(right))
+        }
+        Bound::And(left, right) => Bound::And(sub(left), sub(right)),
+        Bound::Or(left, right) => Bound::Or(sub(left), sub(right)),
+        Bound::Binary(op, left, right) => Bound::Binary(*op, sub(left), sub(right)),
+        Bound::Negate(inner) => Bound::Negate(sub(inner)),
+        Bound::BitNot(inner) => Bound::BitNot(sub(inner)),
+        Bound::Literal(_) | Bound::Column(_) | Bound::Rowid(_) => bound.clone(),
+    }
+}
+
 /// Run a `SELECT`.
 pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResult> {
     let mut tables = Vec::new();
@@ -171,7 +264,8 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
         }
     }
     let tables = tables.as_slice();
-    let (columns, exprs) = result_columns(select, tables)?;
+    let mut aggregates = Some(Vec::new());
+    let (columns, exprs) = result_columns(select, tables, &mut aggregates)?;
     // The condition of each `ON`, then `WHERE`: all of them must hold.
     let mut conditions = Vec::new();
     if let Some(from) = &select.from {
@@ -189,8 +283,18 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
         .reduce(|left, right| Bound::And(Box::new(left), Box::new(right)));
     let mut keys = Vec::new();
     for (position, term) in select.order_by.iter().enumerate() {
-        keys.push(sort_key(position, term, select, tables, exprs.len())?);
+        keys.push(sort_key(
+            position,
+            term,
+            select,
+            tables,
+            exprs.len(),
+            &mut aggregates,
+        )?);
     }
+
+    let specs = aggregates.unwrap_or_default();
+    let mut group = Group::new(&specs);
 
     // Each kept row: its sort values, then its result values.
     let mut kept: Vec<(Vec<Value>, Vec<Value>)> = Vec::new();
@@ -200,6 +304,9 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
             .is_some_and(|f| truth(&eval(f, row)) != Some(true))
         {
             return Ok(());
+        }
+        if !specs.is_empty() {
+            return group.add(&specs, row);
         }
         let output: Vec<Value> = exprs.iter().map(|expr| eval(expr, row)).collect();
         let sort_values = keys.iter().map(|key| match key {
@@ -214,6 +321,10 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
         .map(|table| read_rows(pager, table))
         .collect::<Result<_>>()?;
     for_each_combination(&sources, &mut keep)?;
+    // An aggregate query gives exactly one row, with no sort.
+    if !specs.is_empty() {
+        kept.push((Vec::new(), group.finish(&exprs)?));
+    }
 
     // The sort is stable: rows with equal keys stay in loop order.
     kept.sort_by(|(left, _), (right, _)| {
@@ -238,6 +349,7 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sql::{BinaryOp, CompareOp};
     use crate::{Database, Error, MemStorage};
 
     #[test]
@@ -394,6 +506,200 @@ mod tests {
         assert_eq!(
             sql("SELECT * FROM a LEFT JOIN b ON a.id = b.aid"),
             Error::Unsupported("LEFT JOIN".into())
+        );
+    }
+
+    fn aggregate_call() -> Expr {
+        Expr::Aggregate {
+            func: AggregateFunc::Count,
+            arg: None,
+        }
+    }
+
+    /// Bind `expr` with its aggregate calls, and replace the calls by `results`.
+    fn replaced(expr: &Expr, results: &[Value]) -> Value {
+        let mut specs = Some(Vec::new());
+        let bound = bind_with(expr, &[], &mut specs).unwrap();
+        let row = Row {
+            rowids: &[],
+            values: &[],
+        };
+        eval(&substitute(&bound, results, true), &row)
+    }
+
+    #[test]
+    fn the_aggregates_of_each_operator_read_their_results() {
+        let results = [Value::Integer(3), Value::Integer(0)];
+        let agg = aggregate_call;
+        let not = |e: Expr| Expr::Not(Box::new(e));
+        let bin = |op: BinaryOp, l: Expr, r: Expr| Expr::Binary(op, Box::new(l), Box::new(r));
+        let eq = |l: Expr, r: Expr| Expr::Compare(CompareOp::Eq, Box::new(l), Box::new(r));
+        let one = || Expr::Literal(Value::Integer(1));
+        let check = |expr: Expr, want: i64| {
+            assert_eq!(replaced(&expr, &results), Value::Integer(want), "{expr:?}");
+        };
+        check(bin(BinaryOp::Add, agg(), one()), 4);
+        check(eq(agg(), Expr::Literal(Value::Integer(3))), 1);
+        check(
+            Expr::And(
+                Box::new(eq(agg(), Expr::Literal(Value::Integer(3)))),
+                Box::new(one()),
+            ),
+            1,
+        );
+        check(
+            Expr::Or(
+                Box::new(eq(agg(), Expr::Literal(Value::Integer(9)))),
+                Box::new(one()),
+            ),
+            1,
+        );
+        check(not(agg()), 0);
+        check(Expr::Negate(Box::new(agg())), -3);
+        check(Expr::BitNot(Box::new(agg())), -4);
+    }
+
+    #[test]
+    fn the_columns_of_a_group_without_a_row_are_null() {
+        let null = Bound::Literal(Value::Null);
+        assert_eq!(substitute(&Bound::Column(0), &[], false), null);
+        assert_eq!(substitute(&Bound::Rowid(0), &[], false), null);
+        assert_eq!(substitute(&Bound::Column(2), &[], true), Bound::Column(2));
+    }
+
+    #[test]
+    fn an_aggregate_query_gives_one_row_for_an_empty_table() {
+        let mut db = database("CREATE TABLE t(a, b)");
+        assert_eq!(
+            rows(&mut db, "SELECT count(*), count(a), sum(a), total(a), avg(a), min(a), max(a), a, rowid FROM t"),
+            vec![vec![
+                Value::Integer(0),
+                Value::Integer(0),
+                Value::Null,
+                Value::Real(0.0),
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::Null,
+            ]]
+        );
+        assert_eq!(
+            rows(&mut db, "SELECT count(*) FROM t WHERE a = 1"),
+            vec![vec![Value::Integer(0)]]
+        );
+        assert_eq!(
+            rows(&mut db, "SELECT count(*) FROM t LIMIT 0"),
+            Vec::<Vec<Value>>::new()
+        );
+        assert_eq!(
+            rows(&mut db, "SELECT count(*) FROM t ORDER BY 1"),
+            vec![vec![Value::Integer(0)]]
+        );
+    }
+
+    #[test]
+    fn the_aggregates_of_some_rows() {
+        let mut db =
+            database("CREATE TABLE t(a, b); INSERT INTO t VALUES (1, 'x'), (NULL, 'y'), (3, 'z');");
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT count(*), count(a), sum(a), total(a), avg(a), min(b), max(b) FROM t"
+            ),
+            vec![vec![
+                Value::Integer(3),
+                Value::Integer(2),
+                Value::Integer(4),
+                Value::Real(4.0),
+                Value::Real(2.0),
+                Value::Text("x".into()),
+                Value::Text("z".into()),
+            ]]
+        );
+        // A bare column next to `min` or `max` reads the row of that value.
+        assert_eq!(
+            rows(&mut db, "SELECT b, min(a) FROM t"),
+            vec![vec![Value::Text("x".into()), Value::Integer(1)]]
+        );
+        assert_eq!(
+            rows(&mut db, "SELECT b, max(a) FROM t"),
+            vec![vec![Value::Text("z".into()), Value::Integer(3)]]
+        );
+        // Without `min` or `max`, a bare column reads the last row.
+        assert_eq!(
+            rows(&mut db, "SELECT b, count(*) FROM t"),
+            vec![vec![Value::Text("z".into()), Value::Integer(3)]]
+        );
+        assert_eq!(
+            rows(&mut db, "SELECT rowid, count(*) FROM t"),
+            vec![vec![Value::Integer(3), Value::Integer(3)]]
+        );
+        // `min` and `max` both in the list: the last row decides the bare column.
+        assert_eq!(
+            rows(&mut db, "SELECT b, min(a), max(a) FROM t"),
+            vec![vec![
+                Value::Text("z".into()),
+                Value::Integer(1),
+                Value::Integer(3)
+            ]]
+        );
+        assert_eq!(
+            rows(&mut db, "SELECT count(*) + 1, sum(a) * 2, -min(a), NOT count(*), count(*) = 3 AND max(a) = 3, ~count(*) FROM t"),
+            vec![vec![
+                Value::Integer(4),
+                Value::Integer(8),
+                Value::Integer(-1),
+                Value::Integer(0),
+                Value::Integer(1),
+                Value::Integer(-4),
+            ]]
+        );
+        assert_eq!(
+            rows(&mut db, "SELECT count(*) FROM t LIMIT 1 OFFSET 1"),
+            Vec::<Vec<Value>>::new()
+        );
+        assert_eq!(
+            rows(&mut db, "SELECT count(*), sum(a) FROM t WHERE a > 1"),
+            vec![vec![Value::Integer(1), Value::Integer(3)]]
+        );
+        assert_eq!(
+            rows(&mut db, "SELECT count(*) FROM t ORDER BY a"),
+            vec![vec![Value::Integer(3)]]
+        );
+    }
+
+    #[test]
+    fn the_names_of_the_aggregate_columns() {
+        let mut db = database("CREATE TABLE t(a); INSERT INTO t VALUES (1);");
+        let result = db
+            .query("SELECT count(*), sum( a ), max(a) AS m FROM t")
+            .unwrap();
+        assert_eq!(result.columns, vec!["count(*)", "sum( a )", "m"]);
+    }
+
+    #[test]
+    fn the_errors_of_the_aggregates() {
+        let mut db =
+            database("CREATE TABLE t(a); INSERT INTO t VALUES (9223372036854775807), (1);");
+        assert_eq!(
+            db.query("SELECT sum(a) FROM t").unwrap_err(),
+            Error::Sql("integer overflow".into())
+        );
+        assert_eq!(
+            rows(&mut db, "SELECT total(a), avg(a) FROM t"),
+            vec![vec![
+                Value::Real(9223372036854775808.0),
+                Value::Real(4611686018427387904.0)
+            ]]
+        );
+        assert_eq!(
+            db.query("SELECT a FROM t WHERE count(*) > 1").unwrap_err(),
+            Error::Sql("misuse of aggregate function count()".into())
+        );
+        assert_eq!(
+            db.query("SELECT count(count(*)) FROM t").unwrap_err(),
+            Error::Sql("misuse of aggregate function count()".into())
         );
     }
 }

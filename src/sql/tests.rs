@@ -578,3 +578,53 @@ fn several_statements() {
     assert!(parse_statement("BEGIN; nonsense", next).is_err());
     assert_eq!(parse_statement("BEGIN;", 6).unwrap(), None);
 }
+
+fn aggregate(func: AggregateFunc, arg: Option<Expr>) -> Expr {
+    Expr::Aggregate {
+        func,
+        arg: arg.map(Box::new),
+    }
+}
+
+fn column_a() -> Expr {
+    Expr::Column {
+        table: None,
+        name: "a".into(),
+    }
+}
+
+#[test]
+fn aggregate_calls_parse() {
+    let items =
+        select("SELECT count(*), count(a), SUM(a), total(a), avg(a), min(a), MAX(a) FROM t")
+            .columns;
+    let exprs: Vec<Expr> = items
+        .into_iter()
+        .map(|item| match item {
+            ResultColumn::Expr { expr, .. } => expr,
+            ResultColumn::Star => panic!("a star"),
+        })
+        .collect();
+    let a = column_a;
+    assert_eq!(
+        exprs,
+        vec![
+            aggregate(AggregateFunc::Count, None),
+            aggregate(AggregateFunc::Count, Some(a())),
+            aggregate(AggregateFunc::Sum, Some(a())),
+            aggregate(AggregateFunc::Total, Some(a())),
+            aggregate(AggregateFunc::Avg, Some(a())),
+            aggregate(AggregateFunc::Min, Some(a())),
+            aggregate(AggregateFunc::Max, Some(a())),
+        ]
+    );
+    assert_eq!(
+        expr("count(a) + 1"),
+        Expr::Binary(
+            BinaryOp::Add,
+            Box::new(aggregate(AggregateFunc::Count, Some(a()))),
+            Box::new(Expr::Literal(Value::Integer(1)))
+        )
+    );
+    assert_eq!(expr("count()"), aggregate(AggregateFunc::Count, None));
+}

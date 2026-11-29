@@ -34,6 +34,36 @@ pub enum Expr {
     Negate(Box<Expr>),
     /// `~expr`.
     BitNot(Box<Expr>),
+    /// `func(arg)`, or `count(*)` when `arg` is `None`.
+    Aggregate {
+        func: AggregateFunc,
+        arg: Option<Box<Expr>>,
+    },
+}
+
+/// An aggregate function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AggregateFunc {
+    Count,
+    Sum,
+    Total,
+    Avg,
+    Min,
+    Max,
+}
+
+impl AggregateFunc {
+    /// The name of the function, in lower case.
+    pub fn name(self) -> &'static str {
+        match self {
+            AggregateFunc::Count => "count",
+            AggregateFunc::Sum => "sum",
+            AggregateFunc::Total => "total",
+            AggregateFunc::Avg => "avg",
+            AggregateFunc::Min => "min",
+            AggregateFunc::Max => "max",
+        }
+    }
 }
 
 /// A comparison operator. `Is` and `IsNot` compare NULL as a value.

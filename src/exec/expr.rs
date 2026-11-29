@@ -9,7 +9,7 @@ use super::arith::{arith, bit_not, negate};
 use super::compare::{and, compare, conversion, from_truth, or, truth, Conversion};
 use super::table::{Column, Table};
 use crate::error::{Error, Result};
-use crate::sql::{Affinity, BinaryOp, CompareOp, Expr};
+use crate::sql::{Affinity, AggregateFunc, BinaryOp, CompareOp, Expr};
 use crate::value::Value;
 
 /// The names that mean the rowid when no column has that name.
@@ -30,6 +30,15 @@ pub(crate) enum Bound {
     Binary(BinaryOp, Box<Bound>, Box<Bound>),
     Negate(Box<Bound>),
     BitNot(Box<Bound>),
+    /// The result of the aggregate call with this index in the `SELECT`.
+    Aggregate(usize),
+}
+
+/// An aggregate call of a `SELECT`, with its argument bound to the columns.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AggregateSpec {
+    pub(crate) func: AggregateFunc,
+    pub(crate) arg: Option<Bound>,
 }
 
 /// One row of the tables of a `FROM` clause: the rowid of each table, and
@@ -67,41 +76,71 @@ pub(crate) fn column_at(tables: &[Table], index: usize) -> &Column {
 }
 
 /// Bind the names in `expr` to the columns of `tables`. An empty list is a
-/// `SELECT` without `FROM`, which has no columns.
+/// `SELECT` without `FROM`, which has no columns. An aggregate call is an
+/// error here.
 pub(crate) fn bind(expr: &Expr, tables: &[Table]) -> Result<Bound> {
-    let pair = |left: &Expr, right: &Expr| -> Result<(Box<Bound>, Box<Bound>)> {
-        Ok((
-            Box::new(bind(left, tables)?),
-            Box::new(bind(right, tables)?),
-        ))
-    };
+    bind_with(expr, tables, &mut None)
+}
+
+/// Bind the names in `expr`. An aggregate call is added to `aggregates`, and
+/// the bound expression reads its result. With `None` an aggregate call is an
+/// error: the clause does not allow one.
+pub(crate) fn bind_with(
+    expr: &Expr,
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<Bound> {
     Ok(match expr {
         Expr::Literal(value) => Bound::Literal(value.clone()),
         Expr::Column {
             table: qualifier,
             name,
         } => resolve(qualifier, name, tables)?,
-        Expr::Not(inner) => Bound::Not(Box::new(bind(inner, tables)?)),
+        Expr::Not(inner) => Bound::Not(Box::new(bind_with(inner, tables, aggregates)?)),
         Expr::Compare(op, left, right) => {
-            let (left, right) = pair(left, right)?;
+            let (left, right) = bind_pair(left, right, tables, aggregates)?;
             let convert = conversion(affinity(&left, tables), affinity(&right, tables));
             Bound::Compare(*op, convert, left, right)
         }
         Expr::And(left, right) => {
-            let (left, right) = pair(left, right)?;
+            let (left, right) = bind_pair(left, right, tables, aggregates)?;
             Bound::And(left, right)
         }
         Expr::Or(left, right) => {
-            let (left, right) = pair(left, right)?;
+            let (left, right) = bind_pair(left, right, tables, aggregates)?;
             Bound::Or(left, right)
         }
         Expr::Binary(op, left, right) => {
-            let (left, right) = pair(left, right)?;
+            let (left, right) = bind_pair(left, right, tables, aggregates)?;
             Bound::Binary(*op, left, right)
         }
-        Expr::Negate(inner) => Bound::Negate(Box::new(bind(inner, tables)?)),
-        Expr::BitNot(inner) => Bound::BitNot(Box::new(bind(inner, tables)?)),
+        Expr::Negate(inner) => Bound::Negate(Box::new(bind_with(inner, tables, aggregates)?)),
+        Expr::BitNot(inner) => Bound::BitNot(Box::new(bind_with(inner, tables, aggregates)?)),
+        Expr::Aggregate { func, arg } => {
+            let Some(specs) = aggregates.as_mut() else {
+                let name = func.name();
+                return Err(Error::Sql(format!("misuse of aggregate function {name}()")));
+            };
+            // The argument of an aggregate has no aggregate in it.
+            let arg = arg
+                .as_deref()
+                .map(|arg| bind_with(arg, tables, &mut None))
+                .transpose()?;
+            specs.push(AggregateSpec { func: *func, arg });
+            Bound::Aggregate(specs.len() - 1)
+        }
     })
+}
+
+fn bind_pair(
+    left: &Expr,
+    right: &Expr,
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<(Box<Bound>, Box<Bound>)> {
+    let left = Box::new(bind_with(left, tables, aggregates)?);
+    let right = Box::new(bind_with(right, tables, aggregates)?);
+    Ok((left, right))
 }
 
 /// Find the column that `qualifier.name` (or `name`) means.
@@ -178,6 +217,8 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Value {
         Bound::Binary(op, left, right) => arith(*op, eval(left, row), eval(right, row)),
         Bound::Negate(inner) => negate(eval(inner, row)),
         Bound::BitNot(inner) => bit_not(eval(inner, row)),
+        // The executor replaces each aggregate by its result before this.
+        Bound::Aggregate(_) => Value::Null,
     }
 }
 
@@ -357,5 +398,32 @@ mod tests {
             values: &[Value::Null, Value::Null, Value::Null, Value::Integer(5)],
         };
         assert_eq!(eval(&Bound::Column(3), &row), Value::Integer(5));
+    }
+
+    #[test]
+    fn an_aggregate_is_an_error_unless_the_clause_allows_it() {
+        let t = table("CREATE TABLE t(a)");
+        let tables = std::slice::from_ref(&t);
+        let misuse = |text: &str| Error::Sql(format!("misuse of aggregate function {text}()"));
+        assert_eq!(
+            bind(&expr("count(*)"), tables).unwrap_err(),
+            misuse("count")
+        );
+        assert_eq!(
+            bind(&expr("1 + sum(a)"), tables).unwrap_err(),
+            misuse("sum")
+        );
+        // An aggregate that is not replaced by its result is NULL.
+        let row = Row {
+            rowids: &[],
+            values: &[],
+        };
+        assert_eq!(eval(&Bound::Aggregate(0), &row), Value::Null);
+        let mut specs = Some(Vec::new());
+        let bound = bind_with(&expr("max(a) + 1"), tables, &mut specs).unwrap();
+        assert!(matches!(bound, Bound::Binary(_, _, _)));
+        assert_eq!(specs.unwrap().len(), 1);
+        let nested = bind_with(&expr("max(count(a))"), tables, &mut Some(Vec::new()));
+        assert_eq!(nested.unwrap_err(), misuse("count"));
     }
 }

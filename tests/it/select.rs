@@ -32,7 +32,7 @@ const COLUMNS: [&str; 7] = ["id", "i", "r", "t", "b", "n", "x"];
 
 /// A database with the table `kinds`. Each value is in each column, next to
 /// different values in the other columns.
-fn kinds_db(dir: &TempDir) -> PathBuf {
+pub fn kinds_db(dir: &TempDir) -> PathBuf {
     let db = dir.file("kinds.db");
     let mut script = String::from(
         "CREATE TABLE kinds(id INTEGER PRIMARY KEY, i INTEGER, r REAL, t TEXT, b BLOB, \

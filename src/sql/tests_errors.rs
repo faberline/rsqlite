@@ -112,7 +112,17 @@ fn features_that_are_not_supported() {
         ("SELECT a FROM t WINDOW w AS ()", "a window definition"),
         ("SELECT 1 UNION SELECT 2", "a compound SELECT"),
         ("SELECT DISTINCT a FROM t", "SELECT DISTINCT"),
-        ("SELECT count(*) FROM t", "the function count()"),
+        ("SELECT abs(a) FROM t", "the function abs()"),
+        (
+            "SELECT count(DISTINCT a) FROM t",
+            "DISTINCT in an aggregate call",
+        ),
+        (
+            "SELECT sum(DISTINCT a) FROM t",
+            "DISTINCT in an aggregate call",
+        ),
+        ("SELECT min(a, b) FROM t", "the function min()"),
+        ("SELECT max(a, b) FROM t", "the function max()"),
         ("SELECT a FROM t WHERE a IN (SELECT 1)", "the operator IN"),
         ("SELECT (SELECT 1)", "a subquery"),
         ("SELECT a FROM t WHERE a LIKE 'x%'", "the operator LIKE"),
@@ -330,4 +340,16 @@ fn statements_that_are_not_supported() {
         unsupported("CREATE TABLE main.t(a)"),
         "a schema name before a table name"
     );
+}
+
+#[test]
+fn aggregate_calls_with_the_wrong_arguments() {
+    let wrong = |name: &str| Error::Sql(format!("wrong number of arguments to function {name}()"));
+    assert_eq!(parse("SELECT sum(*) FROM t").unwrap_err(), wrong("sum"));
+    assert_eq!(parse("SELECT sum() FROM t").unwrap_err(), wrong("sum"));
+    assert_eq!(
+        parse("SELECT Total(a, b) FROM t").unwrap_err(),
+        wrong("total")
+    );
+    assert_eq!(parse("SELECT avg(a, b) FROM t").unwrap_err(), wrong("avg"));
 }
