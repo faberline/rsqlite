@@ -644,3 +644,92 @@ fn distinct_and_all_together_are_a_syntax_error() {
         Error::Syntax(_)
     ));
 }
+
+fn text(s: &str) -> Expr {
+    Expr::Literal(Value::Text(s.into()))
+}
+
+fn pat(op: PatternOp, negated: bool, value: Expr, pattern: Expr, escape: Option<Expr>) -> Expr {
+    Expr::Pattern {
+        op,
+        negated,
+        value: Box::new(value),
+        pattern: Box::new(pattern),
+        escape: escape.map(Box::new),
+    }
+}
+
+#[test]
+fn pattern_operators() {
+    let like =
+        |negated, value, pattern, escape| pat(PatternOp::Like, negated, value, pattern, escape);
+    let glob = |negated, value, pattern| pat(PatternOp::Glob, negated, value, pattern, None);
+    assert_eq!(expr("a LIKE 'x%'"), like(false, col("a"), text("x%"), None));
+    assert_eq!(expr("a like 'x%'"), like(false, col("a"), text("x%"), None));
+    assert_eq!(
+        expr("a NOT LIKE 'x%'"),
+        like(true, col("a"), text("x%"), None)
+    );
+    assert_eq!(
+        expr("a LIKE 'x' ESCAPE '!'"),
+        like(false, col("a"), text("x"), Some(text("!")))
+    );
+    assert_eq!(
+        expr("a NOT LIKE 'x' ESCAPE '!'"),
+        like(true, col("a"), text("x"), Some(text("!")))
+    );
+    assert_eq!(expr("a GLOB 'x*'"), glob(false, col("a"), text("x*")));
+    assert_eq!(expr("a NOT GLOB 'x*'"), glob(true, col("a"), text("x*")));
+    // The operators have the level of `=`, and go from left to right.
+    assert_eq!(
+        expr("a LIKE 'x' = 1"),
+        cmp(
+            CompareOp::Eq,
+            like(false, col("a"), text("x"), None),
+            int(1)
+        )
+    );
+    assert_eq!(
+        expr("NOT a LIKE 'x'"),
+        Expr::Not(Box::new(like(false, col("a"), text("x"), None)))
+    );
+    assert_eq!(
+        expr("a + 1 LIKE 'x'"),
+        like(
+            false,
+            Expr::Binary(BinaryOp::Add, Box::new(col("a")), Box::new(int(1))),
+            text("x"),
+            None
+        )
+    );
+    assert_eq!(
+        expr("a LIKE 'x' || 'y'"),
+        like(
+            false,
+            col("a"),
+            Expr::Binary(BinaryOp::Concat, Box::new(text("x")), Box::new(text("y"))),
+            None
+        )
+    );
+    assert_eq!(
+        expr("a LIKE 'x' AND b"),
+        Expr::And(
+            Box::new(like(false, col("a"), text("x"), None)),
+            Box::new(col("b"))
+        )
+    );
+}
+
+#[test]
+fn pattern_operators_with_a_missing_operand_are_syntax_errors() {
+    assert_eq!(syntax("SELECT 1 WHERE a LIKE"), "incomplete input");
+    assert_eq!(syntax("SELECT 1 WHERE a NOT LIKE"), "incomplete input");
+    assert_eq!(
+        syntax("SELECT 1 WHERE a LIKE 'x' ESCAPE"),
+        "incomplete input"
+    );
+    assert_eq!(
+        syntax("SELECT 1 WHERE a GLOB 'x' ESCAPE 'y'"),
+        "near \"ESCAPE\": syntax error"
+    );
+}

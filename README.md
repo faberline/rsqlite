@@ -59,6 +59,12 @@ A statement text can have more than one statement, with `;` between them.
     `IS NULL`, `IS NOT NULL`, `AND`, `OR`, `NOT` and parentheses. The
     comparison of values of different types and the column affinity rules
     are the rules of the reference version.
+  - `LIKE` and `GLOB`, also with `NOT`, in every expression. `LIKE` has
+    `ESCAPE` with a constant of one character. `LIKE` ignores the case of
+    ASCII letters only; `GLOB` is case-sensitive and has `*`, `?`, `[...]`
+    and `[^...]`. The results are the results of the reference version, also
+    for NULL, numbers and blobs (they are used as text). `ESCAPE` with an
+    expression that is not a constant gives the error "unsupported".
   - Operators in result columns, `WHERE`, `ORDER BY`, `UPDATE ... SET` and
     `INSERT ... VALUES`: `+`, `-`, `*`, `/`, `%`, `||`, `&`, `|`, `<<`, `>>`,
     and the prefix signs `-`, `+` and `~`, in the order and with the results
@@ -94,7 +100,7 @@ for each line. The number is the issue that adds the feature.
 - `LEFT JOIN` ([#53](https://github.com/faberline/rsqlite/issues/53)).
 - `GROUP BY`, `HAVING`, and `DISTINCT` in an aggregate function
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
-- `LIKE`, `GLOB`, `IN`, `BETWEEN`, `CASE`, `CAST`, bound parameters, all
+- `IN`, `BETWEEN`, `CASE`, `CAST`, bound parameters, all
   functions, `CHECK`, `COLLATE` and a default that is an expression
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - The write-ahead log and `PRAGMA`
