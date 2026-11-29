@@ -220,7 +220,7 @@ fn the_mvp_differential_suite() {
 fn each_unsupported_statement_says_so() {
     let twins = Twins::new("mvp-unsupported", SETUP);
     let statements = [
-        "SELECT * FROM users LEFT JOIN plain",
+        "SELECT * FROM users LEFT JOIN plain ON 1",
         "SELECT count(*) FROM users",
         "SELECT name FROM users GROUP BY name",
         "SELECT DISTINCT name FROM users",

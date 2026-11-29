@@ -48,7 +48,7 @@ fn an_sql_error_and_a_wrong_use() {
     // A statement with an error makes no file.
     assert!(!db.exists());
 
-    let (code, _, err) = rsqlite(&[path(&db), "SELECT 1 FROM a LEFT JOIN b"]);
+    let (code, _, err) = rsqlite(&[path(&db), "SELECT 1 FROM a LEFT JOIN b ON 1"]);
     assert_eq!((code, err.as_str()), (1, "Error: unsupported: LEFT JOIN\n"));
 
     for args in [&[][..], &[path(&db)], &[path(&db), "SELECT 1", "x"]] {

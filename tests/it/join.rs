@@ -61,8 +61,8 @@ fn three_tables() {
     same(
         &db,
         &[
-            "SELECT a.id, b.v, c.w FROM a, b, c WHERE a.id = b.aid AND b.aid = c.aid",
-            "SELECT * FROM a JOIN b ON a.id = b.aid JOIN c ON c.aid = b.aid",
+            "SELECT a.id, b.v, c.w FROM a, b, c WHERE a.id = b.aid AND b.aid = c.aid ORDER BY 1, 2, 3",
+            "SELECT * FROM a JOIN b ON a.id = b.aid JOIN c ON c.aid = b.aid ORDER BY 1, 2, 3, 4, 5, 6, 7, 8",
         ],
     );
 }
@@ -104,7 +104,7 @@ fn null_never_equals_null() {
         &[
             "SELECT a.id, b.v FROM a JOIN b ON a.n = b.aid",
             "SELECT * FROM b x JOIN b y ON x.aid = y.aid",
-            "SELECT * FROM b, c WHERE b.aid = c.aid",
+            "SELECT * FROM b, c WHERE b.aid = c.aid ORDER BY 1, 2, 3, 4, 5",
         ],
     );
 }
