@@ -297,10 +297,10 @@ fn a_merge_that_fits_keeps_the_right_sibling_page() {
 }
 
 #[test]
-fn a_merge_that_fits_redirects_the_pointer_of_the_right_sibling() {
-    // Page 4 is the empty child in the middle. Its left sibling (page 3)
-    // stays, so the pointer of page 4 moves to page 3 and the cell between
-    // them goes. The merged page is page 3.
+fn a_merge_that_fits_with_an_empty_middle_child_keeps_the_right_sibling() {
+    // Page 4 is the empty child in the middle, and it is the left page of the
+    // merge. The right sibling (page 5) stays and takes the merged cells, so
+    // the root keeps `right_child` 5, and the cell of page 4 goes.
     let mut pager = pager(vec![
         IndexPage::Interior {
             cells: vec![cell(&small(10, 1), 3), cell(&small(20, 1), 4)],
@@ -315,9 +315,45 @@ fn a_merge_that_fits_redirects_the_pointer_of_the_right_sibling() {
         keys(&mut pager, 2),
         [small(5, 1), small(10, 1), small(20, 1), small(30, 1)]
     );
-    let root = cells_of(parse(&mut pager, 2));
-    assert_eq!(root.len(), 1);
-    assert_eq!(root[0].left_child, 3);
+    match parse(&mut pager, 2) {
+        IndexPage::Interior { cells, right_child } => {
+            assert_eq!(cells.len(), 1);
+            assert_eq!(cells[0].left_child, 3);
+            assert_eq!(right_child, 5);
+        }
+        IndexPage::Leaf(_) => panic!("the root is a leaf"),
+    }
+    assert_eq!(cells_of(parse(&mut pager, 5)).len(), 2);
+    assert_eq!(pager.header().freelist_pages, 1);
+}
+
+#[test]
+fn a_merge_that_fits_with_an_empty_right_child_keeps_the_left_sibling() {
+    // Page 5 is the empty right_child. Its left sibling (page 4) stays and
+    // takes the merged cells, so the root's `right_child` moves to page 4.
+    let mut pager = pager(vec![
+        IndexPage::Interior {
+            cells: vec![cell(&small(10, 1), 3), cell(&small(20, 1), 4)],
+            right_child: 5,
+        },
+        IndexPage::Leaf(vec![cell(&small(5, 1), 0)]),
+        IndexPage::Leaf(vec![cell(&small(15, 1), 0)]),
+        IndexPage::Leaf(vec![cell(&small(30, 1), 0)]),
+    ]);
+    assert!(delete_index_key(&mut pager, 2, &small(30, 1)).unwrap());
+    assert_eq!(
+        keys(&mut pager, 2),
+        [small(5, 1), small(10, 1), small(15, 1), small(20, 1)]
+    );
+    match parse(&mut pager, 2) {
+        IndexPage::Interior { cells, right_child } => {
+            assert_eq!(cells.len(), 1);
+            assert_eq!(cells[0].left_child, 3);
+            assert_eq!(right_child, 4);
+        }
+        IndexPage::Leaf(_) => panic!("the root is a leaf"),
+    }
+    assert_eq!(cells_of(parse(&mut pager, 4)).len(), 2);
     assert_eq!(pager.header().freelist_pages, 1);
 }
 
@@ -416,6 +452,48 @@ fn an_interior_page_that_is_full_is_divided_when_a_larger_cell_replaces_a_cell()
 }
 
 #[test]
+fn an_interior_right_child_that_is_full_is_divided_and_the_root_takes_the_middle() {
+    // The same full page as above, but it is the right_child of the root.
+    // Deleting `b(2)` divides it, so the root takes the middle cell as a
+    // new cell after its one cell, and the new right part is its pointer.
+    let mut pages = vec![
+        IndexPage::Interior {
+            cells: vec![cell(&[Value::Text("a".into()), Value::Integer(1)], 4)],
+            right_child: 3,
+        },
+        IndexPage::Interior {
+            cells: (0..38).map(|j| cell(&b(2 * j + 2), 5 + j as u32)).collect(),
+            right_child: 43,
+        },
+        IndexPage::Leaf(vec![cell(&small(5, 1), 0)]),
+        IndexPage::Leaf(vec![cell(&a80(1), 0), cell(&a80(2), 0)]),
+    ];
+    for j in 1..38 {
+        pages.push(IndexPage::Leaf(vec![cell(&b(2 * j + 1), 0)]));
+    }
+    pages.push(IndexPage::Leaf(vec![cell(&b(79), 0)]));
+    let mut pager = pager(pages);
+    let mut want: Vec<Vec<Value>> = vec![
+        small(5, 1),
+        vec![Value::Text("a".into()), Value::Integer(1)],
+    ];
+    want.extend([a80(1), a80(2)]);
+    want.extend((1..=38).map(|j| b(2 * j)));
+    want.extend((1..38).map(|j| b(2 * j + 1)));
+    want.push(b(79));
+    want.sort_by(|x, y| compare_keys(x, y));
+    assert_eq!(keys(&mut pager, 2), want);
+    let pages_before = pager.page_count();
+
+    assert!(delete_index_key(&mut pager, 2, &b(2)).unwrap());
+
+    assert_eq!(pager.page_count(), pages_before + 1);
+    assert_eq!(cells_of(parse(&mut pager, 2)).len(), 2);
+    want.retain(|key| *key != b(2));
+    assert_eq!(keys(&mut pager, 2), want);
+}
+
+#[test]
 fn a_cycle_of_index_pages_is_corrupt_for_a_key_that_is_not_in_it() {
     let key = encode_record(&[Value::Integer(5), Value::Integer(1)]);
     let cycle = IndexPage::Interior {
@@ -473,6 +551,26 @@ fn an_interior_page_without_entries_is_corrupt() {
         IndexPage::Leaf(vec![cell(&small(5, 1), 0)]),
     ]);
     let result = delete_index_key(&mut pager, 2, &small(5, 1));
+    assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
+}
+
+#[test]
+fn an_interior_page_without_entries_below_a_replaced_entry_is_corrupt() {
+    // The entry of the root is replaced by the last entry below page 3. That
+    // page has no cell, and its only child is the leaf 5 that gives the entry.
+    let mut pager = pager(vec![
+        IndexPage::Interior {
+            cells: vec![cell(&small(1, 1), 3)],
+            right_child: 4,
+        },
+        IndexPage::Interior {
+            cells: Vec::new(),
+            right_child: 5,
+        },
+        IndexPage::Leaf(vec![cell(&small(9, 9), 0)]),
+        IndexPage::Leaf(vec![cell(&small(0, 1), 0)]),
+    ]);
+    let result = delete_index_key(&mut pager, 2, &small(1, 1));
     assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
 }
 

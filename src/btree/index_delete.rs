@@ -139,15 +139,12 @@ fn merge(
         (left_no, right_no)
     };
     if let Some(bytes) = merged.encode(keep, size, usable) {
-        // The merged page is written to the page that stays. The pointer
-        // after the removed cell must point to it: the pointer of the right
-        // sibling is redirected to the left page when the left page stays.
+        // The merged page is written to the page that stays. When the empty
+        // child is the right_child, the left page stays and it becomes the
+        // right_child of this page. Otherwise the pointer after the removed
+        // cell already names the page that stays.
         if !empty_is_left {
-            let pointer = match cells.get_mut(sep_at + 1) {
-                Some(cell) => &mut cell.left_child,
-                None => &mut *right_child,
-            };
-            *pointer = keep;
+            *right_child = keep;
         }
         pager.write_page(keep, bytes)?;
         pager.free_page(free)?;
