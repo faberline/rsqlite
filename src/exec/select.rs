@@ -254,6 +254,33 @@ fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
             value: sub(value),
             pattern: sub(pattern),
         },
+        Bound::InList(convert, negated, value, items) => Bound::InList(
+            *convert,
+            *negated,
+            sub(value),
+            items
+                .iter()
+                .map(|item| substitute(item, results, has_row))
+                .collect(),
+        ),
+        Bound::Case {
+            base,
+            branches,
+            otherwise,
+        } => Bound::Case {
+            base: base.as_deref().map(sub),
+            branches: branches
+                .iter()
+                .map(|(convert, when, then)| {
+                    (
+                        *convert,
+                        substitute(when, results, has_row),
+                        substitute(then, results, has_row),
+                    )
+                })
+                .collect(),
+            otherwise: otherwise.as_deref().map(sub),
+        },
         Bound::Literal(_) | Bound::Column(_) | Bound::Rowid(_) => bound.clone(),
     }
 }
@@ -608,6 +635,51 @@ mod tests {
         assert_eq!(substitute(&Bound::Column(0), &[], false), null);
         assert_eq!(substitute(&Bound::Rowid(0), &[], false), null);
         assert_eq!(substitute(&Bound::Column(2), &[], true), Bound::Column(2));
+    }
+
+    #[test]
+    fn in_list_and_case_take_the_result_of_an_aggregate() {
+        use super::super::compare::Conversion;
+        let results = [Value::Integer(7), Value::Integer(8)];
+        let in_list = Bound::InList(
+            Conversion::None,
+            false,
+            Box::new(Bound::Aggregate(0)),
+            vec![Bound::Aggregate(1), Bound::Literal(Value::Integer(2))],
+        );
+        assert_eq!(
+            substitute(&in_list, &results, false),
+            Bound::InList(
+                Conversion::None,
+                false,
+                Box::new(Bound::Literal(Value::Integer(7))),
+                vec![
+                    Bound::Literal(Value::Integer(8)),
+                    Bound::Literal(Value::Integer(2)),
+                ],
+            )
+        );
+        let case = Bound::Case {
+            base: Some(Box::new(Bound::Aggregate(0))),
+            branches: vec![(
+                Conversion::None,
+                Bound::Aggregate(1),
+                Bound::Literal(Value::Integer(3)),
+            )],
+            otherwise: Some(Box::new(Bound::Aggregate(1))),
+        };
+        assert_eq!(
+            substitute(&case, &results, false),
+            Bound::Case {
+                base: Some(Box::new(Bound::Literal(Value::Integer(7)))),
+                branches: vec![(
+                    Conversion::None,
+                    Bound::Literal(Value::Integer(8)),
+                    Bound::Literal(Value::Integer(3)),
+                )],
+                otherwise: Some(Box::new(Bound::Literal(Value::Integer(8)))),
+            }
+        );
     }
 
     #[test]

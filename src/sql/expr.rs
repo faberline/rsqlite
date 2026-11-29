@@ -11,9 +11,8 @@ use super::token::Token;
 use crate::error::{Error, Result};
 use crate::value::Value;
 
-const OPERATOR_WORDS: [&str; 5] = ["REGEXP", "MATCH", "IN", "BETWEEN", "COLLATE"];
-const OTHER_EXPRESSIONS: [&str; 6] = [
-    "CASE",
+const OPERATOR_WORDS: [&str; 3] = ["REGEXP", "MATCH", "COLLATE"];
+const OTHER_EXPRESSIONS: [&str; 5] = [
     "CAST",
     "EXISTS",
     "CURRENT_TIME",
@@ -85,6 +84,12 @@ impl Parser<'_> {
                     pattern,
                     escape,
                 };
+            } else if let Some((between, negated)) = self.range_operator() {
+                left = if between {
+                    self.between(left, negated)?
+                } else {
+                    self.in_list(left, negated)?
+                };
             } else {
                 return Ok(left);
             }
@@ -104,6 +109,93 @@ impl Parser<'_> {
         };
         self.advance(not + 1);
         Some((op, not == 1))
+    }
+
+    /// `BETWEEN` or `IN`, with `NOT` before it. Gives whether it is `BETWEEN`
+    /// and whether `NOT` came first.
+    fn range_operator(&mut self) -> Option<(bool, bool)> {
+        let not = usize::from(self.at_keyword("NOT"));
+        let between = if self.keyword_at(not, "BETWEEN") {
+            true
+        } else if self.keyword_at(not, "IN") {
+            false
+        } else {
+            return None;
+        };
+        self.advance(not + 1);
+        Some((between, not == 1))
+    }
+
+    /// The bounds of `value [NOT] BETWEEN low AND high`. Each bound is a
+    /// relational expression, so the `AND` is not the `AND` operator.
+    fn between(&mut self, value: Expr, negated: bool) -> Result<Expr> {
+        let low = self.relational()?;
+        self.expect_keyword("AND")?;
+        let high = self.relational()?;
+        let range = Expr::And(
+            Box::new(compare(CompareOp::Ge, value.clone(), low)),
+            Box::new(compare(CompareOp::Le, value, high)),
+        );
+        Ok(if negated {
+            Expr::Not(Box::new(range))
+        } else {
+            range
+        })
+    }
+
+    /// The list of `value [NOT] IN (list)`. A subquery is unsupported.
+    fn in_list(&mut self, value: Expr, negated: bool) -> Result<Expr> {
+        self.expect_symbol("(")?;
+        self.reject(&["SELECT", "WITH", "VALUES"], "a subquery")?;
+        let mut list = Vec::new();
+        if !self.symbol(")") {
+            loop {
+                list.push(self.expr()?);
+                if self.symbol(",") {
+                    continue;
+                }
+                self.expect_symbol(")")?;
+                break;
+            }
+        }
+        Ok(Expr::InList {
+            negated,
+            value: Box::new(value),
+            list,
+        })
+    }
+
+    /// `CASE [base] WHEN ... THEN ... [ELSE ...] END`. The `CASE` is the
+    /// next token. A `CASE` needs at least one `WHEN`.
+    fn case_expr(&mut self) -> Result<Expr> {
+        self.advance(1);
+        let base = if self.at_keyword("WHEN") {
+            None
+        } else if self.at_keyword("END") {
+            return Err(self.syntax_error());
+        } else {
+            Some(Box::new(self.expr()?))
+        };
+        let mut branches = Vec::new();
+        while self.keyword("WHEN") {
+            let when = self.expr()?;
+            self.expect_keyword("THEN")?;
+            branches.push((when, self.expr()?));
+        }
+        if branches.is_empty() {
+            return Err(self.syntax_error());
+        }
+        let otherwise = if self.keyword("ELSE") {
+            Some(Box::new(self.expr()?))
+        } else {
+            None
+        };
+        self.expect_keyword("END")?;
+        Ok(Expr::Case {
+            base,
+            branches,
+            otherwise,
+        })
     }
 
     fn relational(&mut self) -> Result<Expr> {
@@ -333,6 +425,9 @@ impl Parser<'_> {
         if let Some((_, value)) = constant {
             self.advance(1);
             return Ok(Expr::Literal(value));
+        }
+        if !quoted && self.at_keyword("CASE") {
+            return self.case_expr();
         }
         if !quoted && self.at_any_keyword(&OTHER_EXPRESSIONS) {
             let word = self.token_text(self.at).to_ascii_uppercase();
