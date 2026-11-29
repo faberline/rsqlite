@@ -34,6 +34,14 @@ pub enum Expr {
     Negate(Box<Expr>),
     /// `~expr`.
     BitNot(Box<Expr>),
+    /// `value [NOT] LIKE pattern [ESCAPE escape]` or `value [NOT] GLOB pattern`.
+    Pattern {
+        op: PatternOp,
+        negated: bool,
+        value: Box<Expr>,
+        pattern: Box<Expr>,
+        escape: Option<Box<Expr>>,
+    },
     /// `func(arg)`, or `count(*)` when `arg` is `None`.
     Aggregate {
         func: AggregateFunc,
@@ -77,6 +85,13 @@ pub enum CompareOp {
     Ge,
     Is,
     IsNot,
+}
+
+/// The two pattern operators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatternOp {
+    Like,
+    Glob,
 }
 
 /// An arithmetic, text or bit operator.

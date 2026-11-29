@@ -7,6 +7,7 @@ mod compare;
 mod create;
 mod expr;
 mod insert;
+mod pattern;
 mod select;
 mod table;
 
