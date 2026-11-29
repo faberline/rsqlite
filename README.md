@@ -43,7 +43,7 @@ What exists:
 A statement text can have more than one statement, with `;` between them.
 
 - `SELECT` from one table, by a full table scan:
-  - Result columns: `*`, column names, constants, the rowid names `rowid`,
+  - Result columns: `*`, column names, constants, expressions with the operators below, the rowid names `rowid`,
     `_rowid_` and `oid`, and another name for a result column (`AS`).
   - `SELECT` without `FROM`, for constants.
   - Another name for the one table in `FROM`: `FROM t AS x` or `FROM t x`.
@@ -52,6 +52,10 @@ A statement text can have more than one statement, with `;` between them.
     `IS NULL`, `IS NOT NULL`, `AND`, `OR`, `NOT` and parentheses. The
     comparison of values of different types and the column affinity rules
     are the rules of the reference version.
+  - Operators in result columns, `WHERE`, `ORDER BY`, `UPDATE ... SET` and
+    `INSERT ... VALUES`: `+`, `-`, `*`, `/`, `%`, `||`, `&`, `|`, `<<`, `>>`,
+    and the prefix signs `-`, `+` and `~`, in the order and with the results
+    of the reference version.
   - `ORDER BY` with one or more terms, `ASC` and `DESC`, and a column number.
   - `LIMIT n`, `LIMIT n OFFSET m` and `LIMIT m, n`.
   - The tables `sqlite_schema` and `sqlite_master`.
