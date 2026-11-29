@@ -5,7 +5,7 @@
 //! `>`, `>=`), the bit group (`&`, `|`, `<<`, `>>`), the sum group (`+`, `-`),
 //! the product group (`*`, `/`, `%`), `||`, and a sign (`-`, `+`, `~`).
 
-use super::ast::{BinaryOp, CompareOp, Expr};
+use super::ast::{AggregateFunc, BinaryOp, CompareOp, Expr};
 use super::parser::{unsupported, Parser};
 use super::token::Token;
 use crate::error::Result;
@@ -253,6 +253,43 @@ impl Parser<'_> {
     }
 
     /// An expression that starts with a word: a constant or a column.
+    /// An aggregate call. The name and the `(` are the next two tokens.
+    fn aggregate_call(&mut self, func: AggregateFunc) -> Result<Expr> {
+        let name = self.token_text(self.at).to_ascii_lowercase();
+        self.advance(2);
+        if self.at_symbol("*") {
+            if func != AggregateFunc::Count {
+                return Err(wrong_arguments(&name));
+            }
+            self.advance(1);
+            self.expect_symbol(")")?;
+            return Ok(Expr::Aggregate { func, arg: None });
+        }
+        if self.symbol(")") {
+            return match func {
+                AggregateFunc::Count => Ok(Expr::Aggregate { func, arg: None }),
+                _ => Err(wrong_arguments(&name)),
+            };
+        }
+        if self.at_keyword("DISTINCT") {
+            return Err(unsupported("DISTINCT in an aggregate call"));
+        }
+        let arg = self.expr()?;
+        if self.symbol(",") {
+            return Err(match func {
+                AggregateFunc::Min | AggregateFunc::Max => {
+                    unsupported(&format!("the function {name}()"))
+                }
+                _ => wrong_arguments(&name),
+            });
+        }
+        self.expect_symbol(")")?;
+        Ok(Expr::Aggregate {
+            func,
+            arg: Some(Box::new(arg)),
+        })
+    }
+
     fn word(&mut self) -> Result<Expr> {
         let quoted = matches!(self.peek(), Some(Token::Quoted(_)));
         let constant = [
@@ -277,6 +314,9 @@ impl Parser<'_> {
                 .is_some_and(|t| t.token == Token::Symbol("("))
         {
             let name = self.token_text(self.at);
+            if let Some(func) = aggregate_func(name) {
+                return self.aggregate_call(func);
+            }
             return Err(unsupported(&format!("the function {name}()")));
         }
         let first = self.name()?;
@@ -304,4 +344,22 @@ impl Parser<'_> {
             )),
         }
     }
+}
+
+/// The aggregate function with this name, in any letter case.
+fn aggregate_func(name: &str) -> Option<AggregateFunc> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "count" => AggregateFunc::Count,
+        "sum" => AggregateFunc::Sum,
+        "total" => AggregateFunc::Total,
+        "avg" => AggregateFunc::Avg,
+        "min" => AggregateFunc::Min,
+        "max" => AggregateFunc::Max,
+        _ => return None,
+    })
+}
+
+/// The error of a call with the wrong number of arguments.
+fn wrong_arguments(name: &str) -> crate::error::Error {
+    crate::error::Error::Sql(format!("wrong number of arguments to function {name}()"))
 }

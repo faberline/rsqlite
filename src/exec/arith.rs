@@ -234,6 +234,15 @@ fn integer_prefix(bytes: &[u8]) -> i64 {
 }
 
 /// The number that a value gives in arithmetic. NULL gives no number.
+/// The number of a value as a value: an integer or a real. `None` for NULL.
+/// Text and blobs give the number at their start, as in arithmetic.
+pub(crate) fn to_number(value: &Value) -> Option<Value> {
+    Some(match number(value)? {
+        Number::Int(i) => Value::Integer(i),
+        Number::Real(r) => Value::Real(r),
+    })
+}
+
 fn number(value: &Value) -> Option<Number> {
     Some(match value {
         Value::Null => return None,
