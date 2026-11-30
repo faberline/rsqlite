@@ -991,3 +991,51 @@ fn bad_case_and_in_are_syntax_errors() {
         "a subquery"
     );
 }
+
+#[test]
+fn cast_parses_a_type_name() {
+    let cast = |affinity| Expr::Cast {
+        value: Box::new(col("a")),
+        affinity,
+    };
+    assert_eq!(expr("CAST(a AS INTEGER)"), cast(Affinity::Integer));
+    assert_eq!(expr("cast(a as varchar(10))"), cast(Affinity::Text));
+    assert_eq!(expr("CAST(a AS DOUBLE PRECISION)"), cast(Affinity::Real));
+    assert_eq!(expr("CAST(a AS NUMERIC(10, 2))"), cast(Affinity::Numeric));
+    assert_eq!(expr("CAST(a AS BLOB)"), cast(Affinity::Blob));
+    assert_eq!(expr("CAST(a AS UNSIGNED BIG INT)"), cast(Affinity::Integer));
+    assert_eq!(expr("CAST(a AS foo)"), cast(Affinity::Numeric));
+}
+
+#[test]
+fn cast_nests_and_takes_an_expression() {
+    assert_eq!(
+        expr("CAST(a + 1 AS TEXT)"),
+        Expr::Cast {
+            value: Box::new(Expr::Binary(
+                BinaryOp::Add,
+                Box::new(col("a")),
+                Box::new(int(1)),
+            )),
+            affinity: Affinity::Text,
+        }
+    );
+    assert_eq!(
+        expr("CAST(CAST(a AS TEXT) AS INTEGER)"),
+        Expr::Cast {
+            value: Box::new(Expr::Cast {
+                value: Box::new(col("a")),
+                affinity: Affinity::Text,
+            }),
+            affinity: Affinity::Integer,
+        }
+    );
+}
+
+#[test]
+fn cast_errors() {
+    assert_eq!(syntax("SELECT CAST(a)"), "near \")\": syntax error");
+    assert_eq!(syntax("SELECT CAST(a AS )"), "near \")\": syntax error");
+    assert_eq!(syntax("SELECT CAST(a AS INTEGER"), "incomplete input");
+    assert!(syntax("SELECT CAST(a AS VARCHAR(x))").starts_with("near \"x\""));
+}

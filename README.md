@@ -71,6 +71,12 @@ A statement text can have more than one statement, with `;` between them.
   - `IN` with a list, `BETWEEN` (also with `NOT`) and `CASE` (with and
     without a base expression), in every expression, with the results of the
     reference version. `IN (SELECT ...)` gives the error "unsupported".
+  - `CAST(expr AS type)` to `TEXT`, `BLOB`, `INTEGER`, `REAL` and `NUMERIC`, in
+    every expression. The type name gives its type affinity by the rules of a
+    column type (`varchar(10)` is `TEXT`, `DOUBLE PRECISION` is `REAL`); a
+    length in brackets is read and ignored. The results are the results of the
+    reference version, also for NULL, text with a number at its start, blobs
+    and a big real.
   - Operators in result columns, `WHERE`, `ORDER BY`, `UPDATE ... SET` and
     `INSERT ... VALUES`: `+`, `-`, `*`, `/`, `%`, `||`, `&`, `|`, `<<`, `>>`,
     and the prefix signs `-`, `+` and `~`, in the order and with the results
@@ -112,8 +118,7 @@ for each line. The number is the issue that adds the feature.
 - `LEFT JOIN` ([#53](https://github.com/faberline/rsqlite/issues/53)).
 - `GROUP BY` and `HAVING`
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
-- `CAST`, all
-  functions, `CHECK`, `COLLATE` and a default that is an expression
+- All functions, `CHECK`, `COLLATE` and a default that is an expression
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - The write-ahead log and `PRAGMA`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).

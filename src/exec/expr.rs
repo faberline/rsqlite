@@ -6,6 +6,7 @@
 //! whose rowid it is.
 
 use super::arith::{arith, bit_not, negate};
+use super::cast::cast;
 use super::compare::{and, compare, conversion, from_truth, or, truth, Conversion};
 use super::pattern::{escape_of, pattern_value, Escape};
 use super::table::{Column, Table};
@@ -31,6 +32,8 @@ pub(crate) enum Bound {
     Binary(BinaryOp, Box<Bound>, Box<Bound>),
     Negate(Box<Bound>),
     BitNot(Box<Bound>),
+    /// CAST(value AS type), with the affinity of the type.
+    Cast(Affinity, Box<Bound>),
     /// `value [NOT] LIKE pattern [ESCAPE c]` or `value [NOT] GLOB pattern`.
     Pattern {
         op: PatternOp,
@@ -137,6 +140,9 @@ pub(crate) fn bind_with(
         }
         Expr::Negate(inner) => Bound::Negate(Box::new(bind_with(inner, tables, aggregates)?)),
         Expr::BitNot(inner) => Bound::BitNot(Box::new(bind_with(inner, tables, aggregates)?)),
+        Expr::Cast { value, affinity } => {
+            Bound::Cast(*affinity, Box::new(bind_with(value, tables, aggregates)?))
+        }
         Expr::Pattern {
             op,
             negated,
@@ -283,6 +289,7 @@ fn affinity(bound: &Bound, tables: &[Table]) -> Option<Affinity> {
     match bound {
         Bound::Column(index) => Some(column_at(tables, *index).affinity),
         Bound::Rowid(_) => Some(Affinity::Integer),
+        Bound::Cast(affinity, _) => Some(*affinity),
         _ => None,
     }
 }
@@ -324,6 +331,7 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Result<Value> {
         ))),
         Bound::Binary(op, left, right) => Ok(arith(*op, eval(left, row)?, eval(right, row)?)),
         Bound::Negate(inner) => Ok(negate(eval(inner, row)?)),
+        Bound::Cast(affinity, inner) => Ok(cast(eval(inner, row)?, *affinity)),
         Bound::BitNot(inner) => Ok(bit_not(eval(inner, row)?)),
         Bound::Pattern {
             op,
@@ -517,6 +525,20 @@ mod tests {
             values: &[],
         };
         assert_eq!(eval(&no_table, &row).unwrap(), one);
+    }
+
+    #[test]
+    fn cast_binds_and_runs() {
+        let t = table("CREATE TABLE t(a)");
+        let values = [Value::Integer(7)];
+        assert_eq!(run(&t, "CAST(a AS TEXT)", &values), Value::Text("7".into()));
+    }
+
+    #[test]
+    fn cast_gives_its_affinity_to_a_comparison() {
+        let t = table("CREATE TABLE t(a)");
+        let values = [Value::Integer(1)];
+        assert_eq!(run(&t, "CAST(a AS TEXT) = '1'", &values), Value::Integer(1));
     }
 
     #[test]

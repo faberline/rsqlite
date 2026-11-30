@@ -2,6 +2,7 @@
 
 mod aggregate;
 mod arith;
+mod cast;
 mod change;
 mod compare;
 mod create;
