@@ -10,13 +10,9 @@ use crate::storage::Pager;
 /// Run a `DROP TABLE`. Its indexes and its triggers go with it.
 pub(crate) fn run_drop_table(pager: &mut Pager, drop: &DropTable) -> Result<()> {
     let name = &drop.name;
-    let reserved = name.eq_ignore_ascii_case("sqlite_schema")
-        || name.eq_ignore_ascii_case("sqlite_master")
-        || name
-            .get(..7)
-            .is_some_and(|start| start.eq_ignore_ascii_case("sqlite_"));
-    if reserved {
-        return Err(Error::Sql(format!("table {name} may not be dropped")));
+    // The reference reports the schema table under its other name.
+    if name.eq_ignore_ascii_case("sqlite_schema") || name.eq_ignore_ascii_case("sqlite_master") {
+        return Err(Error::Sql("table sqlite_master may not be dropped".into()));
     }
     let entries = read_schema(pager)?;
     let found = entries
@@ -34,6 +30,13 @@ pub(crate) fn run_drop_table(pager: &mut Pager, drop: &DropTable) -> Result<()> 
         }
         return Err(Error::Sql(format!("no such table: {name}")));
     };
+    // A table with a reserved name that exists (such as sqlite_sequence) stays.
+    let reserved = name
+        .get(..7)
+        .is_some_and(|start| start.eq_ignore_ascii_case("sqlite_"));
+    if reserved {
+        return Err(Error::Sql(format!("table {name} may not be dropped")));
+    }
     free_table_tree(pager, entry.root_page)?;
     // An automatic index (of a UNIQUE constraint) has no SQL text. It goes too.
     let indexes = entries
