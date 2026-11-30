@@ -90,9 +90,9 @@ fn a_wal_database_opens_when_the_wal_file_is_absent_or_empty() {
     );
     std::fs::write(&wal, b"").unwrap();
     assert!(Pager::open(&db).is_ok());
+    // Bytes that are not a WAL header have no frames, so the WAL is ignored.
     std::fs::write(&wal, b"frames").unwrap();
-    let err = Pager::open(&db).err().unwrap();
-    assert!(matches!(err, Error::Unsupported(_)), "{err}");
+    assert!(Pager::open(&db).is_ok());
 }
 
 #[test]
