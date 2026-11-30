@@ -42,10 +42,14 @@ pub enum Expr {
         pattern: Box<Expr>,
         escape: Option<Box<Expr>>,
     },
-    /// `func(arg)`, or `count(*)` when `arg` is `None`.
+    /// `func([DISTINCT] arg)`, or `count(*)` when `arg` is `None`.
+    /// `separator` is the second argument of `group_concat(arg, separator)`;
+    /// it is `None` for every other call.
     Aggregate {
         func: AggregateFunc,
         arg: Option<Box<Expr>>,
+        distinct: bool,
+        separator: Option<Box<Expr>>,
     },
     /// `value [NOT] IN (list)`.
     InList {
@@ -71,6 +75,7 @@ pub enum AggregateFunc {
     Avg,
     Min,
     Max,
+    GroupConcat,
 }
 
 impl AggregateFunc {
@@ -83,6 +88,7 @@ impl AggregateFunc {
             AggregateFunc::Avg => "avg",
             AggregateFunc::Min => "min",
             AggregateFunc::Max => "max",
+            AggregateFunc::GroupConcat => "group_concat",
         }
     }
 }

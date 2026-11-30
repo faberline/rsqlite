@@ -112,14 +112,6 @@ fn features_that_are_not_supported() {
         ("SELECT a FROM t WINDOW w AS ()", "a window definition"),
         ("SELECT 1 UNION SELECT 2", "a compound SELECT"),
         ("SELECT abs(a) FROM t", "the function abs()"),
-        (
-            "SELECT count(DISTINCT a) FROM t",
-            "DISTINCT in an aggregate call",
-        ),
-        (
-            "SELECT sum(DISTINCT a) FROM t",
-            "DISTINCT in an aggregate call",
-        ),
         ("SELECT min(a, b) FROM t", "the function min()"),
         ("SELECT max(a, b) FROM t", "the function max()"),
         ("SELECT a FROM t WHERE a IN (SELECT 1)", "a subquery"),
@@ -339,6 +331,39 @@ fn aggregate_calls_with_the_wrong_arguments() {
         wrong("total")
     );
     assert_eq!(parse("SELECT avg(a, b) FROM t").unwrap_err(), wrong("avg"));
+    assert_eq!(
+        parse("SELECT group_concat() FROM t").unwrap_err(),
+        wrong("group_concat")
+    );
+    assert_eq!(
+        parse("SELECT group_concat(*) FROM t").unwrap_err(),
+        wrong("group_concat")
+    );
+    assert_eq!(
+        parse("SELECT group_concat(a, b, a) FROM t").unwrap_err(),
+        wrong("group_concat")
+    );
+    assert_eq!(
+        parse("SELECT sum(DISTINCT a, b) FROM t").unwrap_err(),
+        wrong("sum")
+    );
+    let distinct_error = Error::Sql("DISTINCT aggregates must have exactly one argument".into());
+    assert_eq!(
+        parse("SELECT group_concat(DISTINCT a, ',') FROM t").unwrap_err(),
+        distinct_error
+    );
+    assert_eq!(
+        parse("SELECT count(DISTINCT) FROM t").unwrap_err(),
+        distinct_error
+    );
+    assert!(matches!(
+        parse("SELECT count(DISTINCT *) FROM t").unwrap_err(),
+        Error::Syntax(_)
+    ));
+    assert_eq!(
+        parse("SELECT min(DISTINCT a, b) FROM t").unwrap_err(),
+        Error::Unsupported("the function min()".into())
+    );
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! See https://github.com/faberline/aw/blob/main/docs/standards/rust-tests.md
 
 mod aggregate;
+mod aggregate_distinct;
 mod arith;
 mod btree;
 mod change;

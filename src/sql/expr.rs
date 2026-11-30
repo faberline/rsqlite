@@ -386,30 +386,53 @@ impl Parser<'_> {
             }
             self.advance(1);
             self.expect_symbol(")")?;
-            return Ok(Expr::Aggregate { func, arg: None });
+            return Ok(Expr::Aggregate {
+                func,
+                arg: None,
+                distinct: false,
+                separator: None,
+            });
         }
         if self.symbol(")") {
             return match func {
-                AggregateFunc::Count => Ok(Expr::Aggregate { func, arg: None }),
+                AggregateFunc::Count => Ok(Expr::Aggregate {
+                    func,
+                    arg: None,
+                    distinct: false,
+                    separator: None,
+                }),
                 _ => Err(wrong_arguments(&name)),
             };
         }
-        if self.at_keyword("DISTINCT") {
-            return Err(unsupported("DISTINCT in an aggregate call"));
+        let distinct = self.keyword("DISTINCT");
+        if distinct && self.at_symbol(")") {
+            return Err(distinct_error());
         }
         let arg = self.expr()?;
+        let mut separator = None;
         if self.symbol(",") {
-            return Err(match func {
-                AggregateFunc::Min | AggregateFunc::Max => {
-                    unsupported(&format!("the function {name}()"))
+            match func {
+                AggregateFunc::GroupConcat => {
+                    if distinct {
+                        return Err(distinct_error());
+                    }
+                    separator = Some(Box::new(self.expr()?));
+                    if self.at_symbol(",") {
+                        return Err(wrong_arguments(&name));
+                    }
                 }
-                _ => wrong_arguments(&name),
-            });
+                AggregateFunc::Min | AggregateFunc::Max => {
+                    return Err(unsupported(&format!("the function {name}()")));
+                }
+                _ => return Err(wrong_arguments(&name)),
+            }
         }
         self.expect_symbol(")")?;
         Ok(Expr::Aggregate {
             func,
             arg: Some(Box::new(arg)),
+            distinct,
+            separator,
         })
     }
 
@@ -545,6 +568,7 @@ fn aggregate_func(name: &str) -> Option<AggregateFunc> {
         "avg" => AggregateFunc::Avg,
         "min" => AggregateFunc::Min,
         "max" => AggregateFunc::Max,
+        "group_concat" => AggregateFunc::GroupConcat,
         _ => return None,
     })
 }
@@ -552,4 +576,9 @@ fn aggregate_func(name: &str) -> Option<AggregateFunc> {
 /// The error of a call with the wrong number of arguments.
 fn wrong_arguments(name: &str) -> crate::error::Error {
     crate::error::Error::Sql(format!("wrong number of arguments to function {name}()"))
+}
+
+/// The error of `DISTINCT` with other than one argument.
+fn distinct_error() -> crate::error::Error {
+    crate::error::Error::Sql("DISTINCT aggregates must have exactly one argument".into())
 }
