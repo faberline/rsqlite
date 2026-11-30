@@ -151,31 +151,23 @@ fn alias_index(select: &Select, tables: &[Table], name: &str) -> Option<usize> {
     None
 }
 
-/// The expression of the result column at `index`. `None` for a column that
-/// a `*` gives, since it has no expression of its own.
-fn result_expr<'a>(select: &'a Select, tables: &[Table], index: usize) -> Option<&'a Expr> {
-    let mut at = 0;
+/// The expression of each result column: `None` for a column that a `*`
+/// gives, since it has no expression of its own.
+fn result_exprs<'a>(select: &'a Select, tables: &[Table]) -> Vec<Option<&'a Expr>> {
+    let mut exprs = Vec::new();
     for column in &select.columns {
         match column {
-            ResultColumn::Expr { expr, .. } => {
-                if at == index {
-                    return Some(expr);
-                }
-                at += 1;
-            }
+            ResultColumn::Expr { expr, .. } => exprs.push(Some(expr)),
             ResultColumn::Star => {
                 let width = tables
                     .iter()
                     .map(|table| table.columns.len())
                     .sum::<usize>();
-                if index < at + width {
-                    return None;
-                }
-                at += width;
+                exprs.extend((0..width).map(|_| None));
             }
         }
     }
-    None
+    exprs
 }
 
 /// True when the expression holds an aggregate call.
@@ -232,7 +224,12 @@ fn group_key(
         Expr::Literal(Value::Integer(k)) if k.unsigned_abs() <= i32::MAX as u64 => {
             match usize::try_from(*k) {
                 Ok(k) if (1..=count).contains(&k) => {
-                    if result_expr(select, tables, k - 1).is_some_and(has_aggregate) {
+                    if result_exprs(select, tables)
+                        .get(k - 1)
+                        .copied()
+                        .flatten()
+                        .is_some_and(has_aggregate)
+                    {
                         return Err(aggregate_error());
                     }
                     Ok(results[k - 1].clone())
@@ -247,7 +244,12 @@ fn group_key(
         Expr::Column { table: None, name } if !is_table_column(tables, name) => {
             match alias_index(select, tables, name) {
                 Some(index) => {
-                    if result_expr(select, tables, index).is_some_and(has_aggregate) {
+                    if result_exprs(select, tables)
+                        .get(index)
+                        .copied()
+                        .flatten()
+                        .is_some_and(has_aggregate)
+                    {
                         return Err(aggregate_error());
                     }
                     Ok(results[index].clone())
@@ -285,7 +287,7 @@ fn expand_aliases(expr: &Expr, select: &Select, tables: &[Table]) -> Expr {
             }) =>
         {
             alias_index(select, tables, name)
-                .and_then(|index| result_expr(select, tables, index))
+                .and_then(|index| result_exprs(select, tables).get(index).copied().flatten())
                 .cloned()
                 .unwrap_or_else(|| expr.clone())
         }
@@ -1180,10 +1182,7 @@ mod tests {
     }
 
     fn query_error(db: &mut Database, sql: &str) -> String {
-        match db.query(sql).unwrap_err() {
-            Error::Sql(message) => message,
-            other => panic!("not an SQL error for `{sql}`: {other:?}"),
-        }
+        db.query(sql).unwrap_err().to_string()
     }
 
     #[test]
@@ -1286,6 +1285,124 @@ mod tests {
                 int_row(&[Some(1), Some(2)]),
                 int_row(&[None, Some(2)]),
             ]
+        );
+    }
+
+    #[test]
+    fn group_by_takes_each_kind_of_term() {
+        let mut db = group_db();
+        let sql = "SELECT a, count(*) FROM g GROUP BY NOT a, -a, ~a, a = 1 AND b <> 'q', \
+                   a = 1 OR b = 'q', a + 1, a LIKE '1', 'x' LIKE a, a IN (1, 2), \
+                   CASE WHEN a THEN 1 END, CASE a WHEN 1 THEN 1 ELSE a END";
+        assert_eq!(rows(&mut db, sql).len(), 3);
+    }
+
+    #[test]
+    fn an_aggregate_in_each_kind_of_group_term_is_refused() {
+        let mut db = group_db();
+        let refused = [
+            "NOT count(*)",
+            "-count(*)",
+            "~count(*)",
+            "count(*) = 1 AND a = 1",
+            "a = 1 OR count(*) = 1",
+            "count(*) + 1",
+            "count(*) LIKE '1'",
+            "'1' LIKE count(*)",
+            "'1' LIKE 'a' ESCAPE count(*)",
+            "count(*) IN (1)",
+            "1 IN (count(*))",
+            "CASE count(*) WHEN 1 THEN 1 END",
+            "CASE WHEN 1 THEN count(*) END",
+            "CASE WHEN 1 THEN 1 ELSE count(*) END",
+        ];
+        for term in refused {
+            let sql = format!("SELECT a FROM g GROUP BY {term}");
+            assert_eq!(
+                query_error(&mut db, &sql),
+                "aggregate functions are not allowed in the GROUP BY clause",
+                "{sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_aggregate_behind_a_position_or_an_alias_is_refused() {
+        let mut db = group_db();
+        assert_eq!(
+            query_error(&mut db, "SELECT count(*) FROM g GROUP BY 1"),
+            "aggregate functions are not allowed in the GROUP BY clause"
+        );
+        assert_eq!(
+            query_error(&mut db, "SELECT count(*) AS c FROM g GROUP BY c"),
+            "aggregate functions are not allowed in the GROUP BY clause"
+        );
+        assert_eq!(
+            query_error(&mut db, "SELECT *, count(*) AS c FROM g GROUP BY c"),
+            "aggregate functions are not allowed in the GROUP BY clause"
+        );
+    }
+
+    #[test]
+    fn a_star_column_has_no_expression_for_a_position_or_an_alias() {
+        let mut db = group_db();
+        // The groups are the pairs (a, b): five of them.
+        assert_eq!(
+            rows(&mut db, "SELECT *, count(*) FROM g GROUP BY 1, 2").len(),
+            5
+        );
+        // The alias after a `*` counts the columns of the star.
+        assert_eq!(rows(&mut db, "SELECT *, a AS k FROM g GROUP BY k").len(), 3);
+    }
+
+    #[test]
+    fn having_names_a_result_alias_in_each_kind_of_expression() {
+        let mut db = group_db();
+        let sql_list = [
+            "SELECT count(*) AS c FROM g HAVING NOT (c > 100)",
+            "SELECT count(*) AS c FROM g HAVING -c < 0",
+            "SELECT count(*) AS c FROM g HAVING ~c < 0",
+            "SELECT count(*) AS c FROM g HAVING c > 0 AND c < 100",
+            "SELECT count(*) AS c FROM g HAVING c > 100 OR c > 0",
+            "SELECT count(*) AS c FROM g HAVING c + 1 > 0",
+            "SELECT count(*) AS c FROM g HAVING c LIKE '6'",
+            "SELECT count(*) AS c FROM g HAVING '6' LIKE c",
+            "SELECT '!' AS e, count(*) AS c FROM g HAVING 'a!' LIKE 'a!!' ESCAPE e AND c > 0",
+            "SELECT ',' AS k, count(*) AS c FROM g HAVING group_concat(b, k) <> '' AND c > 0",
+            "SELECT a AS x, count(*) AS c FROM g HAVING sum(x) IS NULL OR c > 0",
+            "SELECT count(*) AS c FROM g HAVING c IN (1, c)",
+            "SELECT count(*) AS c FROM g HAVING CASE c WHEN 6 THEN 1 END = 1",
+            "SELECT count(*) AS c FROM g HAVING CASE WHEN c > 0 THEN c END = 6",
+            "SELECT count(*) AS c FROM g HAVING CASE WHEN 0 THEN 1 ELSE c END = 6",
+        ];
+        for sql in sql_list {
+            assert_eq!(rows(&mut db, sql).len(), 1, "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_neither_a_column_nor_an_alias_is_an_error() {
+        let mut db = group_db();
+        assert!(query_error(&mut db, "SELECT a FROM g GROUP BY nope").contains("nope"));
+        assert_eq!(
+            query_error(&mut db, "SELECT a FROM g ORDER BY 3"),
+            "1st ORDER BY term out of range - should be between 1 and 1"
+        );
+    }
+
+    #[test]
+    fn distinct_keeps_one_row_of_each_result() {
+        let mut db = group_db();
+        assert_eq!(rows(&mut db, "SELECT DISTINCT a FROM g").len(), 3);
+    }
+
+    #[test]
+    fn a_column_of_from_keeps_its_name_in_having() {
+        let mut db = group_db();
+        // `a` is a column, so the alias `a` does not replace it.
+        assert_eq!(
+            rows(&mut db, "SELECT count(*) AS a FROM g HAVING a > 0"),
+            vec![int_row(&[Some(6)])]
         );
     }
 }
