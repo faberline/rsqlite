@@ -3,7 +3,8 @@
 //!
 //! The row of a join is the values of all its tables, one table after
 //! another. A column is an index into that row, and a rowid names the table
-//! whose rowid it is.
+//! whose rowid it is. A rowid is `None` for a table with no row in the row
+//! (a left join found no match), and it reads as NULL.
 
 use super::arith::{arith, bit_not, negate};
 use super::compare::{and, compare, conversion, from_truth, or, truth, Conversion};
@@ -65,7 +66,7 @@ pub(crate) struct AggregateSpec {
 /// One row of the tables of a `FROM` clause: the rowid of each table, and
 /// the values of all their columns.
 pub(crate) struct Row<'a> {
-    pub(crate) rowids: &'a [i64],
+    pub(crate) rowids: &'a [Option<i64>],
     pub(crate) values: &'a [Value],
 }
 
@@ -308,7 +309,7 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Result<Value> {
     match bound {
         Bound::Literal(value) => Ok(value.clone()),
         Bound::Column(index) => Ok(row.values[*index].clone()),
-        Bound::Rowid(source) => Ok(Value::Integer(row.rowids[*source])),
+        Bound::Rowid(source) => Ok(row.rowids[*source].map_or(Value::Null, Value::Integer)),
         Bound::Not(inner) => Ok(from_truth(truth(&eval(inner, row)?).map(|t| !t))),
         Bound::Compare(op, convert, left, right) => {
             Ok(compare(*op, eval(left, row)?, eval(right, row)?, *convert))
@@ -454,7 +455,7 @@ mod tests {
         eval(
             &bound,
             &Row {
-                rowids: &[9],
+                rowids: &[Some(9)],
                 values,
             },
         )
@@ -604,17 +605,28 @@ mod tests {
         let rowid = eval(
             &Bound::Rowid(1),
             &Row {
-                rowids: &[7, 9],
+                rowids: &[Some(7), Some(9)],
                 values: &[],
             },
         )
         .unwrap();
         assert_eq!(rowid, Value::Integer(9));
         let row = Row {
-            rowids: &[1, 2],
+            rowids: &[Some(1), Some(2)],
             values: &[Value::Null, Value::Null, Value::Null, Value::Integer(5)],
         };
         assert_eq!(eval(&Bound::Column(3), &row).unwrap(), Value::Integer(5));
+        // A source with no row in the join row (a left join found no match)
+        // has a NULL rowid, and the rowid of the others is still set.
+        let unmatched = Row {
+            rowids: &[Some(1), None],
+            values: &[],
+        };
+        assert_eq!(eval(&Bound::Rowid(1), &unmatched).unwrap(), Value::Null);
+        assert_eq!(
+            eval(&Bound::Rowid(0), &unmatched).unwrap(),
+            Value::Integer(1)
+        );
     }
 
     #[test]
@@ -622,7 +634,7 @@ mod tests {
         let t = table("CREATE TABLE t(a)");
         let bound = bind(&expr("1 + 2"), std::slice::from_ref(&t)).unwrap();
         let row = Row {
-            rowids: &[9],
+            rowids: &[Some(9)],
             values: &[],
         };
         assert_eq!(eval(&bound, &row), Ok(Value::Integer(3)));

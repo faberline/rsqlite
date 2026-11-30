@@ -43,9 +43,10 @@ What exists:
 
 A statement text can have more than one statement, with `;` between them.
 
-- `SELECT` from one table or from more tables (cross join and inner join, by nested loops):
-  - `FROM a, b`, `JOIN`, `INNER JOIN`, `CROSS JOIN` with `ON`, and a table with two names
-    (a self join). A column name that is in more than one table is an error, as in the
+- `SELECT` from one table or from more tables (cross join, inner join and left join, by nested loops):
+  - `FROM a, b`, `JOIN`, `INNER JOIN`, `CROSS JOIN`, `LEFT JOIN` and `LEFT OUTER JOIN` with `ON`,
+    and a table with two names (a self join). The `ON` of a left join decides the matches;
+    `WHERE` runs after the join. A column name that is in more than one table is an error, as in the
     reference version: `ambiguous column name: c`.
   - Result columns: `*`, column names, constants, expressions with the operators below, the rowid names `rowid`,
     `_rowid_` and `oid`, and another name for a result column (`AS`).
@@ -109,7 +110,6 @@ for each line. The number is the issue that adds the feature.
   a descending index column, `COLLATE` and expressions in an index, a partial
   index, a `UNIQUE` constraint in `CREATE TABLE`, and a change to a table that
   has an index ([#26](https://github.com/faberline/rsqlite/issues/26)).
-- `LEFT JOIN` ([#53](https://github.com/faberline/rsqlite/issues/53)).
 - `GROUP BY` and `HAVING`
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
 - `CAST`, all
@@ -125,8 +125,9 @@ for each line. The number is the issue that adds the feature.
   `CREATE TABLE ... AS SELECT` and `INSERT ... SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
-  `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER` and
-  `CREATE VIRTUAL TABLE`.
+  `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER`,
+  `CREATE VIRTUAL TABLE`, `RIGHT JOIN`, `FULL JOIN`, `NATURAL` joins and
+  `JOIN ... USING`.
 
 A table that has an index, a trigger, a `UNIQUE` or `CHECK` constraint, a
 primary key that is not `INTEGER PRIMARY KEY`, `AUTOINCREMENT`, or a default

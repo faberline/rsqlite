@@ -30,7 +30,7 @@ fn matching(
     while let Some((rowid, payload)) = cursor.next_row(pager)? {
         let values = table.row(rowid, decode_record(&payload, encoding)?)?;
         let row = Row {
-            rowids: &[rowid],
+            rowids: &[Some(rowid)],
             values: &values,
         };
         let keep = match &filter {
@@ -72,7 +72,7 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<()> {
     }
     for (rowid, old) in matching(pager, &table, &update.where_clause)? {
         let row = Row {
-            rowids: &[rowid],
+            rowids: &[Some(rowid)],
             values: &old,
         };
         let mut new = old.clone();
