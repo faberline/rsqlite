@@ -89,7 +89,8 @@ A statement text can have more than one statement, with `;` between them.
   - `LIMIT n`, `LIMIT n OFFSET m` and `LIMIT m, n`.
   - The tables `sqlite_schema` and `sqlite_master`.
 - `CREATE TABLE`, with `IF NOT EXISTS`: column types, `NOT NULL`, constant
-  defaults, an `INTEGER PRIMARY KEY` column and a `REFERENCES` clause.
+  defaults, an `INTEGER PRIMARY KEY` column, `UNIQUE` and `PRIMARY KEY`
+  constraints, and a `REFERENCES` clause.
 - `INSERT INTO ... VALUES` with one or more rows, a column list, and
   `DEFAULT VALUES`. A row without a rowid gets the next rowid.
 - `DELETE FROM ... WHERE`.
@@ -119,9 +120,8 @@ the feature, and changes nothing. The test
 `each_unsupported_statement_says_so` in `tests/it/mvp.rs` has one statement
 for each line. The number is the issue that adds the feature.
 
-- Indexes: a primary key that is not `INTEGER PRIMARY KEY`, `WITHOUT ROWID`,
-  a descending index column, `COLLATE` and expressions in an index, a partial
-  index, and a `UNIQUE` constraint in `CREATE TABLE`
+- Indexes: `WITHOUT ROWID`, a descending index column, `COLLATE` and
+  expressions in an index, and a partial index
   ([#26](https://github.com/faberline/rsqlite/issues/26)).
 - `GROUP BY` and `HAVING`
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
@@ -141,8 +141,8 @@ for each line. The number is the issue that adds the feature.
   `CREATE VIRTUAL TABLE`, `RIGHT JOIN`, `FULL JOIN`, `NATURAL` joins and
   `JOIN ... USING`.
 
-A table that has a trigger, a `UNIQUE` or `CHECK` constraint, a primary key
-that is not `INTEGER PRIMARY KEY`, `AUTOINCREMENT`, or a default that is an
+A table that has a trigger, a `CHECK` constraint, a descending `PRIMARY KEY`
+or `UNIQUE`, `AUTOINCREMENT`, an `ON CONFLICT` clause, or a default that is an
 expression is read-only: `SELECT` reads it, and a change gives the
 error "unsupported". A database in WAL mode, a database with auto-vacuum, a
 database with UTF-16 text and a database with a WAL file that is not empty are
@@ -153,8 +153,9 @@ write the WAL, run a checkpoint or use the `-shm` file.
 The library can read an index B-tree (`IndexCursor`), insert a key in it
 (`insert_index_key`) and delete a key from it (`delete_index_key`).
 `CREATE INDEX` and `DROP INDEX` make and remove an index B-tree.
-`INSERT`, `DELETE` and `UPDATE` keep each index of `CREATE INDEX` correct. A
-table with an index that rsqlite cannot read (for example an index on an
+`INSERT`, `DELETE` and `UPDATE` keep each index of `CREATE INDEX` correct, and
+the automatic index of each `UNIQUE` and `PRIMARY KEY` that is not the rowid
+(`sqlite_autoindex_<table>_<n>`). A table with an index that rsqlite cannot read (for example an index on an
 expression) is read-only. `SELECT` does not use an index yet.
 
 ## Known differences from SQLite 3.54.1

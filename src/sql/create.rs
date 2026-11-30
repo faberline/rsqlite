@@ -6,8 +6,8 @@
 
 use super::ast::{ColumnDef, ColumnDefault, CreateTable, Expr};
 use super::parser::{unsupported, Parser};
-use super::token::Token;
-use crate::error::Result;
+use super::token::{Spanned, Token};
+use crate::error::{Error, Result};
 use crate::value::Value;
 
 /// The words that start a column constraint. A declared type ends there.
@@ -26,6 +26,13 @@ const CONSTRAINT_WORDS: [&str; 10] = [
 const TABLE_CONSTRAINT_WORDS: [&str; 5] = ["CONSTRAINT", "PRIMARY", "UNIQUE", "CHECK", "FOREIGN"];
 const OTHER_OBJECTS: [&str; 5] = ["VIEW", "TRIGGER", "VIRTUAL", "TEMP", "TEMPORARY"];
 const NOT_ROWID: &str = "a PRIMARY KEY that is not the rowid";
+
+/// Add the key of an automatic index, unless the table has the same key.
+fn add_unique_key(table: &mut CreateTable, key: Vec<usize>) {
+    if !table.unique_keys.contains(&key) {
+        table.unique_keys.push(key);
+    }
+}
 
 impl Parser<'_> {
     /// The statement after the keyword `CREATE`.
@@ -46,6 +53,7 @@ impl Parser<'_> {
             if_not_exists,
             columns: Vec::new(),
             rowid_alias: None,
+            unique_keys: Vec::new(),
             read_limits: Vec::new(),
             write_limits: Vec::new(),
             sql: String::new(),
@@ -112,9 +120,11 @@ impl Parser<'_> {
                 if self.keyword("AUTOINCREMENT") {
                     table.write_limits.push("AUTOINCREMENT".to_string());
                 }
-                match is_integer && !descending {
-                    true => table.rowid_alias = Some(table.columns.len()),
-                    false => table.write_limits.push(NOT_ROWID.to_string()),
+                let position = table.columns.len();
+                match (is_integer, descending) {
+                    (true, false) => table.rowid_alias = Some(position),
+                    (_, true) => table.write_limits.push(NOT_ROWID.to_string()),
+                    (false, false) => add_unique_key(table, vec![position]),
                 }
             } else if self.keyword("NOT") {
                 self.expect_keyword("NULL")?;
@@ -124,7 +134,7 @@ impl Parser<'_> {
                 self.conflict_clause(table)?;
             } else if self.keyword("UNIQUE") {
                 self.conflict_clause(table)?;
-                table.write_limits.push("a UNIQUE constraint".to_string());
+                add_unique_key(table, vec![table.columns.len()]);
             } else if self.keyword("CHECK") {
                 self.skip_brackets()?;
                 table.write_limits.push("a CHECK constraint".to_string());
@@ -231,7 +241,7 @@ impl Parser<'_> {
         if self.keyword("PRIMARY") {
             self.expect_keyword("KEY")?;
             let open = self.at;
-            self.skip_brackets()?;
+            let key = self.key_columns(table)?;
             // One column of the type INTEGER is another name of the rowid.
             let direction = self.at == open + 4
                 && (self.keyword_at_index(open + 2, "ASC")
@@ -249,14 +259,18 @@ impl Parser<'_> {
                 _ => None,
             };
             self.conflict_clause(table)?;
-            match column {
-                Some(_) => table.rowid_alias = column,
-                None => table.write_limits.push(NOT_ROWID.to_string()),
+            match (column, key) {
+                (Some(_), _) => table.rowid_alias = column,
+                (None, Some(key)) => add_unique_key(table, key),
+                (None, None) => table.write_limits.push(NOT_ROWID.to_string()),
             }
         } else if self.keyword("UNIQUE") {
-            self.skip_brackets()?;
+            let key = self.key_columns(table)?;
             self.conflict_clause(table)?;
-            table.write_limits.push("a UNIQUE constraint".to_string());
+            match key {
+                Some(key) => add_unique_key(table, key),
+                None => table.write_limits.push("a UNIQUE constraint".to_string()),
+            }
         } else if self.keyword("CHECK") {
             self.skip_brackets()?;
             table.write_limits.push("a CHECK constraint".to_string());
@@ -268,6 +282,50 @@ impl Parser<'_> {
             self.foreign_key_clause()?;
         }
         Ok(())
+    }
+
+    /// The key of a `( name [ASC] {, name [ASC]} )` after `UNIQUE` or
+    /// `PRIMARY KEY`, as the positions of its columns. `None` for a key that
+    /// rsqlite cannot index (an expression, `DESC`, `COLLATE`, no column); the
+    /// cursor goes past the `)` in both cases. A name that is not a column of
+    /// the table is an error.
+    fn key_columns(&mut self, table: &CreateTable) -> Result<Option<Vec<usize>>> {
+        let open = self.at;
+        self.skip_brackets()?;
+        let inner = &self.tokens[open + 1..self.at - 1];
+        let mut names = Vec::new();
+        let mut plain = true;
+        for item in inner.split(|t| t.token == Token::Symbol(",")) {
+            match item {
+                [Spanned {
+                    token: Token::Word(name) | Token::Quoted(name),
+                    ..
+                }] => names.push(name.clone()),
+                [Spanned {
+                    token: Token::Word(name) | Token::Quoted(name),
+                    ..
+                }, Spanned {
+                    token: Token::Word(order),
+                    ..
+                }] if order.eq_ignore_ascii_case("ASC") => names.push(name.clone()),
+                _ => plain = false,
+            }
+        }
+        if names.is_empty() || !plain {
+            return Ok(None);
+        }
+        let mut positions = Vec::new();
+        for name in names {
+            match table
+                .columns
+                .iter()
+                .position(|c| c.name.eq_ignore_ascii_case(&name))
+            {
+                Some(position) => positions.push(position),
+                None => return Err(Error::Sql(format!("no such column: {name}"))),
+            }
+        }
+        Ok(Some(positions))
     }
 
     /// True if the token with the index `index` is the keyword.

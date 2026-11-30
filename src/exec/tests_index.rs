@@ -344,3 +344,38 @@ fn an_index_that_rsqlite_cannot_change() {
         "{error}"
     );
 }
+
+#[test]
+fn a_unique_and_a_key_make_automatic_indexes() {
+    let scratch = Scratch::new("autoindex");
+    let mut db = Database::open(&scratch.0).unwrap();
+    db.query("CREATE TABLE t(a UNIQUE, b TEXT PRIMARY KEY, c, UNIQUE(c, a))")
+        .unwrap();
+    // The automatic indexes have no SQL text, and their names count the keys.
+    let rows = db
+        .query("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY rowid")
+        .unwrap()
+        .rows;
+    let names: Vec<Value> = rows.iter().map(|row| row[1].clone()).collect();
+    assert_eq!(
+        names,
+        [
+            text("t"),
+            text("sqlite_autoindex_t_1"),
+            text("sqlite_autoindex_t_2"),
+            text("sqlite_autoindex_t_3"),
+        ]
+    );
+    assert_eq!(rows[1][3], Value::Null);
+    assert_eq!(rows[0][2], text("t"));
+
+    // Duplicates give the error of the key; NULL never conflicts.
+    db.query("INSERT INTO t VALUES (1, 'x', 2), (NULL, 'y', 2), (NULL, 'z', 2)")
+        .unwrap();
+    let error = db.query("INSERT INTO t VALUES (1, 'q', 9)").unwrap_err();
+    assert_eq!(error.to_string(), "UNIQUE constraint failed: t.a");
+    let error = db.query("INSERT INTO t VALUES (7, 'x', 9)").unwrap_err();
+    assert_eq!(error.to_string(), "UNIQUE constraint failed: t.b");
+    let rows = db.query("SELECT count(*) FROM t").unwrap().rows;
+    assert_eq!(rows, [vec![Value::Integer(3)]]);
+}

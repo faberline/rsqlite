@@ -37,6 +37,7 @@ fn a_plain_table() {
             column("d", "DECIMAL"),
         ],
         rowid_alias: Some(0),
+        unique_keys: Vec::new(),
         read_limits: Vec::new(),
         write_limits: Vec::new(),
         sql: "CREATE TABLE T1 (id INTEGER PRIMARY KEY, name text not null, \"a b\", n DOUBLE PRECISION, v VARCHAR(10), d DECIMAL(10, 2))".into(),
@@ -103,25 +104,9 @@ fn the_rowid_alias() {
         alias("CREATE TABLE t(b INTEGER, CONSTRAINT pk PRIMARY KEY(b ASC))"),
         (Some(0), Vec::new())
     );
-    // These keys have an index, so they are not the rowid.
+    // A descending key and a key that rsqlite cannot index keep their limit.
     assert_eq!(
         alias("CREATE TABLE t(a INTEGER PRIMARY KEY DESC)"),
-        (None, not_rowid())
-    );
-    assert_eq!(
-        alias("CREATE TABLE t(a INT PRIMARY KEY)"),
-        (None, not_rowid())
-    );
-    assert_eq!(
-        alias("CREATE TABLE t(a TEXT PRIMARY KEY)"),
-        (None, not_rowid())
-    );
-    assert_eq!(
-        alias("CREATE TABLE t(a INTEGER, b, PRIMARY KEY(a, b))"),
-        (None, not_rowid())
-    );
-    assert_eq!(
-        alias("CREATE TABLE t(a INT, PRIMARY KEY(a))"),
         (None, not_rowid())
     );
     assert_eq!(
@@ -136,6 +121,23 @@ fn the_rowid_alias() {
         alias("CREATE TABLE t(a INTEGER, PRIMARY KEY())"),
         (None, not_rowid())
     );
+    // A key that is not the rowid makes an automatic index, not a limit.
+    assert_eq!(
+        alias("CREATE TABLE t(a INT PRIMARY KEY)"),
+        (None, Vec::new())
+    );
+    assert_eq!(
+        alias("CREATE TABLE t(a TEXT PRIMARY KEY)"),
+        (None, Vec::new())
+    );
+    assert_eq!(
+        alias("CREATE TABLE t(a INTEGER, b, PRIMARY KEY(a, b))"),
+        (None, Vec::new())
+    );
+    assert_eq!(
+        alias("CREATE TABLE t(a INT, PRIMARY KEY(a))"),
+        (None, Vec::new())
+    );
     assert_eq!(
         alias("CREATE TABLE t(a INTEGER PRIMARY KEY ON CONFLICT REPLACE AUTOINCREMENT)"),
         (
@@ -145,6 +147,58 @@ fn the_rowid_alias() {
                 "AUTOINCREMENT".to_string()
             ]
         )
+    );
+}
+
+#[test]
+fn unique_keys_of_the_constraints() {
+    let table = create("CREATE TABLE t(a UNIQUE, b INT PRIMARY KEY, c, UNIQUE(c, a))");
+    assert_eq!(table.unique_keys, [vec![0], vec![1], vec![2, 0]]);
+    assert_eq!(table.write_limits, Vec::<String>::new());
+}
+
+#[test]
+fn a_primary_key_on_text_is_a_key() {
+    assert_eq!(
+        create("CREATE TABLE t(a TEXT PRIMARY KEY)").unique_keys,
+        [vec![0]]
+    );
+    let table = create("CREATE TABLE t(a, b, PRIMARY KEY(b, a))");
+    assert_eq!(table.unique_keys, [vec![1, 0]]);
+    assert_eq!(table.write_limits, Vec::<String>::new());
+}
+
+#[test]
+fn the_rowid_alias_is_not_a_key() {
+    let table = create("CREATE TABLE t(a INTEGER PRIMARY KEY)");
+    assert_eq!(table.rowid_alias, Some(0));
+    assert_eq!(table.unique_keys, Vec::<Vec<usize>>::new());
+}
+
+#[test]
+fn a_repeated_key_is_dropped() {
+    let table = create("CREATE TABLE t(a UNIQUE, UNIQUE(a), b, UNIQUE(a, b), UNIQUE(b, a))");
+    assert_eq!(table.unique_keys, [vec![0], vec![0, 1], vec![1, 0]]);
+}
+
+#[test]
+fn a_key_that_rsqlite_cannot_index_keeps_its_limit() {
+    let table = create("CREATE TABLE t(a, UNIQUE(a DESC))");
+    assert_eq!(table.unique_keys, Vec::<Vec<usize>>::new());
+    assert_eq!(table.write_limits, ["a UNIQUE constraint"]);
+    let table = create("CREATE TABLE t(a PRIMARY KEY DESC)");
+    assert_eq!(table.unique_keys, Vec::<Vec<usize>>::new());
+    assert_eq!(table.write_limits, ["a PRIMARY KEY that is not the rowid"]);
+    let table = create("CREATE TABLE t(a, PRIMARY KEY(a COLLATE nocase))");
+    assert_eq!(table.unique_keys, Vec::<Vec<usize>>::new());
+    assert_eq!(table.write_limits, ["a PRIMARY KEY that is not the rowid"]);
+}
+
+#[test]
+fn a_key_names_a_missing_column() {
+    assert_eq!(
+        parse("CREATE TABLE t(a, UNIQUE(x))").unwrap_err(),
+        crate::error::Error::Sql("no such column: x".into())
     );
 }
 
@@ -181,17 +235,15 @@ fn constraints_that_limit_the_table() {
         table.write_limits,
         [
             "an ON CONFLICT clause",
-            "a UNIQUE constraint",
             "a CHECK constraint",
             "an ON CONFLICT clause",
             "an ON CONFLICT clause",
             "an ON CONFLICT clause",
-            "a UNIQUE constraint",
             "a CHECK constraint",
-            "an ON CONFLICT clause",
-            "a PRIMARY KEY that is not the rowid"
+            "an ON CONFLICT clause"
         ]
     );
+    assert_eq!(table.unique_keys, [vec![0], vec![0, 1]]);
     assert!(table.sql.ends_with(") WITHOUT ROWID, STRICT"));
     assert_eq!(
         create("CREATE TABLE t(a) strict").read_limits,
@@ -219,5 +271,6 @@ fn foreign_keys_are_read_and_not_enforced() {
         ColumnDefault::Value(Value::Integer(5))
     );
     assert_eq!(table.read_limits, Vec::<String>::new());
-    assert_eq!(table.write_limits, ["a UNIQUE constraint"]);
+    assert_eq!(table.write_limits, Vec::<String>::new());
+    assert_eq!(table.unique_keys, [[4]]);
 }

@@ -168,7 +168,7 @@ fn the_parts_that_rsqlite_cannot_keep_correct_are_unsupported() {
         CREATE INDEX i ON w(a + 1);
         CREATE TABLE g(a);
         CREATE TRIGGER tr AFTER INSERT ON g BEGIN SELECT 1; END;
-        CREATE TABLE k(a PRIMARY KEY, b);
+        CREATE TABLE k(a PRIMARY KEY DESC, b);
         CREATE TABLE full(id INTEGER PRIMARY KEY);
         INSERT INTO full VALUES (9223372036854775807);";
     let twins = Twins::new("write-unsupported", setup);
@@ -178,8 +178,8 @@ fn the_parts_that_rsqlite_cannot_keep_correct_are_unsupported() {
         "INSERT INTO g VALUES (1)",
         "INSERT INTO k VALUES (1, 2)",
         "INSERT INTO full VALUES (NULL)",
-        "CREATE TABLE n(a UNIQUE)",
-        "CREATE TABLE n(a, b, PRIMARY KEY (a, b))",
+        "CREATE TABLE n(a UNIQUE ON CONFLICT IGNORE)",
+        "CREATE TABLE n(a, b, PRIMARY KEY (a DESC, b))",
         "CREATE TABLE n(a INTEGER PRIMARY KEY AUTOINCREMENT)",
         "CREATE TABLE n(a CHECK (a > 0))",
         "CREATE TABLE n(a DEFAULT (1 + 1))",
