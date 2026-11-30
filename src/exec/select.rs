@@ -181,7 +181,7 @@ impl Group {
         Group {
             accumulators: specs
                 .iter()
-                .map(|spec| Accumulator::new(spec.func))
+                .map(|spec| Accumulator::new(spec.func, spec.distinct))
                 .collect(),
             extreme: (extremes.len() == 1).then(|| extremes[0]),
             row: None,
@@ -193,7 +193,12 @@ impl Group {
         let mut extreme_moved = false;
         for (index, (accumulator, spec)) in self.accumulators.iter_mut().zip(specs).enumerate() {
             let value = spec.arg.as_ref().map(|arg| eval(arg, row)).transpose()?;
-            let moved = accumulator.add(value.as_ref())?;
+            let separator = spec
+                .separator
+                .as_ref()
+                .map(|sep| eval(sep, row))
+                .transpose()?;
+            let moved = accumulator.add(value.as_ref(), separator.as_ref())?;
             if Some(index) == self.extreme {
                 extreme_moved = moved;
             }
@@ -583,6 +588,8 @@ mod tests {
         Expr::Aggregate {
             func: AggregateFunc::Count,
             arg: None,
+            distinct: false,
+            separator: None,
         }
     }
 

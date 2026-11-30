@@ -1,8 +1,8 @@
-//! The aggregate functions `count`, `sum`, `total`, `avg`, `min` and `max`,
-//! with the rules of SQLite 3.54.1.
+//! The aggregate functions `count`, `sum`, `total`, `avg`, `min`, `max` and
+//! `group_concat`, with the rules of SQLite 3.54.1.
 
 use super::arith::to_number;
-use super::compare::compare_values;
+use super::compare::{compare_values, number_to_text};
 use crate::error::{Error, Result};
 use crate::sql::AggregateFunc;
 use crate::value::Value;
@@ -30,10 +30,15 @@ pub(crate) struct Accumulator {
     real_error: f64,
     /// The smallest or the largest value so far (`min` and `max`).
     extreme: Option<Value>,
+    /// `DISTINCT`: a value counts once, and this keeps the values counted.
+    distinct: bool,
+    seen: Vec<Value>,
+    /// The text of `group_concat` so far; `None` until a value comes.
+    joined: Option<String>,
 }
 
 impl Accumulator {
-    pub(crate) fn new(func: AggregateFunc) -> Accumulator {
+    pub(crate) fn new(func: AggregateFunc, distinct: bool) -> Accumulator {
         Accumulator {
             func,
             count: 0,
@@ -44,12 +49,17 @@ impl Accumulator {
             real_sum: 0.0,
             real_error: 0.0,
             extreme: None,
+            distinct,
+            seen: Vec::new(),
+            joined: None,
         }
     }
 
-    /// Add one row. `value` is `None` for `count(*)`. The result is true when
-    /// the value becomes the new `min` or `max`, the first value included.
-    pub(crate) fn add(&mut self, value: Option<&Value>) -> Result<bool> {
+    /// Add one row. `value` is `None` for `count(*)`. `separator` is the
+    /// separator of the row for `group_concat`, `None` when there is none.
+    /// The result is true when the value becomes the new `min` or `max`, the
+    /// first value included.
+    pub(crate) fn add(&mut self, value: Option<&Value>, separator: Option<&Value>) -> Result<bool> {
         let value = match value {
             None => {
                 self.count += 1;
@@ -58,15 +68,41 @@ impl Accumulator {
             Some(Value::Null) => return Ok(false),
             Some(value) => value,
         };
+        if self.distinct {
+            if self
+                .seen
+                .iter()
+                .any(|kept| compare_values(kept, value) == Ordering::Equal)
+            {
+                return Ok(false);
+            }
+            self.seen.push(value.clone());
+        }
         self.count += 1;
         Ok(match self.func {
             AggregateFunc::Count => false,
             AggregateFunc::Min | AggregateFunc::Max => self.keep_extreme(value),
+            AggregateFunc::GroupConcat => {
+                self.concat(value, separator);
+                false
+            }
             _ => {
                 self.add_number(value);
                 false
             }
         })
+    }
+
+    /// Append a value to the text of `group_concat`. The separator of this
+    /// row goes before the value. Without a separator it is `,`.
+    fn concat(&mut self, value: &Value, separator: Option<&Value>) {
+        let piece = text_of(value);
+        if let Some(joined) = self.joined.as_mut() {
+            joined.push_str(&separator.map_or(",".to_string(), text_of));
+            joined.push_str(&piece);
+        } else {
+            self.joined = Some(piece);
+        }
     }
 
     /// The value of the aggregate for all rows added.
@@ -91,6 +127,7 @@ impl Accumulator {
                     Value::Real(self.total() / self.count as f64)
                 }
             }
+            AggregateFunc::GroupConcat => self.joined.clone().map_or(Value::Null, Value::Text),
         })
     }
 
@@ -213,6 +250,17 @@ fn whole_integer(value: &Value) -> Option<i64> {
     }
 }
 
+/// The text of a value for `group_concat`. NULL is empty text, and a number
+/// is written as `number_to_text` writes it.
+fn text_of(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Text(text) => text.clone(),
+        Value::Integer(_) | Value::Real(_) => number_to_text(value).unwrap_or_default(),
+        Value::Blob(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
 /// The number at the start of a value, as a real. Text that is not a number
 /// counts as 0, as in arithmetic.
 fn real_of(value: &Value) -> f64 {
@@ -228,11 +276,27 @@ mod tests {
     use super::*;
 
     fn run(func: AggregateFunc, values: &[Value]) -> Result<Value> {
-        let mut accumulator = Accumulator::new(func);
-        for value in values {
-            accumulator.add(Some(value))?;
+        let rows: Vec<(Value, Option<Value>)> = values.iter().map(|v| (v.clone(), None)).collect();
+        run_rows(func, false, &rows)
+    }
+
+    /// Add each value with its separator (`group_concat` only), and finish.
+    fn run_rows(
+        func: AggregateFunc,
+        distinct: bool,
+        rows: &[(Value, Option<Value>)],
+    ) -> Result<Value> {
+        let mut accumulator = Accumulator::new(func, distinct);
+        for (value, separator) in rows {
+            accumulator.add(Some(value), separator.as_ref())?;
         }
         accumulator.finish()
+    }
+
+    /// Run `func` on `values` with `DISTINCT`.
+    fn run_distinct(func: AggregateFunc, values: &[Value]) -> Result<Value> {
+        let rows: Vec<(Value, Option<Value>)> = values.iter().map(|v| (v.clone(), None)).collect();
+        run_rows(func, true, &rows)
     }
 
     fn int(i: i64) -> Value {
@@ -246,9 +310,9 @@ mod tests {
     #[test]
     fn count_star_and_count_value() {
         let values = [int(1), Value::Null, text("a")];
-        let mut star = Accumulator::new(AggregateFunc::Count);
+        let mut star = Accumulator::new(AggregateFunc::Count, false);
         for _ in &values {
-            star.add(None).unwrap();
+            star.add(None, None).unwrap();
         }
         assert_eq!(star.finish().unwrap(), int(3));
         assert_eq!(run(AggregateFunc::Count, &values).unwrap(), int(2));
@@ -324,19 +388,19 @@ mod tests {
 
     #[test]
     fn add_returns_true_for_a_new_extreme() {
-        let mut min = Accumulator::new(AggregateFunc::Min);
-        assert!(!min.add(Some(&Value::Null)).unwrap());
-        assert!(min.add(Some(&int(5))).unwrap());
-        assert!(!min.add(Some(&int(7))).unwrap());
-        assert!(min.add(Some(&int(1))).unwrap());
-        let mut max = Accumulator::new(AggregateFunc::Max);
-        assert!(max.add(Some(&int(5))).unwrap());
-        assert!(!max.add(Some(&int(1))).unwrap());
-        assert!(max.add(Some(&int(9))).unwrap());
+        let mut min = Accumulator::new(AggregateFunc::Min, false);
+        assert!(!min.add(Some(&Value::Null), None).unwrap());
+        assert!(min.add(Some(&int(5)), None).unwrap());
+        assert!(!min.add(Some(&int(7)), None).unwrap());
+        assert!(min.add(Some(&int(1)), None).unwrap());
+        let mut max = Accumulator::new(AggregateFunc::Max, false);
+        assert!(max.add(Some(&int(5)), None).unwrap());
+        assert!(!max.add(Some(&int(1)), None).unwrap());
+        assert!(max.add(Some(&int(9)), None).unwrap());
         // `sum` never reports an extreme.
-        let mut sum = Accumulator::new(AggregateFunc::Sum);
-        assert!(!sum.add(Some(&int(1))).unwrap());
-        assert!(!sum.add(None).unwrap());
+        let mut sum = Accumulator::new(AggregateFunc::Sum, false);
+        assert!(!sum.add(Some(&int(1)), None).unwrap());
+        assert!(!sum.add(None, None).unwrap());
     }
 
     #[test]
@@ -414,13 +478,95 @@ mod tests {
             AggregateFunc::Avg,
             AggregateFunc::Min,
             AggregateFunc::Max,
+            AggregateFunc::GroupConcat,
         ];
         let names = funcs.map(AggregateFunc::name);
-        assert_eq!(names, ["count", "sum", "total", "avg", "min", "max"]);
+        assert_eq!(
+            names,
+            ["count", "sum", "total", "avg", "min", "max", "group_concat"]
+        );
     }
 
     #[test]
     fn a_null_counts_as_zero_in_a_real() {
         assert_eq!(real_of(&Value::Null), 0.0);
+    }
+
+    #[test]
+    fn group_concat_joins_text() {
+        let values = [
+            text("a"),
+            int(1),
+            Value::Real(1.5),
+            Value::Null,
+            Value::Blob(b"x".to_vec()),
+        ];
+        assert_eq!(
+            run(AggregateFunc::GroupConcat, &values).unwrap(),
+            text("a,1,1.5,x")
+        );
+        assert_eq!(run(AggregateFunc::GroupConcat, &[]).unwrap(), Value::Null);
+        assert_eq!(
+            run(AggregateFunc::GroupConcat, &[Value::Null]).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            run(AggregateFunc::GroupConcat, &[text("")]).unwrap(),
+            text("")
+        );
+    }
+
+    #[test]
+    fn group_concat_uses_the_separator_of_the_current_row() {
+        // The separator of a row goes before its value. The first row's
+        // separator is never used. A NULL separator is empty text.
+        let rows = [
+            (int(1), Some(text(","))),
+            (int(2), Some(Value::Null)),
+            (int(3), Some(int(5))),
+            (int(4), Some(text("-"))),
+        ];
+        assert_eq!(
+            run_rows(AggregateFunc::GroupConcat, false, &rows).unwrap(),
+            text("1253-4")
+        );
+    }
+
+    #[test]
+    fn distinct_counts_each_value_once() {
+        let values = [
+            int(1),
+            Value::Real(1.0),
+            text("1"),
+            int(1),
+            Value::Null,
+            text("1"),
+            text("a"),
+        ];
+        assert_eq!(run_distinct(AggregateFunc::Count, &values).unwrap(), int(3));
+        assert_eq!(
+            run_distinct(AggregateFunc::Sum, &[int(2), int(2), int(3)]).unwrap(),
+            int(5)
+        );
+        assert_eq!(
+            run_distinct(AggregateFunc::Total, &[int(2), int(2), int(3)]).unwrap(),
+            Value::Real(5.0)
+        );
+        assert_eq!(
+            run_distinct(AggregateFunc::Avg, &[int(2), int(2), int(4)]).unwrap(),
+            Value::Real(3.0)
+        );
+        assert_eq!(
+            run_distinct(
+                AggregateFunc::GroupConcat,
+                &[text("a"), text("a"), text("b")]
+            )
+            .unwrap(),
+            text("a,b")
+        );
+        assert_eq!(
+            run_distinct(AggregateFunc::Min, &[int(3), int(3), int(1)]).unwrap(),
+            int(1)
+        );
     }
 }

@@ -684,6 +684,8 @@ fn aggregate(func: AggregateFunc, arg: Option<Expr>) -> Expr {
     Expr::Aggregate {
         func,
         arg: arg.map(Box::new),
+        distinct: false,
+        separator: None,
     }
 }
 
@@ -692,6 +694,54 @@ fn column_a() -> Expr {
         table: None,
         name: "a".into(),
     }
+}
+
+#[test]
+fn aggregate_distinct_and_group_concat_parse() {
+    let a = column_a;
+    let distinct = |func: AggregateFunc| Expr::Aggregate {
+        func,
+        arg: Some(Box::new(a())),
+        distinct: true,
+        separator: None,
+    };
+    assert_eq!(expr("count(DISTINCT a)"), distinct(AggregateFunc::Count));
+    assert_eq!(expr("sum(DISTINCT a)"), distinct(AggregateFunc::Sum));
+    assert_eq!(expr("total(DISTINCT a)"), distinct(AggregateFunc::Total));
+    assert_eq!(expr("avg(DISTINCT a)"), distinct(AggregateFunc::Avg));
+    assert_eq!(expr("min(DISTINCT a)"), distinct(AggregateFunc::Min));
+    assert_eq!(expr("max(DISTINCT a)"), distinct(AggregateFunc::Max));
+    assert_eq!(
+        expr("group_concat(a)"),
+        aggregate(AggregateFunc::GroupConcat, Some(a()))
+    );
+    assert_eq!(
+        expr("group_concat(a, ';')"),
+        Expr::Aggregate {
+            func: AggregateFunc::GroupConcat,
+            arg: Some(Box::new(a())),
+            distinct: false,
+            separator: Some(Box::new(Expr::Literal(Value::Text(";".into())))),
+        }
+    );
+    assert_eq!(
+        expr("group_concat(DISTINCT a)"),
+        Expr::Aggregate {
+            func: AggregateFunc::GroupConcat,
+            arg: Some(Box::new(a())),
+            distinct: true,
+            separator: None,
+        }
+    );
+    assert_eq!(
+        expr("GROUP_CONCAT(a, a)"),
+        Expr::Aggregate {
+            func: AggregateFunc::GroupConcat,
+            arg: Some(Box::new(a())),
+            distinct: false,
+            separator: Some(Box::new(a())),
+        }
+    );
 }
 
 #[test]

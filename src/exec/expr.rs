@@ -58,6 +58,8 @@ pub(crate) enum Bound {
 pub(crate) struct AggregateSpec {
     pub(crate) func: AggregateFunc,
     pub(crate) arg: Option<Bound>,
+    pub(crate) distinct: bool,
+    pub(crate) separator: Option<Bound>,
 }
 
 /// One row of the tables of a `FROM` clause: the rowid of each table, and
@@ -203,7 +205,12 @@ pub(crate) fn bind_with(
                 otherwise: otherwise.map(Box::new),
             }
         }
-        Expr::Aggregate { func, arg } => {
+        Expr::Aggregate {
+            func,
+            arg,
+            distinct,
+            separator,
+        } => {
             let Some(specs) = aggregates.as_mut() else {
                 let name = func.name();
                 return Err(Error::Sql(format!("misuse of aggregate function {name}()")));
@@ -213,7 +220,16 @@ pub(crate) fn bind_with(
                 .as_deref()
                 .map(|arg| bind_with(arg, tables, &mut None))
                 .transpose()?;
-            specs.push(AggregateSpec { func: *func, arg });
+            let separator = separator
+                .as_deref()
+                .map(|sep| bind_with(sep, tables, &mut None))
+                .transpose()?;
+            specs.push(AggregateSpec {
+                func: *func,
+                arg,
+                distinct: *distinct,
+                separator,
+            });
             Bound::Aggregate(specs.len() - 1)
         }
     })
@@ -714,5 +730,36 @@ mod tests {
         assert_eq!(run(&t, "a NOT BETWEEN 1 AND 5", &values), Value::Integer(0));
         assert_eq!(run(&t, "a BETWEEN NULL AND 9", &values), Value::Null);
         assert_eq!(run(&t, "a BETWEEN 6 AND NULL", &values), Value::Integer(0));
+    }
+
+    #[test]
+    fn an_aggregate_spec_keeps_distinct_and_separator() {
+        let t = table("CREATE TABLE t(a)");
+        let tables = std::slice::from_ref(&t);
+        let mut specs = Some(Vec::new());
+        bind_with(&expr("group_concat(a, ';')"), tables, &mut specs).unwrap();
+        let specs = specs.unwrap();
+        assert_eq!(
+            specs[0].separator,
+            Some(Bound::Literal(Value::Text(";".into())))
+        );
+        assert!(!specs[0].distinct);
+
+        let mut specs = Some(Vec::new());
+        bind_with(&expr("count(DISTINCT a)"), tables, &mut specs).unwrap();
+        let specs = specs.unwrap();
+        assert!(specs[0].distinct);
+        assert_eq!(specs[0].separator, None);
+
+        // The separator has no aggregate in it, as the argument has none.
+        assert_eq!(
+            bind_with(
+                &expr("group_concat(a, max(a))"),
+                tables,
+                &mut Some(Vec::new())
+            )
+            .unwrap_err(),
+            Error::Sql("misuse of aggregate function max()".into())
+        );
     }
 }
