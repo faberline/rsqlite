@@ -304,14 +304,6 @@ fn syntax_errors_of_create_table() {
 #[test]
 fn statements_that_are_not_supported() {
     assert_eq!(
-        unsupported("CREATE INDEX i ON t(a)"),
-        "the statement CREATE INDEX"
-    );
-    assert_eq!(
-        unsupported("CREATE UNIQUE INDEX i ON t(a)"),
-        "the statement CREATE UNIQUE"
-    );
-    assert_eq!(
         unsupported("create view v AS SELECT 1"),
         "the statement CREATE VIEW"
     );

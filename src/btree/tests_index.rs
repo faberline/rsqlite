@@ -588,3 +588,52 @@ fn two_pages_of_different_kinds_are_corrupt() {
     let result = delete_index_key(&mut pager, 2, &small(1, 1));
     assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
 }
+
+/// The pages of the tree at `root`: its tree pages and its overflow pages.
+fn pages_of(pager: &mut Pager, root: u32) -> u32 {
+    let mut count = 0;
+    let mut pending = vec![root];
+    while let Some(number) = pending.pop() {
+        count += 1;
+        let (cells, children) = match parse(pager, number) {
+            IndexPage::Interior { cells, right_child } => {
+                let mut children: Vec<u32> = cells.iter().map(|c| c.left_child).collect();
+                children.push(right_child);
+                (cells, children)
+            }
+            IndexPage::Leaf(cells) => (cells, Vec::new()),
+        };
+        pending.extend(children);
+        for cell in &cells {
+            if cell.overflow != 0 {
+                let rest = cell.payload_size - cell.local.len();
+                count += rest.div_ceil(SIZE - 4) as u32;
+            }
+        }
+    }
+    count
+}
+
+#[test]
+fn free_index_tree_frees_every_page() {
+    use super::index_free::free_index_tree;
+
+    let mut pager = pager(Vec::new());
+    let root = pager.allocate_page().unwrap();
+    let empty = IndexPage::Leaf(Vec::new())
+        .encode(root, SIZE, SIZE)
+        .unwrap();
+    pager.write_page(root, empty).unwrap();
+    for n in 0..40 {
+        assert!(insert_index_key(&mut pager, root, &big(n, n)).unwrap());
+    }
+    // The tree has interior pages and overflow pages.
+    assert!(matches!(
+        parse(&mut pager, root),
+        IndexPage::Interior { .. }
+    ));
+    let expected = pages_of(&mut pager, root);
+    let before = pager.header().freelist_pages;
+    free_index_tree(&mut pager, root).unwrap();
+    assert_eq!(pager.header().freelist_pages - before, expected);
+}

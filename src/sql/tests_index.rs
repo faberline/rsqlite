@@ -1,0 +1,92 @@
+//! Tests of the parser of `CREATE INDEX` and `DROP INDEX`.
+
+use super::*;
+use crate::error::Error;
+
+fn unsupported(sql: &str) -> String {
+    let error = parse(sql).unwrap_err();
+    assert!(matches!(error, Error::Unsupported(_)), "{sql}: {error:?}");
+    error.to_string().replacen("unsupported: ", "", 1)
+}
+
+fn syntax(sql: &str) -> String {
+    let error = parse(sql).unwrap_err();
+    assert!(matches!(error, Error::Syntax(_)), "{sql}: {error:?}");
+    error.to_string()
+}
+
+#[test]
+fn create_index_is_parsed() {
+    let got = parse("CREATE UNIQUE INDEX IF NOT EXISTS i ON t(a, b ASC);").unwrap();
+    let want = Statement::CreateIndex(CreateIndex {
+        name: "i".into(),
+        table: "t".into(),
+        unique: true,
+        if_not_exists: true,
+        columns: vec!["a".into(), "b".into()],
+        sql: "CREATE UNIQUE INDEX i ON t(a, b ASC)".into(),
+    });
+    assert_eq!(got, vec![want]);
+    let got = parse("CREATE INDEX \"x y\" ON t(a)").unwrap();
+    let want = Statement::CreateIndex(CreateIndex {
+        name: "x y".into(),
+        table: "t".into(),
+        unique: false,
+        if_not_exists: false,
+        columns: vec!["a".into()],
+        sql: "CREATE INDEX \"x y\" ON t(a)".into(),
+    });
+    assert_eq!(got, vec![want]);
+}
+
+#[test]
+fn drop_index_is_parsed() {
+    let want = |if_exists| {
+        vec![Statement::DropIndex(DropIndex {
+            name: "i".into(),
+            if_exists,
+        })]
+    };
+    assert_eq!(parse("DROP INDEX i").unwrap(), want(false));
+    assert_eq!(parse("DROP INDEX IF EXISTS i;").unwrap(), want(true));
+}
+
+#[test]
+fn index_limits_are_unsupported() {
+    assert_eq!(
+        unsupported("CREATE INDEX i ON t(a DESC)"),
+        "a descending index column"
+    );
+    assert_eq!(
+        unsupported("CREATE INDEX i ON t(a COLLATE NOCASE)"),
+        "COLLATE in an index"
+    );
+    assert_eq!(
+        unsupported("CREATE INDEX i ON t(a) WHERE a > 1"),
+        "a partial index"
+    );
+    assert_eq!(
+        unsupported("CREATE INDEX main.i ON t(a)"),
+        "a schema name before an index name"
+    );
+    assert_eq!(
+        unsupported("DROP INDEX main.i"),
+        "a schema name before an index name"
+    );
+}
+
+#[test]
+fn index_syntax_errors() {
+    assert_eq!(
+        syntax("CREATE INDEX i ON t(a+1)"),
+        "near \"+\": syntax error"
+    );
+    assert_eq!(syntax("CREATE INDEX i ON t()"), "near \")\": syntax error");
+    assert_eq!(syntax("CREATE INDEX i t(a)"), "near \"t\": syntax error");
+    assert_eq!(syntax("DROP INDEX"), "incomplete input");
+}
+
+#[test]
+fn drop_table_is_still_unsupported() {
+    assert_eq!(unsupported("DROP TABLE t"), "the statement DROP");
+}

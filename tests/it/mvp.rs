@@ -229,7 +229,6 @@ fn each_unsupported_statement_says_so() {
         "SELECT * FROM (SELECT 1)",
         "SELECT 1 UNION SELECT 2",
         "SELECT * FROM main.users",
-        "CREATE INDEX i ON users(name)",
         "CREATE VIEW w AS SELECT 1",
         "CREATE TABLE n AS SELECT 1",
         "CREATE TEMP TABLE n(a)",

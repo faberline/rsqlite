@@ -221,6 +221,9 @@ impl Parser<'_> {
         }
         if self.keyword("CREATE") {
             self.params = None;
+            if self.at_any_keyword(&["INDEX", "UNIQUE"]) {
+                return self.create_index().map(Statement::CreateIndex);
+            }
             return self.create_table().map(Statement::CreateTable);
         }
         if self.keyword("INSERT") {
@@ -246,6 +249,10 @@ impl Parser<'_> {
             let _ = self.keyword("TRANSACTION");
             self.reject(&["TO"], "ROLLBACK TO a savepoint")?;
             return Ok(Statement::Rollback);
+        }
+        if self.at_keyword("DROP") && self.keyword_at(1, "INDEX") {
+            self.advance(2);
+            return self.drop_index().map(Statement::DropIndex);
         }
         if self.at_any_keyword(&OTHER_STATEMENTS) {
             let word = self.token_text(self.at).to_ascii_uppercase();

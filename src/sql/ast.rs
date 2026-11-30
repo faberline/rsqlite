@@ -7,6 +7,8 @@ use crate::value::Value;
 pub enum Statement {
     Select(Select),
     CreateTable(CreateTable),
+    CreateIndex(CreateIndex),
+    DropIndex(DropIndex),
     Insert(Insert),
     Delete(Delete),
     Update(Update),
@@ -275,6 +277,32 @@ pub struct CreateTable {
     pub write_limits: Vec<String>,
     /// The statement as SQLite keeps it in the schema table.
     pub sql: String,
+}
+
+/// A `CREATE [UNIQUE] INDEX` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreateIndex {
+    /// The name of the index.
+    pub name: String,
+    /// The name of the indexed table.
+    pub table: String,
+    /// The index has `UNIQUE`.
+    pub unique: bool,
+    /// The statement has `IF NOT EXISTS`.
+    pub if_not_exists: bool,
+    /// The names of the indexed columns, in order.
+    pub columns: Vec<String>,
+    /// The statement as SQLite keeps it in the schema table: no `IF NOT EXISTS`.
+    pub sql: String,
+}
+
+/// A `DROP INDEX` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DropIndex {
+    /// The name of the index.
+    pub name: String,
+    /// The statement has `IF EXISTS`.
+    pub if_exists: bool,
 }
 
 #[cfg(test)]
