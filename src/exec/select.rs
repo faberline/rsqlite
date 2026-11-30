@@ -361,8 +361,8 @@ fn for_each_combination(
 /// for each aggregate call, and the row that the bare columns read.
 struct Group {
     accumulators: Vec<Accumulator>,
-    /// The only `min` or `max` call, when the query has exactly one: a bare
-    /// column then reads the row of its extreme value.
+    /// The last `min` or `max` call of the query: a bare column then reads the
+    /// row of its extreme value, as the reference does.
     extreme: Option<usize>,
     /// The rowids and the values of that row. The last row when no `min` or
     /// `max` call decides it, or the first row in a `GROUP BY` group.
@@ -385,7 +385,7 @@ impl Group {
                 .iter()
                 .map(|spec| Accumulator::new(spec.func, spec.distinct))
                 .collect(),
-            extreme: (extremes.len() == 1).then(|| extremes[0]),
+            extreme: extremes.last().copied(),
             row: None,
             first_row,
         }

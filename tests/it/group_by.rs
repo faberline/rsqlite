@@ -20,6 +20,21 @@ fn one_group_term_on_each_column() {
 }
 
 #[test]
+fn bare_column_follows_the_last_min_or_max() {
+    let dir = TempDir::new("group-by-extremes");
+    let db = kinds_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT b, id, min(id), max(id) FROM kinds GROUP BY b",
+            "SELECT b, id, max(id), min(id) FROM kinds GROUP BY b",
+            "SELECT b, id, min(id), max(id), sum(i) FROM kinds GROUP BY b",
+            "SELECT b, id, max(id), min(id) FROM kinds WHERE b = 5",
+        ],
+    );
+}
+
+#[test]
 fn two_group_terms() {
     let dir = TempDir::new("group-by-two");
     let db = kinds_db(&dir);
