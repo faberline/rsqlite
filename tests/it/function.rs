@@ -88,6 +88,18 @@ fn iif_and_coalesce_with_more_arguments_match_the_reference() {
     }
     queries.push("SELECT coalesce(NULL, NULL, NULL, 4)".to_string());
     queries.push("SELECT coalesce(NULL, 'b', NULL, 4)".to_string());
+    for sql in [
+        "SELECT iif(1, 'a')",
+        "SELECT iif(0, 'a')",
+        "SELECT iif(NULL, 'a')",
+        "SELECT iif(0, 1, 0, 2)",
+        "SELECT iif(0, 1, 1, 2)",
+        "SELECT iif(0, 1, 0, 2, 3)",
+        "SELECT iif(0, 1, 1, 2, 3)",
+        "SELECT iif(0, 1, 0, 2, 3, 4)",
+    ] {
+        queries.push(sql.to_string());
+    }
     same_all(&db, &queries);
 }
 
@@ -108,6 +120,7 @@ fn errors_match_the_reference() {
         "SELECT typeof()",
         "SELECT length(1, 2)",
         "SELECT iif(1)",
+        "SELECT iif()",
     ] {
         same_error(&db, sql);
     }

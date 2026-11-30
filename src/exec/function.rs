@@ -14,7 +14,7 @@ pub(crate) fn arity(name: &str) -> Option<(usize, Option<usize>)> {
         "typeof" | "length" | "abs" => (1, Some(1)),
         "ifnull" | "nullif" => (2, Some(2)),
         "coalesce" => (2, None),
-        "iif" => (3, Some(3)),
+        "iif" => (2, None),
         _ => return None,
     })
 }
@@ -48,12 +48,26 @@ pub(crate) fn call(name: &str, args: Vec<Value>) -> Result<Value> {
                 args[0].clone()
             },
         ),
-        "iif" => Ok(if truth(&args[0]) == Some(true) {
-            args[1].clone()
-        } else {
-            args[2].clone()
-        }),
+        "iif" => Ok(iif(&args)),
         _ => Err(Error::Sql(format!("no such function: {name}"))),
+    }
+}
+
+/// `iif(c1, v1, c2, v2, ..., else)`: the value of the first pair whose
+/// condition is true. An odd count ends with the `else` value; an even count
+/// with no true condition gives NULL.
+fn iif(args: &[Value]) -> Value {
+    let mut at = 0;
+    while at + 1 < args.len() {
+        if truth(&args[at]) == Some(true) {
+            return args[at + 1].clone();
+        }
+        at += 2;
+    }
+    if args.len() % 2 == 1 {
+        args[args.len() - 1].clone()
+    } else {
+        Value::Null
     }
 }
 
@@ -216,11 +230,32 @@ mod tests {
     }
 
     #[test]
+    fn iif_with_two_arguments_gives_null_when_the_condition_is_false() {
+        assert_eq!(call("iif", vec![int(1), text("a")]).unwrap(), text("a"));
+        assert_eq!(call("iif", vec![int(0), text("a")]).unwrap(), Value::Null);
+    }
+
+    #[test]
+    fn iif_with_pairs_takes_the_first_true_condition() {
+        // iif(c1, v1, c2, v2, else): the first true condition gives its value.
+        let pairs = |c1, c2| vec![int(c1), text("a"), int(c2), text("b"), text("e")];
+        assert_eq!(call("iif", pairs(0, 1)).unwrap(), text("b"));
+        assert_eq!(call("iif", pairs(1, 0)).unwrap(), text("a"));
+        assert_eq!(call("iif", pairs(0, 0)).unwrap(), text("e"));
+    }
+
+    #[test]
+    fn iif_with_an_even_count_and_no_true_condition_gives_null() {
+        let args = vec![int(0), text("a"), int(0), text("b")];
+        assert_eq!(call("iif", args).unwrap(), Value::Null);
+    }
+
+    #[test]
     fn arity_gives_the_argument_counts() {
         assert_eq!(arity("abs"), Some((1, Some(1))));
         assert_eq!(arity("coalesce"), Some((2, None)));
         assert_eq!(arity("ifnull"), Some((2, Some(2))));
-        assert_eq!(arity("iif"), Some((3, Some(3))));
+        assert_eq!(arity("iif"), Some((2, None)));
         assert_eq!(arity("upper"), None);
     }
 
