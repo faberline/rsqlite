@@ -372,13 +372,16 @@ struct Group {
     /// The last `min` or `max` call of the list: a bare column reads the row
     /// of its extreme value, as the reference does.
     extreme: Option<usize>,
-    /// The rowids and the values of that row. The last row when no `min` or
-    /// `max` call decides it.
+    /// The rowids and the values of that row. Without a `min` or `max` call
+    /// it is the first row of a group with `GROUP BY`, and the last row of
+    /// an aggregate query without `GROUP BY`.
     row: Option<(Vec<Option<i64>>, Vec<Value>)>,
+    /// The group has `GROUP BY`, so its bare columns read the first row.
+    first: bool,
 }
 
 impl Group {
-    fn new(specs: &[AggregateSpec]) -> Group {
+    fn new(specs: &[AggregateSpec], first: bool) -> Group {
         let extremes: Vec<usize> = specs
             .iter()
             .enumerate()
@@ -392,6 +395,7 @@ impl Group {
                 .collect(),
             extreme: extremes.last().copied(),
             row: None,
+            first,
         }
     }
 
@@ -410,7 +414,11 @@ impl Group {
                 extreme_moved = moved;
             }
         }
-        if self.extreme.is_none() || extreme_moved || self.row.is_none() {
+        let update = match self.extreme {
+            Some(_) => extreme_moved,
+            None => !self.first,
+        };
+        if update || self.row.is_none() {
             self.row = Some((row.rowids.to_vec(), row.values.to_vec()));
         }
         Ok(())
@@ -613,9 +621,7 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
     // An aggregate query, or a query with `GROUP BY`, gives one row for each group.
     let grouped = !specs.is_empty() || !select.group_by.is_empty();
     if having.is_some() && !grouped {
-        return Err(Error::Sql(
-            "a GROUP BY clause is required before HAVING".into(),
-        ));
+        return Err(Error::Sql("HAVING clause on a non-aggregate query".into()));
     }
 
     // Each kept row: its sort values, then its result values.
@@ -639,7 +645,7 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
             match groups.binary_search_by(|(other, _)| cmp_keys(other, &key)) {
                 Ok(index) => groups[index].1.add(&specs, row)?,
                 Err(index) => {
-                    let mut group = Group::new(&specs);
+                    let mut group = Group::new(&specs, !select.group_by.is_empty());
                     group.add(&specs, row)?;
                     groups.insert(index, (key, group));
                 }
@@ -670,7 +676,7 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
         // Without `GROUP BY`, an aggregate query has one group even with no
         // row. With `GROUP BY`, no row gives no group.
         if select.group_by.is_empty() && groups.is_empty() {
-            groups.push((Vec::new(), Group::new(&specs)));
+            groups.push((Vec::new(), Group::new(&specs, false)));
         }
         for (_, group) in groups {
             if let Some(pair) = group.finish(&exprs, having.as_ref(), &keys)? {
@@ -1271,7 +1277,7 @@ mod tests {
         let mut db = group_db();
         assert_eq!(
             db.query("SELECT a FROM g HAVING a > 1").unwrap_err(),
-            Error::Sql("a GROUP BY clause is required before HAVING".into())
+            Error::Sql("HAVING clause on a non-aggregate query".into())
         );
         assert_eq!(
             rows(&mut db, "SELECT count(*) FROM g HAVING count(*) > 100"),
@@ -1336,6 +1342,19 @@ mod tests {
         assert_eq!(
             rows(&mut db, "SELECT b, min(id), max(id) FROM m"),
             vec![vec![Value::Real(5.0), int(1), int(9)]]
+        );
+    }
+
+    #[test]
+    fn a_group_by_bare_column_reads_the_first_row() {
+        let mut db = database("CREATE TABLE m(b, k); INSERT INTO m VALUES ('x', 1), ('y', 1);");
+        assert_eq!(
+            rows(&mut db, "SELECT b, count(*) FROM m GROUP BY k"),
+            vec![vec![Value::Text("x".into()), Value::Integer(2)]]
+        );
+        assert_eq!(
+            rows(&mut db, "SELECT b, count(*) FROM m"),
+            vec![vec![Value::Text("y".into()), Value::Integer(2)]]
         );
     }
 
