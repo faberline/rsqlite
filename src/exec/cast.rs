@@ -1,6 +1,6 @@
 //! The CAST operator.
 
-use super::arith::to_number;
+use super::arith::{integer_prefix, to_number};
 use super::compare::{apply_affinity, number_to_text};
 use crate::sql::Affinity;
 use crate::value::Value;
@@ -23,10 +23,16 @@ pub(crate) fn cast(value: Value, affinity: Affinity) -> Value {
             }
             blob => blob,
         },
-        Affinity::Integer => match to_number(&value) {
-            Some(Value::Real(r)) => Value::Integer(r as i64),
-            Some(number) => number,
-            None => Value::Null,
+        // Text and a blob give only the integer digits at their start, so
+        // `'1e3'` is 1. A real is cut toward zero.
+        Affinity::Integer => match &value {
+            Value::Text(text) => Value::Integer(integer_prefix(text.as_bytes())),
+            Value::Blob(bytes) => Value::Integer(integer_prefix(bytes)),
+            _ => match to_number(&value) {
+                Some(Value::Real(r)) => Value::Integer(r as i64),
+                Some(number) => number,
+                None => Value::Null,
+            },
         },
         Affinity::Real => match to_number(&value) {
             Some(Value::Integer(i)) => Value::Real(i as f64),
@@ -102,7 +108,7 @@ mod tests {
     fn integer_cast_of_text_and_reals() {
         assert_eq!(cast(text("12abc"), Affinity::Integer), Value::Integer(12));
         assert_eq!(cast(text(" 3 "), Affinity::Integer), Value::Integer(3));
-        assert_eq!(cast(text("1e3"), Affinity::Integer), Value::Integer(1000));
+        assert_eq!(cast(text("1e3"), Affinity::Integer), Value::Integer(1));
         assert_eq!(cast(text("0x10"), Affinity::Integer), Value::Integer(0));
         assert_eq!(cast(text(""), Affinity::Integer), Value::Integer(0));
         assert_eq!(cast(text("abc"), Affinity::Integer), Value::Integer(0));

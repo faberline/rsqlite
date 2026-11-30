@@ -209,7 +209,7 @@ fn cut(value: &Value, number: &Number) -> i64 {
 
 /// The integer at the start of a text or a blob, saturated to the range of
 /// `i64`. Leading spaces are skipped and a zero byte ends the text.
-fn integer_prefix(bytes: &[u8]) -> i64 {
+pub(crate) fn integer_prefix(bytes: &[u8]) -> i64 {
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     let text = &bytes[..end];
     let mut i = 0;
