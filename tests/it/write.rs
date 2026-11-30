@@ -165,7 +165,7 @@ fn the_statements_that_the_reference_refuses_are_refused() {
 #[test]
 fn the_parts_that_rsqlite_cannot_keep_correct_are_unsupported() {
     let setup = "CREATE TABLE w(a);
-        CREATE INDEX i ON w(a);
+        CREATE INDEX i ON w(a + 1);
         CREATE TABLE g(a);
         CREATE TRIGGER tr AFTER INSERT ON g BEGIN SELECT 1; END;
         CREATE TABLE k(a PRIMARY KEY, b);
@@ -195,6 +195,10 @@ fn the_parts_that_rsqlite_cannot_keep_correct_are_unsupported() {
         );
     }
     assert_eq!(std::fs::read(&twins.ours).unwrap(), before);
+    let error = run(&twins.ours, "INSERT INTO w VALUES (1)").unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("an index that rsqlite cannot change"));
 
     let dir = TempDir::new("write-utf16");
     let db = dir.file("utf16.db");

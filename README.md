@@ -121,8 +121,8 @@ for each line. The number is the issue that adds the feature.
 
 - Indexes: a primary key that is not `INTEGER PRIMARY KEY`, `WITHOUT ROWID`,
   a descending index column, `COLLATE` and expressions in an index, a partial
-  index, a `UNIQUE` constraint in `CREATE TABLE`, and a change to a table that
-  has an index ([#26](https://github.com/faberline/rsqlite/issues/26)).
+  index, and a `UNIQUE` constraint in `CREATE TABLE`
+  ([#26](https://github.com/faberline/rsqlite/issues/26)).
 - `GROUP BY` and `HAVING`
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
 - The other functions, `CHECK`, `COLLATE` and a default that is an expression
@@ -141,9 +141,9 @@ for each line. The number is the issue that adds the feature.
   `CREATE VIRTUAL TABLE`, `RIGHT JOIN`, `FULL JOIN`, `NATURAL` joins and
   `JOIN ... USING`.
 
-A table that has an index, a trigger, a `UNIQUE` or `CHECK` constraint, a
-primary key that is not `INTEGER PRIMARY KEY`, `AUTOINCREMENT`, or a default
-that is an expression is read-only: `SELECT` reads it, and a change gives the
+A table that has a trigger, a `UNIQUE` or `CHECK` constraint, a primary key
+that is not `INTEGER PRIMARY KEY`, `AUTOINCREMENT`, or a default that is an
+expression is read-only: `SELECT` reads it, and a change gives the
 error "unsupported". A database in WAL mode, a database with auto-vacuum, a
 database with UTF-16 text and a database with a WAL file that is not empty are
 read-only in the same way. `rsqlite` reads the newest committed version of
@@ -152,8 +152,10 @@ write the WAL, run a checkpoint or use the `-shm` file.
 
 The library can read an index B-tree (`IndexCursor`), insert a key in it
 (`insert_index_key`) and delete a key from it (`delete_index_key`).
-`CREATE INDEX` and `DROP INDEX` make and remove an index B-tree. No other
-statement uses an index yet.
+`CREATE INDEX` and `DROP INDEX` make and remove an index B-tree.
+`INSERT`, `DELETE` and `UPDATE` keep each index of `CREATE INDEX` correct. A
+table with an index that rsqlite cannot read (for example an index on an
+expression) is read-only. `SELECT` does not use an index yet.
 
 ## Known differences from SQLite 3.54.1
 

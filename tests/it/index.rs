@@ -114,3 +114,63 @@ fn if_not_exists_and_if_exists_are_the_same() {
     assert_eq!(got, want);
     assert_eq!(got.len(), 1);
 }
+
+#[test]
+fn rsqlite_changes_keep_the_integrity() {
+    let dir = TempDir::new("index-changes");
+    let db = dir.file("a.db");
+    reference::exec(&db, SETUP).unwrap();
+    reference::exec(
+        &db,
+        "CREATE INDEX t_a ON t(a); CREATE UNIQUE INDEX t_b ON t(b);",
+    )
+    .unwrap();
+    Database::open(&db)
+        .unwrap()
+        .query(
+            "INSERT INTO t VALUES ('000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005000', 5000);
+             UPDATE t SET b = b + 10000 WHERE b < 500;
+             DELETE FROM t WHERE b % 3 = 0;",
+        )
+        .unwrap();
+    let result = reference::query(&db, "PRAGMA integrity_check").unwrap();
+    assert_eq!(result, [[Val::Text("ok".into())]]);
+}
+
+#[test]
+fn the_same_changes_give_the_same_rows() {
+    let dir = TempDir::new("index-same-rows");
+    let (theirs, ours) = (dir.file("theirs.db"), dir.file("ours.db"));
+    let indexes = "CREATE INDEX t_a ON t(a); CREATE UNIQUE INDEX t_b ON t(b);";
+    let changes = "INSERT INTO t VALUES ('000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005000', 5000);
+         UPDATE t SET b = b + 10000 WHERE b < 500;
+         DELETE FROM t WHERE b % 3 = 0;";
+    reference::exec(&theirs, SETUP).unwrap();
+    reference::exec(&theirs, indexes).unwrap();
+    reference::exec(&theirs, changes).unwrap();
+    reference::exec(&ours, SETUP).unwrap();
+    reference::exec(&ours, indexes).unwrap();
+    Database::open(&ours).unwrap().query(changes).unwrap();
+    let queries = [
+        "SELECT count(*), sum(b) FROM t",
+        "SELECT b FROM t WHERE a = printf('%0300d', 7) ORDER BY b",
+        "SELECT a, b FROM t ORDER BY b LIMIT 20",
+    ];
+    for query in queries {
+        let want = reference::query(&theirs, query).unwrap();
+        let got = reference::query(&ours, query).unwrap();
+        assert_eq!(got, want, "{query}");
+    }
+}
+
+#[test]
+fn a_unique_conflict_is_the_same_error() {
+    let dir = TempDir::new("index-conflict");
+    let db = dir.file("a.db");
+    reference::exec(&db, SETUP).unwrap();
+    reference::exec(&db, "CREATE UNIQUE INDEX t_b ON t(b)").unwrap();
+    let sql = "INSERT INTO t VALUES ('q', 1)";
+    same_error(&db, sql);
+    let result = reference::query(&db, "PRAGMA integrity_check").unwrap();
+    assert_eq!(result, [[Val::Text("ok".into())]]);
+}

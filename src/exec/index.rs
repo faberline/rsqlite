@@ -114,14 +114,18 @@ fn check_unique(table: &Table, positions: &[usize], keys: &[Vec<Value>]) -> Resu
         .windows(2)
         .any(|pair| compare_row(pair[0], pair[1]) == Ordering::Equal)
     {
-        let list: Vec<String> = positions
-            .iter()
-            .map(|p| format!("{}.{}", table.name, table.columns[*p].name))
-            .collect();
-        let message = format!("UNIQUE constraint failed: {}", list.join(", "));
-        return Err(Error::Sql(message));
+        return Err(unique_failed(table, positions));
     }
     Ok(())
+}
+
+/// The error of a `UNIQUE` index over the columns `positions` of `table`.
+pub(super) fn unique_failed(table: &Table, positions: &[usize]) -> Error {
+    let list: Vec<String> = positions
+        .iter()
+        .map(|p| format!("{}.{}", table.name, table.columns[*p].name))
+        .collect();
+    Error::Sql(format!("UNIQUE constraint failed: {}", list.join(", ")))
 }
 
 /// The order of two keys of the same width, column by column.

@@ -2,6 +2,7 @@
 
 use super::compare::apply_affinity;
 use super::expr::{bind, eval, Row, ROWID_NAMES};
+use super::keys::insert_keys;
 use super::table::Table;
 use crate::btree::{insert_row, max_rowid};
 use crate::error::{Error, Result};
@@ -122,6 +123,13 @@ pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<()> {
         };
         if !insert_row(pager, table.root_page, rowid, &encode_record(&record))? {
             return Err(unique_error(&table));
+        }
+        if !table.indexes.is_empty() {
+            let mut index_row = record.clone();
+            if let Some(alias) = table.rowid_alias {
+                index_row[alias] = Value::Integer(rowid);
+            }
+            insert_keys(pager, &table, &index_row, rowid)?;
         }
     }
     Ok(())
