@@ -12,6 +12,7 @@ use crate::schema::read_schema;
 use crate::sql::{AggregateFunc, Expr, JoinKind, OrderTerm, ResultColumn, Select};
 use crate::storage::Pager;
 use crate::value::Value;
+use std::ops::Range;
 
 /// The rows that a query gives.
 #[derive(Clone, Debug, PartialEq)]
@@ -132,30 +133,109 @@ fn read_rows(pager: &mut Pager, table: &Table) -> Result<Rows> {
     Ok(rows)
 }
 
-/// Call `keep` with each combination of one row of each source. The first
-/// source is the outer loop. With no source, `keep` is called once.
-fn for_each_combination(sources: &[Rows], keep: &mut dyn FnMut(&Row) -> Result<()>) -> Result<()> {
-    combine(sources, &mut Vec::new(), &mut Vec::new(), keep)
+/// How a source joins the sources before it.
+enum Link {
+    /// A comma, `JOIN`, `INNER JOIN` or `CROSS JOIN`. Its `ON` is part of the filter.
+    Inner,
+    /// `LEFT [OUTER] JOIN`: the `ON` condition decides which rows match.
+    Left(Bound),
 }
 
-fn combine(
+/// The combined row of the sources, filled one source at a time. The row
+/// has the full width at each depth: a source that has no row yet reads as
+/// NULL.
+struct Combined<'a> {
+    sources: &'a [Rows],
+    links: &'a [Link],
+    /// The columns of each source in the combined row.
+    columns: Vec<Range<usize>>,
+    rowids: Vec<Option<i64>>,
+    values: Vec<Value>,
+}
+
+impl Combined<'_> {
+    fn row(&self) -> Row<'_> {
+        Row {
+            rowids: &self.rowids,
+            values: &self.values,
+        }
+    }
+
+    /// Put the row of source `index` in the combined row, or NULLs for `None`.
+    fn put(&mut self, index: usize, row: Option<&(i64, Vec<Value>)>) {
+        let columns = self.columns[index].clone();
+        match row {
+            Some((rowid, values)) => {
+                self.rowids[index] = Some(*rowid);
+                self.values[columns].clone_from_slice(values);
+            }
+            None => {
+                self.rowids[index] = None;
+                self.values[columns].fill(Value::Null);
+            }
+        }
+    }
+
+    /// Whether the row of source `index` passes its `ON`. A comma or an
+    /// inner join always passes: its `ON` is in the filter of `WHERE`.
+    fn matches(&self, index: usize) -> Result<bool> {
+        match &self.links[index] {
+            Link::Inner => Ok(true),
+            Link::Left(on) => Ok(truth(&eval(on, &self.row())?) == Some(true)),
+        }
+    }
+
+    /// Call `keep` with each combination of the sources from `index` on. A
+    /// left join with no match gives one row, with NULLs for its source.
+    fn combine(&mut self, index: usize, keep: &mut dyn FnMut(&Row) -> Result<()>) -> Result<()> {
+        let sources = self.sources;
+        let Some(rows) = sources.get(index) else {
+            return keep(&self.row());
+        };
+        let mut matched = false;
+        for row in rows {
+            self.put(index, Some(row));
+            if self.matches(index)? {
+                matched = true;
+                self.combine(index + 1, keep)?;
+            }
+        }
+        if !matched && matches!(self.links[index], Link::Left(_)) {
+            self.put(index, None);
+            self.combine(index + 1, keep)?;
+        }
+        self.put(index, None);
+        Ok(())
+    }
+}
+
+/// Call `keep` with each combination of one row of each source. The first
+/// source is the outer loop. `widths` has the number of columns of each
+/// source, and `links` has how each source joins (the first is `Inner`).
+/// With no source, `keep` is called once.
+fn for_each_combination(
     sources: &[Rows],
-    rowids: &mut Vec<i64>,
-    values: &mut Vec<Value>,
+    widths: &[usize],
+    links: &[Link],
     keep: &mut dyn FnMut(&Row) -> Result<()>,
 ) -> Result<()> {
-    let Some((first, rest)) = sources.split_first() else {
-        return keep(&Row { rowids, values });
+    let mut end = 0;
+    let columns = widths
+        .iter()
+        .map(|width| {
+            let range = end..end + width;
+            end = range.end;
+            range
+        })
+        .collect();
+    let mut combined = Combined {
+        sources,
+        links,
+        columns,
+        rowids: vec![None; sources.len()],
+        values: vec![Value::Null; end],
     };
-    for (rowid, row) in first {
-        rowids.push(*rowid);
-        let width = values.len();
-        values.extend(row.iter().cloned());
-        combine(rest, rowids, values, keep)?;
-        values.truncate(width);
-        rowids.pop();
-    }
-    Ok(())
+    combined.combine(0, keep)
 }
 
 /// The state of an aggregate query while its rows are read: one accumulator
@@ -167,7 +247,7 @@ struct Group {
     extreme: Option<usize>,
     /// The rowids and the values of that row. The last row when no `min` or
     /// `max` call decides it.
-    row: Option<(Vec<i64>, Vec<Value>)>,
+    row: Option<(Vec<Option<i64>>, Vec<Value>)>,
 }
 
 impl Group {
@@ -304,9 +384,6 @@ fn same_row(left: &[Value], right: &[Value]) -> bool {
 pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResult> {
     let mut tables = Vec::new();
     if let Some(from) = &select.from {
-        if from.joins.iter().any(|join| join.kind == JoinKind::Left) {
-            return Err(Error::Unsupported("LEFT JOIN".into()));
-        }
         let schema = read_schema(pager)?;
         let refs = std::iter::once(&from.first).chain(from.joins.iter().map(|join| &join.table));
         for table_ref in refs {
@@ -321,10 +398,33 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
     let tables = tables.as_slice();
     let mut aggregates = Some(Vec::new());
     let (columns, exprs) = result_columns(select, tables, &mut aggregates)?;
-    // The condition of each `ON`, then `WHERE`: all of them must hold.
+    // How each source joins: the first one is the outer loop. The `ON` of a
+    // left join belongs to its link, the others are in the filter below.
+    let mut links = Vec::new();
+    if let Some(from) = &select.from {
+        links.push(Link::Inner);
+        for join in &from.joins {
+            links.push(match join.kind {
+                JoinKind::Left => Link::Left(
+                    join.on
+                        .as_ref()
+                        .map(|on| bind(on, tables))
+                        .transpose()?
+                        .unwrap_or(Bound::Literal(Value::Integer(1))),
+                ),
+                JoinKind::Inner => Link::Inner,
+            });
+        }
+    }
+    // The condition of each `ON` of an inner join, then `WHERE`: all of them
+    // must hold.
     let mut conditions = Vec::new();
     if let Some(from) = &select.from {
-        for join in &from.joins {
+        for join in from
+            .joins
+            .iter()
+            .filter(|join| join.kind == JoinKind::Inner)
+        {
             if let Some(on) = &join.on {
                 conditions.push(bind(on, tables)?);
             }
@@ -383,7 +483,8 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
         .iter()
         .map(|table| read_rows(pager, table))
         .collect::<Result<_>>()?;
-    for_each_combination(&sources, &mut keep)?;
+    let widths: Vec<usize> = tables.iter().map(|table| table.columns.len()).collect();
+    for_each_combination(&sources, &widths, &links, &mut keep)?;
     // An aggregate query gives exactly one row, with no sort.
     if !specs.is_empty() {
         kept.push((Vec::new(), group.finish(&exprs)?));
@@ -578,9 +679,56 @@ mod tests {
             sql("SELECT * FROM a JOIN nope ON 1"),
             Error::Sql("no such table: nope".into())
         );
+    }
+
+    #[test]
+    fn a_left_join_gives_a_null_row_for_no_match() {
+        let mut db = joined_db();
+        let text = |s: &str| Value::Text(s.into());
+        let int = Value::Integer;
+        // The outer row of id 2 has no match: one row, with NULL for `b`.
         assert_eq!(
-            sql("SELECT * FROM a LEFT JOIN b ON a.id = b.aid"),
-            Error::Unsupported("LEFT JOIN".into())
+            rows(
+                &mut db,
+                "SELECT a.id, b.v FROM a LEFT JOIN b ON a.id = b.aid"
+            ),
+            vec![
+                pair(int(1), text("p")),
+                pair(int(1), text("s")),
+                pair(int(2), Value::Null),
+                pair(int(3), text("q")),
+            ]
+        );
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT a.id FROM a LEFT JOIN b ON a.id = b.aid WHERE b.v IS NULL"
+            ),
+            vec![vec![int(2)]]
+        );
+        // The rowid of a source with no row is NULL.
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT a.id, b.rowid FROM a LEFT JOIN b ON a.id = b.aid WHERE a.id = 2"
+            ),
+            vec![pair(int(2), Value::Null)]
+        );
+        // An empty right table: every outer row once, with NULL.
+        assert_eq!(
+            rows(&mut db, "SELECT a.id, e.z FROM a LEFT JOIN e ON 1"),
+            vec![
+                pair(int(1), Value::Null),
+                pair(int(2), Value::Null),
+                pair(int(3), Value::Null),
+            ]
+        );
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT count(*), count(b.v) FROM a LEFT JOIN b ON a.id = b.aid"
+            ),
+            vec![vec![int(4), int(3)]]
         );
     }
 

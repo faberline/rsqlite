@@ -1,9 +1,9 @@
 //! Joins in a `SELECT`, compared with the reference program: a comma list, a
-//! `JOIN` with `ON`, `INNER JOIN`, `CROSS JOIN`, three tables and a self join.
+//! `JOIN` with `ON`, `INNER JOIN`, `CROSS JOIN`, `LEFT JOIN`, three tables and
+//! a self join.
 
 use crate::differential::{same, same_error, same_names};
 use crate::reference::{self, TempDir, Val};
-use rsqlite::Database;
 use std::path::PathBuf;
 
 /// The tables `a`, `b`, `c`, `empty` and `t`, with NULLs in the join columns.
@@ -161,18 +161,124 @@ fn an_error_text_is_the_text_of_the_reference() {
 }
 
 #[test]
-fn left_join_is_still_unsupported() {
+fn a_left_join_keeps_the_rows_with_no_match() {
     let dir = TempDir::new("join-left");
     let db = joins_db(&dir);
-    let error = Database::open(&db)
-        .unwrap()
-        .query("SELECT * FROM a LEFT JOIN b ON a.id = b.aid")
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("unsupported") && error.contains("LEFT JOIN"),
-        "{error}"
+    same(
+        &db,
+        &[
+            "SELECT * FROM a LEFT JOIN b ON a.id = b.aid",
+            "SELECT a.id, b.v FROM a LEFT OUTER JOIN b ON a.id = b.aid",
+            "SELECT * FROM a LEFT JOIN b ON a.n = b.aid",
+            "SELECT a.id, b.v FROM a LEFT JOIN b ON a.id = b.aid",
+        ],
     );
+    assert_eq!(
+        reference::query(&db, "PRAGMA integrity_check;").unwrap(),
+        vec![vec![Val::Text("ok".into())]]
+    );
+}
+
+#[test]
+fn where_after_a_left_join() {
+    let dir = TempDir::new("join-left-where");
+    let db = joins_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT * FROM a LEFT JOIN b ON a.id = b.aid WHERE b.aid IS NULL",
+            "SELECT * FROM a LEFT JOIN b ON a.id = b.aid WHERE b.aid = 1",
+            "SELECT a.id, b.v FROM a LEFT JOIN b ON a.id = b.aid WHERE b.v IS NOT NULL",
+            "SELECT a.id, b.v FROM a LEFT JOIN b ON a.id = b.aid WHERE a.n > 5",
+        ],
+    );
+}
+
+#[test]
+fn the_on_condition_of_a_left_join_is_not_the_where_condition() {
+    let dir = TempDir::new("join-left-on");
+    let db = joins_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT a.id, b.v FROM a LEFT JOIN b ON a.id = b.aid AND b.v <> 'p'",
+            "SELECT a.id, b.v FROM a LEFT JOIN b ON a.id = b.aid WHERE b.v <> 'p'",
+            "SELECT a.id, b.v FROM a LEFT JOIN b ON a.id = b.aid AND a.n > 5",
+        ],
+    );
+}
+
+#[test]
+fn three_tables_with_left_joins() {
+    let dir = TempDir::new("join-left-three");
+    let db = joins_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT a.id, b.v, c.w FROM a LEFT JOIN b ON a.id = b.aid LEFT JOIN c ON c.aid = b.aid ORDER BY 1, 2, 3",
+            "SELECT a.id, b.v, c.w FROM a JOIN b ON a.id = b.aid LEFT JOIN c ON c.aid = a.id ORDER BY 1, 2, 3",
+            "SELECT a.id, b.v, c.w FROM a LEFT JOIN b ON a.id = b.aid JOIN c ON c.aid = b.aid ORDER BY 1, 2, 3",
+        ],
+    );
+}
+
+#[test]
+fn order_by_and_limit_over_a_left_join() {
+    let dir = TempDir::new("join-left-order");
+    let db = joins_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT a.id, b.v FROM a LEFT JOIN b ON a.id = b.aid ORDER BY b.v DESC, a.id",
+            "SELECT a.id, b.v FROM a LEFT JOIN b ON a.id = b.aid ORDER BY a.id, b.v LIMIT 3 OFFSET 1",
+        ],
+    );
+}
+
+#[test]
+fn a_left_join_with_an_empty_table() {
+    let dir = TempDir::new("join-left-empty");
+    let db = joins_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT * FROM a LEFT JOIN empty ON a.id = empty.id",
+            "SELECT * FROM empty LEFT JOIN a ON a.id = empty.id",
+            "SELECT * FROM a LEFT JOIN empty ON 1",
+        ],
+    );
+}
+
+#[test]
+fn the_rowid_of_a_missing_row_is_null() {
+    let dir = TempDir::new("join-left-rowid");
+    let db = joins_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT a.id, b.rowid FROM a LEFT JOIN b ON a.id = b.aid",
+            "SELECT a.id, x.rowid FROM a LEFT JOIN b x ON a.id = x.aid",
+        ],
+    );
+}
+
+#[test]
+fn a_left_join_with_an_aggregate_and_names() {
+    let dir = TempDir::new("join-left-agg");
+    let db = joins_db(&dir);
+    same(
+        &db,
+        &["SELECT count(*), count(b.v), sum(b.aid) FROM a LEFT JOIN b ON a.id = b.aid"],
+    );
+    same_names(&db, "SELECT * FROM a LEFT JOIN b ON a.id = b.aid");
+}
+
+#[test]
+fn a_left_join_error_text() {
+    let dir = TempDir::new("join-left-errors");
+    let db = joins_db(&dir);
+    same_error(&db, "SELECT * FROM a LEFT JOIN nope ON 1");
+    same_error(&db, "SELECT * FROM a LEFT JOIN b ON a.zzz = b.aid");
 }
 
 #[test]
