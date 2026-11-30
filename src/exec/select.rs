@@ -120,6 +120,16 @@ fn sort_key(
     }
 }
 
+/// True when a column of one of `tables` has the name.
+fn is_table_column(tables: &[Table], name: &str) -> bool {
+    tables.iter().any(|table| {
+        table
+            .columns
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case(name))
+    })
+}
+
 /// The index of the result column whose alias is `name`. A `*` counts as all
 /// its columns, as in `sort_key`.
 fn alias_index(select: &Select, tables: &[Table], name: &str) -> Option<usize> {
@@ -233,15 +243,18 @@ fn group_key(
                 ))),
             }
         }
-        Expr::Column { table: None, name } => match alias_index(select, tables, name) {
-            Some(index) => {
-                if result_expr(select, tables, index).is_some_and(has_aggregate) {
-                    return Err(aggregate_error());
+        // A column of `FROM` wins over an alias, as the reference does.
+        Expr::Column { table: None, name } if !is_table_column(tables, name) => {
+            match alias_index(select, tables, name) {
+                Some(index) => {
+                    if result_expr(select, tables, index).is_some_and(has_aggregate) {
+                        return Err(aggregate_error());
+                    }
+                    Ok(results[index].clone())
                 }
-                Ok(results[index].clone())
+                None => bind_with(term, tables, &mut None),
             }
-            None => bind_with(term, tables, &mut None),
-        },
+        }
         expr if has_aggregate(expr) => Err(aggregate_error()),
         expr => bind_with(expr, tables, &mut None),
     }
@@ -395,7 +408,10 @@ struct Group {
     /// The only `min` or `max` call, when the query has exactly one: a bare
     /// column then reads the row of its extreme value.
     extreme: Option<usize>,
-    /// The rowids and the values of that row. The last row when no `min` or
+    /// True when the query has two or more `min` or `max` calls: a bare column
+    /// then reads the last row, as the reference does.
+    last_row: bool,
+    /// The rowids and the values of that row. The first row when no `min` or
     /// `max` call decides it.
     row: Option<(Vec<i64>, Vec<Value>)>,
 }
@@ -414,6 +430,7 @@ impl Group {
                 .map(|spec| Accumulator::new(spec.func, spec.distinct))
                 .collect(),
             extreme: (extremes.len() == 1).then(|| extremes[0]),
+            last_row: extremes.len() >= 2,
             row: None,
         }
     }
@@ -433,7 +450,13 @@ impl Group {
                 extreme_moved = moved;
             }
         }
-        if self.extreme.is_none() || extreme_moved || self.row.is_none() {
+        // The row of a bare column: the row of the extreme value of the only
+        // `min` or `max`; the last row with two or more; else the first row.
+        let take = match self.extreme {
+            Some(_) => extreme_moved || self.row.is_none(),
+            None => self.last_row || self.row.is_none(),
+        };
+        if take {
             self.row = Some((row.rowids.to_vec(), row.values.to_vec()));
         }
         Ok(())
@@ -619,7 +642,7 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
     let grouped = !specs.is_empty() || !select.group_by.is_empty();
     if having.is_some() && !grouped {
         return Err(Error::Sql(
-            "a GROUP BY clause is required before HAVING".to_string(),
+            "HAVING clause on a non-aggregate query".to_string(),
         ));
     }
 
@@ -1064,14 +1087,14 @@ mod tests {
             rows(&mut db, "SELECT b, max(a) FROM t"),
             vec![vec![Value::Text("z".into()), Value::Integer(3)]]
         );
-        // Without `min` or `max`, a bare column reads the last row.
+        // Without `min` or `max`, a bare column reads the first row.
         assert_eq!(
             rows(&mut db, "SELECT b, count(*) FROM t"),
-            vec![vec![Value::Text("z".into()), Value::Integer(3)]]
+            vec![vec![Value::Text("x".into()), Value::Integer(3)]]
         );
         assert_eq!(
             rows(&mut db, "SELECT rowid, count(*) FROM t"),
-            vec![vec![Value::Integer(3), Value::Integer(3)]]
+            vec![vec![Value::Integer(1), Value::Integer(3)]]
         );
         // `min` and `max` both in the list: the last row decides the bare column.
         assert_eq!(
@@ -1221,7 +1244,7 @@ mod tests {
         let mut db = group_db();
         assert_eq!(
             query_error(&mut db, "SELECT a FROM g HAVING a > 1"),
-            "a GROUP BY clause is required before HAVING"
+            "HAVING clause on a non-aggregate query"
         );
         assert!(rows(&mut db, "SELECT count(*) FROM g HAVING count(*) > 100").is_empty());
         assert_eq!(
