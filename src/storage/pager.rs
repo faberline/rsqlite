@@ -4,6 +4,7 @@
 use super::file::{FileStorage, MemStorage, Storage};
 use super::journal::{roll_back, write_journal};
 use super::savepoint::Undo;
+use super::wal::WalIndex;
 use crate::error::{Error, Result};
 use crate::format::{Header, TextEncoding, HEADER_SIZE, REFERENCE_VERSION_NUMBER};
 use std::collections::BTreeMap;
@@ -26,6 +27,10 @@ pub struct Pager {
     pub(super) page_count: u32,
     /// The number of pages of the database that is in the storage.
     disk_pages: u32,
+    /// The write-ahead log, when the database has one.
+    wal: Option<Box<dyn Storage>>,
+    /// The newest committed frame of each page in `wal`.
+    wal_index: WalIndex,
     /// The changed pages of the transaction.
     pub(super) dirty: BTreeMap<u32, Vec<u8>>,
     /// The undo of the statement that runs now.
@@ -55,9 +60,9 @@ impl Pager {
     /// When the file `<path>-journal` holds a transaction that was not
     /// completed, the open puts the old pages back.
     ///
-    /// A database in WAL mode opens when its `-wal` file is absent or empty.
-    /// In other cases the result is [`Error::Unsupported`], because the WAL
-    /// file can hold pages that are newer than the database file.
+    /// A database in WAL mode also reads its `-wal` file: a page that the WAL
+    /// holds is read from there. A change to such a database is refused with
+    /// [`Error::Unsupported`].
     pub fn open(path: impl AsRef<Path>) -> Result<Pager> {
         Pager::open_path(path.as_ref())
     }
@@ -69,13 +74,14 @@ impl Pager {
             name.push(suffix);
             name
         };
-        if std::fs::metadata(beside("-wal")).is_ok_and(|m| m.len() > 0) {
-            return Err(Error::Unsupported(
-                "the database has a write-ahead log (WAL) file that is not empty".into(),
-            ));
-        }
         let journal = FileStorage::journal(Path::new(&beside("-journal")));
-        Pager::build(Box::new(storage), Box::new(journal), file_exists)
+        let wal = FileStorage::open(Path::new(&beside("-wal")))?;
+        Pager::build(
+            Box::new(storage),
+            Box::new(journal),
+            file_exists,
+            Some(Box::new(wal)),
+        )
     }
 
     /// Open a database that is in `storage`, with a journal in memory.
@@ -85,15 +91,26 @@ impl Pager {
 
     /// Open a database that is in `storage`, with its journal in `journal`.
     pub fn with_journal(storage: Box<dyn Storage>, journal: Box<dyn Storage>) -> Result<Pager> {
-        Pager::build(storage, journal, always_exists)
+        Pager::build(storage, journal, always_exists, None)
+    }
+
+    /// Open a database that is in `storage`, with its journal in `journal`
+    /// and its write-ahead log in `wal`.
+    pub fn with_wal(
+        storage: Box<dyn Storage>,
+        journal: Box<dyn Storage>,
+        wal: Box<dyn Storage>,
+    ) -> Result<Pager> {
+        Pager::build(storage, journal, always_exists, Some(wal))
     }
 
     /// Open a pager. `master_exists` tells whether a master journal that a
-    /// journal names is there.
+    /// journal names is there. `wal` is the write-ahead log, when there is one.
     fn build(
         storage: Box<dyn Storage>,
         journal: Box<dyn Storage>,
         master_exists: fn(&str) -> bool,
+        wal: Option<Box<dyn Storage>>,
     ) -> Result<Pager> {
         let mut pager = Pager {
             storage,
@@ -101,6 +118,8 @@ impl Pager {
             header: Header::new(NEW_PAGE_SIZE, 1),
             page_count: 1,
             disk_pages: 0,
+            wal,
+            wal_index: WalIndex::empty(),
             dirty: BTreeMap::new(),
             statement: None,
             saved: None,
@@ -132,29 +151,58 @@ impl Pager {
         let size = self.storage.size()?;
         if size == 0 {
             self.header = Header::new(NEW_PAGE_SIZE, 1);
+            self.wal_index = WalIndex::empty();
             (self.disk_pages, self.page_count) = (0, 1);
             return Ok(());
         }
         let mut first = vec![0u8; HEADER_SIZE.min(size as usize)];
         self.storage.read_at(0, &mut first)?;
-        let header = Header::parse(&first)?;
+        let mut header = Header::parse(&first)?;
+        self.wal_index = match self.wal.as_mut() {
+            Some(wal) => WalIndex::scan(wal.as_mut(), header.page_size)?,
+            None => WalIndex::empty(),
+        };
+        // The newest page 1 in the WAL has the newest header.
+        if let (Some(offset), Some(wal)) = (self.wal_index.page_offset(1), self.wal.as_mut()) {
+            let mut bytes = [0u8; HEADER_SIZE];
+            wal.read_at(offset, &mut bytes)
+                .map_err(|e| Error::Corrupt(format!("cannot read page 1 of the WAL: {e}")))?;
+            let newest = Header::parse(&bytes)?;
+            if newest.page_size != header.page_size {
+                return Err(Error::Corrupt("the WAL changes the page size".into()));
+            }
+            header = newest;
+        }
         // The size in the header is valid only when the last writer knew the
         // field. An older writer changes the counter and not the size.
         let header_is_valid =
             header.database_size > 0 && header.version_valid_for == header.change_counter;
-        self.page_count = if header_is_valid {
+        let wal_pages = self.wal_index.db_size();
+        let file_pages = || {
+            let in_file = size / u64::from(header.page_size);
+            u32::try_from(in_file).map_err(|_| Error::Corrupt("too many pages".into()))
+        };
+        self.page_count = if wal_pages > 0 {
+            wal_pages
+        } else if header_is_valid {
             header.database_size
         } else {
-            let in_file = size / u64::from(header.page_size);
-            u32::try_from(in_file).map_err(|_| Error::Corrupt("too many pages".into()))?
+            file_pages()?
         };
-        self.disk_pages = self.page_count;
+        // A page past the end of the file can be in the WAL. Such a page is
+        // read from the WAL, and the file has only its own pages.
+        self.disk_pages = if wal_pages > 0 {
+            file_pages()?
+        } else {
+            self.page_count
+        };
         self.header = header;
         Ok(())
     }
 
-    /// Read the state of the database again, because another process can
-    /// change the file. It does nothing in a transaction.
+    /// Read the state of the database and of its write-ahead log again,
+    /// because another process can change the files. It does nothing in a
+    /// transaction.
     pub fn refresh(&mut self) -> Result<()> {
         match self.saved {
             Some(_) => Ok(()),
@@ -203,7 +251,11 @@ impl Pager {
             return Ok(page.clone());
         }
         let mut page = vec![0u8; self.header.page_size as usize];
-        if number <= self.disk_pages {
+        if let (Some(offset), Some(wal)) = (self.wal_index.page_offset(number), self.wal.as_mut()) {
+            wal.read_at(offset, &mut page).map_err(|e| {
+                Error::Corrupt(format!("cannot read page {number} from the WAL: {e}"))
+            })?;
+        } else if number <= self.disk_pages {
             let offset = self.page_offset(number);
             self.storage
                 .read_at(offset, &mut page)
@@ -244,10 +296,16 @@ impl Pager {
         result
     }
 
-    fn check_writable(&self) -> Result<()> {
+    fn check_writable(&mut self) -> Result<()> {
         let unsupported = |feature: &str| Err(Error::Unsupported(feature.to_string()));
         if (self.header.write_version, self.header.read_version) != (1, 1) {
             return unsupported("a change to a database in WAL mode");
+        }
+        // The pages of a WAL with frames would not see a change of the file.
+        if let Some(wal) = self.wal.as_mut() {
+            if wal.size()? > 0 {
+                return unsupported("a change to a database with a write-ahead log (WAL) file");
+            }
         }
         if self.header.largest_root_page != 0 {
             return unsupported("a change to a database with auto-vacuum");

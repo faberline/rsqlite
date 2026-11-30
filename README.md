@@ -115,7 +115,7 @@ for each line. The number is the issue that adds the feature.
 - `CAST`, all
   functions, `CHECK`, `COLLATE` and a default that is an expression
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
-- The write-ahead log and `PRAGMA`
+- Writing to the write-ahead log, checkpoints and `PRAGMA`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
 - `VACUUM` ([#31](https://github.com/faberline/rsqlite/issues/31)).
 - `DROP TABLE`, `ALTER TABLE`, a schema name before a table name (`main.t`),
@@ -131,9 +131,11 @@ for each line. The number is the issue that adds the feature.
 A table that has an index, a trigger, a `UNIQUE` or `CHECK` constraint, a
 primary key that is not `INTEGER PRIMARY KEY`, `AUTOINCREMENT`, or a default
 that is an expression is read-only: `SELECT` reads it, and a change gives the
-error "unsupported". A database in WAL mode, a database with auto-vacuum and
-a database with UTF-16 text are read-only in the same way. A database with a
-WAL file that is not empty does not open.
+error "unsupported". A database in WAL mode, a database with auto-vacuum, a
+database with UTF-16 text and a database with a WAL file that is not empty are
+read-only in the same way. `rsqlite` reads the newest committed version of
+each page from the WAL file, and a read never changes the WAL file. It does not
+write the WAL, run a checkpoint or use the `-shm` file.
 
 The library can read an index B-tree (`IndexCursor`), insert a key in it
 (`insert_index_key`) and delete a key from it (`delete_index_key`).
