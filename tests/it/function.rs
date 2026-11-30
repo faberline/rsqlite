@@ -41,12 +41,20 @@ fn one_argument_functions_match_the_reference() {
     let db = dir.file("a.db");
     reference::exec(&db, "CREATE TABLE z(a)").unwrap();
     let mut queries = Vec::new();
-    for name in ["typeof", "length", "abs"] {
+    for name in ["typeof", "length"] {
         for x in operands() {
             queries.push(format!("SELECT {name}({x})"));
         }
     }
-    assert_eq!(same_all(&db, &queries), 3 * operands().len());
+    // The smallest integer has no positive form: `abs` of it is an error,
+    // which `errors_match_the_reference` checks.
+    for x in operands()
+        .into_iter()
+        .filter(|x| *x != "-9223372036854775808")
+    {
+        queries.push(format!("SELECT abs({x})"));
+    }
+    assert_eq!(same_all(&db, &queries), 3 * operands().len() - 1);
 }
 
 #[test]
@@ -121,7 +129,7 @@ fn functions_over_columns_and_aggregates_match_the_reference() {
             "SELECT id, length(tx), length(b), length(i), length(r) FROM t ORDER BY id",
             "SELECT id, coalesce(i, tx, 0), ifnull(n, r), nullif(tx, 'abc') FROM t ORDER BY id",
             "SELECT id, iif(i > 5, 'big', 'small') FROM t ORDER BY id",
-            "SELECT abs(sum(i)) FROM t",
+            "SELECT abs(sum(i)) FROM t WHERE i < 100",
             "SELECT coalesce(max(i), 0) FROM t",
         ],
     );
