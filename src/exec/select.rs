@@ -1015,4 +1015,13 @@ mod tests {
             Error::Sql("misuse of aggregate function count()".into())
         );
     }
+
+    #[test]
+    fn substitute_replaces_the_aggregates_inside_a_function_call() {
+        let call = Bound::Function("abs".into(), vec![Bound::Aggregate(0)]);
+        assert_eq!(
+            substitute(&call, &[Value::Integer(-5)], true),
+            Bound::Function("abs".into(), vec![Bound::Literal(Value::Integer(-5))])
+        );
+    }
 }

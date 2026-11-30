@@ -812,4 +812,17 @@ mod tests {
             Error::Sql("misuse of aggregate function max()".into())
         );
     }
+
+    #[test]
+    fn a_function_call_binds_and_evaluates_its_arguments() {
+        let t = table("CREATE TABLE t(a INTEGER)");
+        let values = [Value::Integer(-4)];
+        assert_eq!(run(&t, "ABS(a)", &values), Value::Integer(4));
+        assert_eq!(run(&t, "coalesce(NULL, a)", &values), Value::Integer(-4));
+        assert_eq!(
+            run(&t, "typeof(a + 1)", &values),
+            Value::Text("integer".into())
+        );
+        assert!(bind(&expr("abs(nope)"), std::slice::from_ref(&t)).is_err());
+    }
 }
