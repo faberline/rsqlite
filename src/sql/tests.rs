@@ -941,3 +941,50 @@ fn bad_case_and_in_are_syntax_errors() {
         "a subquery"
     );
 }
+
+#[test]
+fn function_calls_parse() {
+    let call = |name: &str, args: Vec<Expr>| Expr::Function {
+        name: name.into(),
+        args,
+    };
+    assert_eq!(expr("abs(1)"), call("abs", vec![int(1)]));
+    assert_eq!(
+        expr("coalesce(1, 2)"),
+        call("coalesce", vec![int(1), int(2)])
+    );
+    assert_eq!(
+        expr("abs(abs(1))"),
+        call("abs", vec![call("abs", vec![int(1)])])
+    );
+    // The name keeps the letter case that the SQL writes.
+    assert_eq!(expr("ABS(1)"), call("ABS", vec![int(1)]));
+}
+
+#[test]
+fn function_call_errors() {
+    let sql_error = |sql: &str| match error(sql) {
+        Error::Sql(message) => message,
+        other => panic!("not an SQL error for `{sql}`: {other:?}"),
+    };
+    assert_eq!(
+        sql_error("SELECT abs()"),
+        "wrong number of arguments to function abs()"
+    );
+    assert_eq!(
+        sql_error("SELECT abs(1, 2)"),
+        "wrong number of arguments to function abs()"
+    );
+    assert_eq!(
+        sql_error("SELECT ifnull(1)"),
+        "wrong number of arguments to function ifnull()"
+    );
+    assert_eq!(
+        sql_error("SELECT coalesce(1)"),
+        "wrong number of arguments to function coalesce()"
+    );
+    assert_eq!(sql_error("SELECT foo(1)"), "no such function: foo");
+    assert_eq!(sql_error("SELECT Foo(1)"), "no such function: Foo");
+    // The later functions stay unsupported.
+    assert_eq!(unsupported("SELECT upper(1)"), "the function upper()");
+}

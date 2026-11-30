@@ -6,6 +6,7 @@ mod change;
 mod compare;
 mod create;
 mod expr;
+pub(crate) mod function;
 mod insert;
 mod pattern;
 mod select;

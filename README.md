@@ -54,6 +54,9 @@ A statement text can have more than one statement, with `;` between them.
     with one argument, or `count(*)`, and without `GROUP BY`. Such a
     `SELECT` gives exactly one row, also for a table with no rows. A bare
     column next to `min` or `max` gives the value of its row.
+  - The scalar functions `typeof`, `length`, `abs`, `coalesce`, `ifnull` and
+    `nullif`, with the argument counts of the reference version. A name is not
+    case sensitive.
   - Another name for the one table in `FROM`: `FROM t AS x` or `FROM t x`.
     The qualifier of a column is then `x`, and `t.a` is an error.
   - `WHERE` with `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NOT`,
@@ -109,7 +112,7 @@ for each line. The number is the issue that adds the feature.
 - `LEFT JOIN` ([#53](https://github.com/faberline/rsqlite/issues/53)).
 - `GROUP BY`, `HAVING`, and `DISTINCT` in an aggregate function
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
-- `CAST`, all
+- `CAST`, the other
   functions, `CHECK`, `COLLATE` and a default that is an expression
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - The write-ahead log and `PRAGMA`

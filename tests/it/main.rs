@@ -8,6 +8,7 @@ mod change;
 mod cli;
 mod differential;
 mod distinct;
+mod function;
 mod harness;
 mod join;
 mod journal;

@@ -12,6 +12,26 @@ use crate::error::{Error, Result};
 use crate::value::Value;
 
 const OPERATOR_WORDS: [&str; 3] = ["REGEXP", "MATCH", "COLLATE"];
+/// The scalar functions that rsqlite does not have yet. A call of one of them
+/// stays "unsupported".
+const LATER_FUNCTIONS: [&str; 16] = [
+    "upper",
+    "lower",
+    "substr",
+    "substring",
+    "trim",
+    "ltrim",
+    "rtrim",
+    "replace",
+    "instr",
+    "hex",
+    "quote",
+    "round",
+    "unicode",
+    "char",
+    "zeroblob",
+    "group_concat",
+];
 const OTHER_EXPRESSIONS: [&str; 5] = [
     "CAST",
     "EXISTS",
@@ -413,6 +433,31 @@ impl Parser<'_> {
         })
     }
 
+    /// A call of a scalar function. The name is the next token and `(` is the
+    /// one after it. The name must be a function of the executor, and the
+    /// count of arguments must fit it.
+    fn function_call(&mut self, name: String) -> Result<Expr> {
+        let Some((least, most)) = crate::exec::function::arity(&name.to_ascii_lowercase()) else {
+            return Err(Error::Sql(format!("no such function: {name}")));
+        };
+        self.advance(2);
+        let mut args = Vec::new();
+        if !self.symbol(")") {
+            loop {
+                args.push(self.expr()?);
+                if self.symbol(",") {
+                    continue;
+                }
+                self.expect_symbol(")")?;
+                break;
+            }
+        }
+        if args.len() < least || most.is_some_and(|most| args.len() > most) {
+            return Err(wrong_arguments(&name));
+        }
+        Ok(Expr::Function { name, args })
+    }
+
     fn word(&mut self) -> Result<Expr> {
         let quoted = matches!(self.peek(), Some(Token::Quoted(_)));
         let constant = [
@@ -439,11 +484,14 @@ impl Parser<'_> {
                 .get(self.at + 1)
                 .is_some_and(|t| t.token == Token::Symbol("("))
         {
-            let name = self.token_text(self.at);
-            if let Some(func) = aggregate_func(name) {
+            let name = self.token_text(self.at).to_string();
+            if let Some(func) = aggregate_func(&name) {
                 return self.aggregate_call(func);
             }
-            return Err(unsupported(&format!("the function {name}()")));
+            if LATER_FUNCTIONS.contains(&name.to_ascii_lowercase().as_str()) {
+                return Err(unsupported(&format!("the function {name}()")));
+            }
+            return self.function_call(name);
         }
         let first = self.name()?;
         if !self.symbol(".") {
