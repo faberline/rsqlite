@@ -1,0 +1,130 @@
+//! The write-ahead log (WAL): an index of the newest committed version of
+//! each page.
+//!
+//! The file format is public. All numbers are big-endian `u32`. The header
+//! is 32 bytes. Each frame has a 24-byte header and then one page.
+
+use super::file::Storage;
+use crate::error::Result;
+use std::collections::HashMap;
+
+/// The magic number of a WAL whose checksums are little-endian.
+const MAGIC_LITTLE_ENDIAN: u32 = 0x377f_0682;
+/// The magic number of a WAL whose checksums are big-endian. Its lowest bit
+/// is 1.
+const MAGIC_BIG_ENDIAN: u32 = 0x377f_0683;
+/// The format version of the WAL.
+const VERSION: u32 = 3_007_000;
+const HEADER_SIZE: u64 = 32;
+const FRAME_HEADER_SIZE: u64 = 24;
+
+/// The newest committed frame of each page of a WAL file.
+pub(super) struct WalIndex {
+    /// Page number -> byte offset of the page content in the WAL file.
+    frames: HashMap<u32, u64>,
+    /// The database size in pages from the last commit frame. 0 when there is none.
+    db_size: u32,
+}
+
+impl WalIndex {
+    /// An index with no frames.
+    pub(super) fn empty() -> WalIndex {
+        WalIndex {
+            frames: HashMap::new(),
+            db_size: 0,
+        }
+    }
+
+    /// Read the frames of the WAL. A frame that is not valid ends the scan,
+    /// and so does a frame after the last commit frame. A wrong header gives
+    /// an empty index. An error is a failed read of the storage.
+    pub(super) fn scan(wal: &mut dyn Storage, page_size: u32) -> Result<WalIndex> {
+        let size = wal.size()?;
+        if size < HEADER_SIZE {
+            return Ok(WalIndex::empty());
+        }
+        let mut header = [0u8; HEADER_SIZE as usize];
+        wal.read_at(0, &mut header)?;
+        let magic = be32(&header, 0);
+        if magic != MAGIC_LITTLE_ENDIAN && magic != MAGIC_BIG_ENDIAN {
+            return Ok(WalIndex::empty());
+        }
+        let big_endian = magic == MAGIC_BIG_ENDIAN;
+        if be32(&header, 4) != VERSION || be32(&header, 8) != page_size {
+            return Ok(WalIndex::empty());
+        }
+        let header_sum = (be32(&header, 24), be32(&header, 28));
+        if checksum(big_endian, &header[..24], (0, 0)) != header_sum {
+            return Ok(WalIndex::empty());
+        }
+        let salts = (be32(&header, 16), be32(&header, 20));
+
+        let frame_size = FRAME_HEADER_SIZE + u64::from(page_size);
+        let count = (size - HEADER_SIZE) / frame_size;
+        let mut index = WalIndex::empty();
+        let mut pending = Vec::new();
+        let mut seed = header_sum;
+        let mut frame = vec![0u8; frame_size as usize];
+        for k in 0..count {
+            let offset = HEADER_SIZE + k * frame_size;
+            wal.read_at(offset, &mut frame)?;
+            let page = be32(&frame, 0);
+            let commit = be32(&frame, 4);
+            if page == 0 || (be32(&frame, 8), be32(&frame, 12)) != salts {
+                break;
+            }
+            // The checksum chains from the frame before: the first 8 bytes
+            // of the frame header, then the page.
+            let sum = checksum(
+                big_endian,
+                &frame[24..],
+                checksum(big_endian, &frame[..8], seed),
+            );
+            if sum != (be32(&frame, 16), be32(&frame, 20)) {
+                break;
+            }
+            seed = sum;
+            pending.push((page, offset + FRAME_HEADER_SIZE));
+            if commit != 0 {
+                index.frames.extend(pending.drain(..));
+                index.db_size = commit;
+            }
+        }
+        Ok(index)
+    }
+
+    /// The offset of the content of `page` in the WAL file. `None` when the
+    /// WAL has no committed frame for it.
+    pub(super) fn page_offset(&self, page: u32) -> Option<u64> {
+        self.frames.get(&page).copied()
+    }
+
+    /// The database size in pages from the last commit frame, 0 for an empty index.
+    pub(super) fn db_size(&self) -> u32 {
+        self.db_size
+    }
+}
+
+/// The checksum of `bytes` from `seed`. `bytes` has a length that is a
+/// multiple of 8. The words are big-endian when `big_endian` is true.
+pub(super) fn checksum(big_endian: bool, bytes: &[u8], seed: (u32, u32)) -> (u32, u32) {
+    let (mut s0, mut s1) = seed;
+    for chunk in bytes.as_chunks::<8>().0 {
+        let (x0, x1) = if big_endian {
+            (be32(chunk, 0), be32(chunk, 4))
+        } else {
+            (le32(chunk, 0), le32(chunk, 4))
+        };
+        s0 = s0.wrapping_add(x0).wrapping_add(s1);
+        s1 = s1.wrapping_add(x1).wrapping_add(s0);
+    }
+    (s0, s1)
+}
+
+fn be32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+fn le32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
