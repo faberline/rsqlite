@@ -361,7 +361,7 @@ fn a_transaction_first_puts_back_a_journal_that_another_process_left() {
 }
 
 #[test]
-fn an_open_puts_back_a_journal_and_refuses_a_wal_file() {
+fn an_open_puts_back_a_journal_and_ignores_a_wal_file_that_is_not_valid() {
     let storage = MemStorage::new(image(&header(512, 3), 3));
     let journal = MemStorage::default();
     let original = (2, vec![2u8; 512]);
@@ -373,8 +373,8 @@ fn an_open_puts_back_a_journal_and_refuses_a_wal_file() {
 
     let dir = std::env::temp_dir().join(format!("rsqlite-{}-pager-wal", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    // A WAL file of 6 bytes has no header, so it has no frames.
     std::fs::write(dir.join("a.db-wal"), b"frames").unwrap();
-    let err = Pager::open(dir.join("a.db")).err().unwrap();
-    assert!(matches!(err, Error::Unsupported(_)), "{err}");
+    assert!(Pager::open(dir.join("a.db")).is_ok());
     std::fs::remove_dir_all(dir).unwrap();
 }

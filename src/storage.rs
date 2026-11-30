@@ -5,6 +5,7 @@ mod freelist;
 mod journal;
 mod pager;
 mod savepoint;
+mod wal;
 
 pub use file::{FileStorage, MemStorage, Storage};
 pub use pager::Pager;
@@ -15,3 +16,5 @@ mod tests_file;
 mod tests_pager;
 #[cfg(test)]
 mod tests_savepoint;
+#[cfg(test)]
+mod tests_wal;
