@@ -169,10 +169,12 @@ These are the differences in the features that `rsqlite` has.
   `PRAGMA integrity_check` of the reference version gives `ok`. They are not
   byte-for-byte the pages that the reference version writes for the same
   statements.
-- **File size.** `DELETE` does not merge pages that have few rows. A page
-  that loses all its rows goes to the list of free pages. The file can be
-  larger than the file that the reference version makes
-  ([#31](https://github.com/faberline/rsqlite/issues/31)).
+- **File size.** A `DELETE` merges two neighbour pages of a table when one of
+  them is small and their rows fit in one page. The page that is not needed
+  goes to the list of free pages. Pages of an index are not merged yet
+  ([#109](https://github.com/faberline/rsqlite/issues/109)). A file can still
+  be larger than the file that the reference version makes; a later `VACUUM`
+  (#107) will write a file with no free pages.
 - **Memory.** A transaction keeps its changed pages in memory until `COMMIT`.
 - **`LIMIT` and `OFFSET`.** One constant or one bound parameter works. A whole
   number works, also as a real or a text (`LIMIT 2.0`, `LIMIT '2'`). Another

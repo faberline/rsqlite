@@ -196,3 +196,194 @@ fn a_visit_past_the_pages_of_the_file_is_a_loop() {
     let err = count_visit(2, &mut visited, 2).unwrap_err();
     assert!(matches!(err, Error::Corrupt(_)), "{err}");
 }
+
+/// A table of 600 small rows, with no overflow pages.
+fn small() -> Pager {
+    let mut pager = pager(vec![TablePage::Leaf(Vec::new())]);
+    for rowid in 1..=600i64 {
+        assert!(insert_row(&mut pager, 2, rowid, &[rowid as u8; 40]).unwrap());
+    }
+    pager.commit().unwrap();
+    pager
+}
+
+/// The pages in use: the page count without the free pages.
+fn in_use(pager: &Pager) -> u32 {
+    pager.page_count() - pager.header().freelist_pages
+}
+
+/// The number of cells of a leaf page.
+fn cells_of(pager: &mut Pager, number: u32) -> usize {
+    match TablePage::parse(&pager.read_page(number).unwrap(), number, SIZE).unwrap() {
+        TablePage::Leaf(cells) => cells.len(),
+        other => panic!("page {number} is not a leaf: {other:?}"),
+    }
+}
+
+#[test]
+fn a_big_delete_merges_pages() {
+    let mut pager = small();
+    let before = in_use(&pager);
+    // 7 and 600 have no common factor: each rowid comes once.
+    for i in 0..600i64 {
+        let rowid = (i * 7) % 600 + 1;
+        if rowid % 10 != 0 {
+            assert!(delete_row(&mut pager, 2, rowid).unwrap());
+        }
+    }
+    assert_eq!(
+        rowids(&mut pager, 2),
+        (1..=60).map(|i| i * 10).collect::<Vec<i64>>()
+    );
+    assert!(
+        in_use(&pager) * 3 < before,
+        "{} of {before}",
+        in_use(&pager)
+    );
+}
+
+#[test]
+fn every_delete_keeps_the_tree_in_order() {
+    let mut pager = small();
+    let mut want: Vec<i64> = (1..=600).collect();
+    for i in 0..600i64 {
+        let rowid = (i * 13) % 600 + 1;
+        assert!(delete_row(&mut pager, 2, rowid).unwrap(), "{rowid}");
+        want.retain(|other| *other != rowid);
+        assert_eq!(rowids(&mut pager, 2), want, "after {rowid}");
+        assert_eq!(max_rowid(&mut pager, 2).unwrap(), want.last().copied());
+        if i == 300 {
+            pager.commit().unwrap();
+        }
+    }
+}
+
+#[test]
+fn the_root_takes_the_last_children() {
+    let mut pager = small();
+    for rowid in 6..=600 {
+        assert!(delete_row(&mut pager, 2, rowid).unwrap());
+    }
+    assert_eq!(rowids(&mut pager, 2), vec![1, 2, 3, 4, 5]);
+    assert_eq!(cells_of(&mut pager, 2), 5);
+    assert_eq!(in_use(&pager), 2, "page 1 and the root");
+}
+
+#[test]
+fn a_table_without_rows_keeps_its_root() {
+    let mut pager = small();
+    for i in 0..600i64 {
+        assert!(delete_row(&mut pager, 2, (i * 13) % 600 + 1).unwrap());
+    }
+    assert_eq!(cells_of(&mut pager, 2), 0);
+    assert_eq!(in_use(&pager), 2);
+    assert_eq!(max_rowid(&mut pager, 2).unwrap(), None);
+    assert!(insert_row(&mut pager, 2, 5, &[1; 30]).unwrap());
+    assert_eq!(rowids(&mut pager, 2), vec![5]);
+}
+
+#[test]
+fn pages_that_do_not_fit_together_stay() {
+    let cell = |rowid: i64| LeafCell {
+        rowid,
+        payload_size: 25,
+        local: vec![rowid as u8; 25],
+        overflow: 0,
+    };
+    let root = TablePage::Interior {
+        cells: vec![InteriorCell {
+            left_child: 3,
+            key: 4,
+        }],
+        right_child: 4,
+    };
+    let a = TablePage::Leaf((1..=4).map(cell).collect());
+    let b = TablePage::Leaf((5..=19).map(cell).collect());
+    let mut pager = pager(vec![root.clone(), a, b]);
+    assert!(delete_row(&mut pager, 2, 1).unwrap());
+    // Page 3 has 3 cells (95 bytes); 3 and 4 need 530 bytes together: no merge.
+    assert_eq!(
+        TablePage::parse(&pager.read_page(2).unwrap(), 2, SIZE).unwrap(),
+        root
+    );
+    assert_eq!(cells_of(&mut pager, 3), 3);
+    assert_eq!(cells_of(&mut pager, 4), 15);
+    assert_eq!(pager.header().freelist_pages, 0);
+}
+
+#[test]
+fn a_merge_of_interior_pages_is_valid() {
+    let mut pager = filled();
+    assert!(matches!(
+        TablePage::parse(&pager.read_page(2).unwrap(), 2, SIZE),
+        Ok(TablePage::Interior { .. })
+    ));
+    let before = in_use(&pager);
+    for rowid in 101..=500 {
+        assert!(delete_row(&mut pager, 2, rowid).unwrap());
+    }
+    let kept: Vec<i64> = (1..=100).chain(501..=600).collect();
+    assert_eq!(rowids(&mut pager, 2), kept);
+    assert!(in_use(&pager) < before);
+}
+
+#[test]
+fn a_root_with_pages_of_two_kinds_is_corrupt() {
+    let cell = |rowid: i64| LeafCell {
+        rowid,
+        payload_size: 25,
+        local: vec![rowid as u8; 25],
+        overflow: 0,
+    };
+    let root = TablePage::Interior {
+        cells: vec![InteriorCell {
+            left_child: 3,
+            key: 4,
+        }],
+        right_child: 4,
+    };
+    let a = TablePage::Leaf((1..=2).map(cell).collect());
+    let b = TablePage::Interior {
+        cells: Vec::new(),
+        right_child: 3,
+    };
+    let mut pager = pager(vec![root, a, b]);
+    assert!(matches!(
+        delete_row(&mut pager, 2, 1),
+        Err(Error::Corrupt(_))
+    ));
+}
+
+#[test]
+fn a_page_with_neighbours_of_two_kinds_is_corrupt() {
+    let cell = |rowid: i64| LeafCell {
+        rowid,
+        payload_size: 25,
+        local: vec![rowid as u8; 25],
+        overflow: 0,
+    };
+    let root = TablePage::Interior {
+        cells: vec![
+            InteriorCell {
+                left_child: 3,
+                key: 4,
+            },
+            InteriorCell {
+                left_child: 4,
+                key: 8,
+            },
+        ],
+        right_child: 5,
+    };
+    let a = TablePage::Leaf((1..=2).map(cell).collect());
+    let b = TablePage::Interior {
+        cells: Vec::new(),
+        right_child: 5,
+    };
+    let c = TablePage::Leaf(vec![cell(9), cell(10)]);
+    let mut pager = pager(vec![root, a, b, c]);
+    assert!(matches!(
+        delete_row(&mut pager, 2, 1),
+        Err(Error::Corrupt(_))
+    ));
+}

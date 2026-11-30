@@ -8,6 +8,7 @@ mod btree;
 mod cast;
 mod change;
 mod cli;
+mod delete_merge;
 mod differential;
 mod distinct;
 mod drop;
