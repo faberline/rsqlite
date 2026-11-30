@@ -21,7 +21,7 @@ enum Outcome {
 }
 
 /// Put the overflow pages of a cell in the list of free pages.
-fn free_overflow(pager: &mut Pager, cell: &LeafCell) -> Result<()> {
+pub(super) fn free_overflow(pager: &mut Pager, cell: &LeafCell) -> Result<()> {
     let rest = cell.payload_size - cell.local.len();
     let pages = rest.div_ceil(pager.usable_size() - 4);
     if pages > pager.page_count() as usize {

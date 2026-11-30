@@ -87,6 +87,28 @@ fn index_syntax_errors() {
 }
 
 #[test]
-fn drop_table_is_still_unsupported() {
-    assert_eq!(unsupported("DROP TABLE t"), "the statement DROP");
+fn drop_table_is_parsed() {
+    let want = |name: &str, if_exists| {
+        vec![Statement::DropTable(DropTable {
+            name: name.into(),
+            if_exists,
+        })]
+    };
+    assert_eq!(parse("DROP TABLE t").unwrap(), want("t", false));
+    assert_eq!(
+        parse("drop table if exists \"T x\";").unwrap(),
+        want("T x", true)
+    );
+}
+
+#[test]
+fn drop_table_errors() {
+    assert_eq!(syntax("DROP TABLE"), "incomplete input");
+    assert!(syntax("DROP TABLE IF t").starts_with("near \"t\""));
+    assert_eq!(
+        unsupported("DROP TABLE main.t"),
+        "a schema name before a table name"
+    );
+    assert_eq!(unsupported("DROP VIEW v"), "the statement DROP");
+    assert_eq!(unsupported("DROP TRIGGER g"), "the statement DROP");
 }

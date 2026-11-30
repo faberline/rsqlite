@@ -254,6 +254,10 @@ impl Parser<'_> {
             self.advance(2);
             return self.drop_index().map(Statement::DropIndex);
         }
+        if self.at_keyword("DROP") && self.keyword_at(1, "TABLE") {
+            self.advance(2);
+            return self.drop_table().map(Statement::DropTable);
+        }
         if self.at_any_keyword(&OTHER_STATEMENTS) {
             let word = self.token_text(self.at).to_ascii_uppercase();
             return Err(unsupported(&format!("the statement {word}")));

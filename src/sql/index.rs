@@ -1,9 +1,9 @@
-//! The parser of `CREATE INDEX` and `DROP INDEX`.
+//! The parser of `CREATE INDEX`, `DROP INDEX` and `DROP TABLE`.
 //!
 //! An index is a list of columns of one table. A part that rsqlite cannot
 //! do (a descending column, a collation, a partial index) is "unsupported".
 
-use super::ast::{CreateIndex, DropIndex};
+use super::ast::{CreateIndex, DropIndex, DropTable};
 use super::parser::{unsupported, Parser};
 use crate::error::Result;
 
@@ -73,5 +73,15 @@ impl Parser<'_> {
             return Err(unsupported("a schema name before an index name"));
         }
         Ok(DropIndex { name, if_exists })
+    }
+
+    /// The statement after the words `DROP TABLE`.
+    pub(super) fn drop_table(&mut self) -> Result<DropTable> {
+        let if_exists = self.keyword("IF");
+        if if_exists {
+            self.expect_keyword("EXISTS")?;
+        }
+        let name = self.table_name()?;
+        Ok(DropTable { name, if_exists })
     }
 }

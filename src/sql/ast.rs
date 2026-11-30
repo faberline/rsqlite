@@ -9,6 +9,7 @@ pub enum Statement {
     CreateTable(CreateTable),
     CreateIndex(CreateIndex),
     DropIndex(DropIndex),
+    DropTable(DropTable),
     Insert(Insert),
     Delete(Delete),
     Update(Update),
@@ -306,6 +307,15 @@ pub struct CreateIndex {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DropIndex {
     /// The name of the index.
+    pub name: String,
+    /// The statement has `IF EXISTS`.
+    pub if_exists: bool,
+}
+
+/// A `DROP TABLE` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DropTable {
+    /// The name of the table.
     pub name: String,
     /// The statement has `IF EXISTS`.
     pub if_exists: bool,
