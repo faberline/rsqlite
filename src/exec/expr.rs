@@ -9,6 +9,7 @@
 use super::arith::{arith, bit_not, negate};
 use super::cast::cast;
 use super::compare::{and, compare, conversion, from_truth, or, truth, Conversion};
+use super::function;
 use super::pattern::{escape_of, pattern_value, Escape};
 use super::table::{Column, Table};
 use crate::error::{Error, Result};
@@ -55,6 +56,8 @@ pub(crate) enum Bound {
         branches: Vec<(Conversion, Bound, Bound)>,
         otherwise: Option<Box<Bound>>,
     },
+    /// `name(args)` of a scalar function. The name is in lower case.
+    Function(String, Vec<Bound>),
 }
 
 /// An aggregate call of a `SELECT`, with its argument bound to the columns.
@@ -117,6 +120,12 @@ pub(crate) fn bind_with(
 ) -> Result<Bound> {
     Ok(match expr {
         Expr::Literal(value) => Bound::Literal(value.clone()),
+        Expr::Function { name, args } => Bound::Function(
+            name.to_ascii_lowercase(),
+            args.iter()
+                .map(|arg| bind_with(arg, tables, aggregates))
+                .collect::<Result<Vec<_>>>()?,
+        ),
         Expr::Column {
             table: qualifier,
             name,
@@ -357,6 +366,13 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Result<Value> {
             branches,
             otherwise,
         } => eval_case(base.as_deref(), branches, otherwise.as_deref(), row),
+        Bound::Function(name, args) => {
+            let values = args
+                .iter()
+                .map(|arg| eval(arg, row))
+                .collect::<Result<Vec<_>>>()?;
+            function::call(name, values)
+        }
     }
 }
 

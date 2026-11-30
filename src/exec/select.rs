@@ -367,6 +367,12 @@ fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
                 .collect(),
             otherwise: otherwise.as_deref().map(sub),
         },
+        Bound::Function(name, args) => Bound::Function(
+            name.clone(),
+            args.iter()
+                .map(|arg| substitute(arg, results, has_row))
+                .collect(),
+        ),
         Bound::Literal(_) | Bound::Column(_) | Bound::Rowid(_) => bound.clone(),
     }
 }

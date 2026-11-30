@@ -78,6 +78,9 @@ A statement text can have more than one statement, with `;` between them.
     length in brackets is read and ignored. The results are the results of the
     reference version, also for NULL, text with a number at its start, blobs
     and a big real.
+  - The scalar functions `typeof`, `length`, `abs`, `coalesce`, `ifnull`,
+    `nullif` and `iif`, in every expression, with the results of the
+    reference version. A function name is not case sensitive.
   - Operators in result columns, `WHERE`, `ORDER BY`, `UPDATE ... SET` and
     `INSERT ... VALUES`: `+`, `-`, `*`, `/`, `%`, `||`, `&`, `|`, `<<`, `>>`,
     and the prefix signs `-`, `+` and `~`, in the order and with the results
@@ -122,7 +125,7 @@ for each line. The number is the issue that adds the feature.
   has an index ([#26](https://github.com/faberline/rsqlite/issues/26)).
 - `GROUP BY` and `HAVING`
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
-- All functions, `CHECK`, `COLLATE` and a default that is an expression
+- The other functions, `CHECK`, `COLLATE` and a default that is an expression
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - Writing to the write-ahead log, checkpoints and `PRAGMA`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).

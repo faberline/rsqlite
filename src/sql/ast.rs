@@ -72,6 +72,11 @@ pub enum Expr {
         branches: Vec<(Expr, Expr)>,
         otherwise: Option<Box<Expr>>,
     },
+    /// `name(args)` of a scalar function. `name` is as the SQL writes it.
+    Function {
+        name: String,
+        args: Vec<Expr>,
+    },
 }
 
 /// An aggregate function.
