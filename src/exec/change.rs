@@ -4,6 +4,7 @@
 use super::compare::{apply_affinity, truth};
 use super::expr::{bind, eval, Row, ROWID_NAMES};
 use super::insert::unique_error;
+use super::keys::{delete_keys, insert_keys};
 use super::table::Table;
 use crate::btree::{delete_row, insert_row, TableCursor};
 use crate::error::{Error, Result};
@@ -48,7 +49,8 @@ fn matching(
 pub(crate) fn run_delete(pager: &mut Pager, delete: &Delete) -> Result<()> {
     let table = Table::find(&read_schema(pager)?, &delete.table)?;
     table.check_writable()?;
-    for (rowid, _) in matching(pager, &table, &delete.where_clause)? {
+    for (rowid, values) in matching(pager, &table, &delete.where_clause)? {
+        delete_keys(pager, &table, &values, rowid)?;
         delete_row(pager, table.root_page, rowid)?;
     }
     Ok(())
@@ -95,6 +97,14 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<()> {
                 return Err(Error::Sql(message));
             }
         }
+        // The keys use the new row with its rowid in the alias column.
+        let mut index_row = new.clone();
+        if let Some(alias) = table.rowid_alias {
+            index_row[alias] = Value::Integer(new_rowid);
+        }
+        // The old keys go first: an update that keeps a unique value must not
+        // find its own old key.
+        delete_keys(pager, &table, &old, rowid)?;
         // The record has NULL in the place of the column that is the rowid.
         if let Some(alias) = table.rowid_alias {
             new[alias] = Value::Null;
@@ -108,6 +118,7 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<()> {
         } else {
             return Err(unique_error(&table));
         }
+        insert_keys(pager, &table, &index_row, new_rowid)?;
     }
     Ok(())
 }

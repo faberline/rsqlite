@@ -10,6 +10,7 @@ mod drop;
 mod expr;
 mod index;
 mod insert;
+mod keys;
 mod pattern;
 mod select;
 mod table;

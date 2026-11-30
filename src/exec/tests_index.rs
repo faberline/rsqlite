@@ -218,3 +218,129 @@ fn an_automatic_index_cannot_be_dropped() {
         .rows;
     assert_eq!(rows, vec![vec![Value::Integer(1)]]);
 }
+
+/// The entries of the index `name` in the file, in index order.
+fn index_entries(path: &PathBuf, name: &str) -> Vec<(Vec<Value>, i64)> {
+    let mut pager = Pager::open(path).unwrap();
+    let entries = read_schema(&mut pager).unwrap();
+    let index = entries.iter().find(|e| e.name == name).unwrap();
+    let mut cursor = IndexCursor::new(index.root_page);
+    let mut got = Vec::new();
+    while let Some(entry) = cursor.next_entry(&mut pager).unwrap() {
+        got.push(entry);
+    }
+    got
+}
+
+#[test]
+fn insert_delete_update_keep_the_index() {
+    let scratch = Scratch::new("keep");
+    let mut db = Database::open(&scratch.0).unwrap();
+    db.query(
+        "CREATE TABLE t(a, b); CREATE INDEX i ON t(b); \
+         INSERT INTO t VALUES (1,'x'),(2,'y'),(3,'z'); \
+         UPDATE t SET b = 'w' WHERE a = 2; DELETE FROM t WHERE a = 1;",
+    )
+    .unwrap();
+    drop(db);
+    let want = vec![(vec![text("w")], 2), (vec![text("z")], 3)];
+    assert_eq!(index_entries(&scratch.0, "i"), want);
+}
+
+#[test]
+fn a_rowid_change_moves_the_entry() {
+    let scratch = Scratch::new("moves");
+    let mut db = Database::open(&scratch.0).unwrap();
+    db.query(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, b); CREATE INDEX i ON t(b); \
+         INSERT INTO t VALUES (1,'x'); UPDATE t SET id = 5;",
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(index_entries(&scratch.0, "i"), vec![(vec![text("x")], 5)]);
+}
+
+#[test]
+fn a_unique_index_gives_the_reference_error() {
+    let scratch = Scratch::new("reference-error");
+    let mut db = Database::open(&scratch.0).unwrap();
+    db.query("CREATE TABLE t(a, b); CREATE UNIQUE INDEX i ON t(a, b); INSERT INTO t VALUES (1, 2)")
+        .unwrap();
+    let error = db.query("INSERT INTO t VALUES (1, 2)").unwrap_err();
+    assert_eq!(error.to_string(), "UNIQUE constraint failed: t.a, t.b");
+    let rows = db.query("SELECT count(*) FROM t").unwrap().rows;
+    assert_eq!(rows, vec![vec![Value::Integer(1)]]);
+    // The first row of the statement is rolled back with the second one.
+    let error = db.query("INSERT INTO t VALUES (7, 8), (1, 2)").unwrap_err();
+    assert_eq!(error.to_string(), "UNIQUE constraint failed: t.a, t.b");
+    let rows = db.query("SELECT count(*) FROM t WHERE a = 7").unwrap().rows;
+    assert_eq!(rows, vec![vec![Value::Integer(0)]]);
+    drop(db);
+    assert_eq!(index_entries(&scratch.0, "i").len(), 1);
+}
+
+#[test]
+fn a_unique_index_and_nulls_in_an_update() {
+    let scratch = Scratch::new("unique-update");
+    let mut db = Database::open(&scratch.0).unwrap();
+    db.query("CREATE TABLE u(a, b); CREATE UNIQUE INDEX j ON u(a, b); INSERT INTO u VALUES (1, 2), (1, 3)")
+        .unwrap();
+    let error = db.query("UPDATE u SET b = 2 WHERE b = 3").unwrap_err();
+    assert_eq!(error.to_string(), "UNIQUE constraint failed: u.a, u.b");
+    let rows = db.query("SELECT a, b FROM u ORDER BY b").unwrap().rows;
+    let want = vec![
+        vec![Value::Integer(1), Value::Integer(2)],
+        vec![Value::Integer(1), Value::Integer(3)],
+    ];
+    assert_eq!(rows, want);
+
+    // A NULL in the new key never conflicts.
+    db.query("CREATE TABLE v(a, b); CREATE UNIQUE INDEX k ON v(a, b); INSERT INTO v VALUES (1, 2), (NULL, 3); UPDATE v SET b = 2 WHERE b = 3")
+        .unwrap();
+    let rows = db.query("SELECT a, b FROM v ORDER BY rowid").unwrap().rows;
+    let want = vec![
+        vec![Value::Integer(1), Value::Integer(2)],
+        vec![Value::Null, Value::Integer(2)],
+    ];
+    assert_eq!(rows, want);
+    // Two NULLs in a new key never conflict either.
+    db.query("INSERT INTO v VALUES (NULL, 2), (NULL, 2)")
+        .unwrap();
+}
+
+#[test]
+fn an_index_that_rsqlite_cannot_change() {
+    let scratch = Scratch::new("expression");
+    let mut db = Database::open(&scratch.0).unwrap();
+    db.query("CREATE TABLE t(a)").unwrap();
+    drop(db);
+    // An index on an expression, which rsqlite cannot read: its row is added by hand.
+    let mut pager = Pager::open(&scratch.0).unwrap();
+    pager.begin().unwrap();
+    let root = pager.allocate_page().unwrap();
+    let (size, usable) = (pager.header().page_size as usize, pager.usable_size());
+    let empty = IndexPage::Leaf(Vec::new()).encode(root, size, usable);
+    pager.write_page(root, empty.unwrap_or_default()).unwrap();
+    let row = [
+        text("index"),
+        text("i"),
+        text("t"),
+        Value::Integer(i64::from(root)),
+        text("CREATE INDEX i ON t(a+1)"),
+    ];
+    let rowid = max_rowid(&mut pager, SCHEMA_ROOT_PAGE)
+        .unwrap()
+        .map_or(1, |max| max + 1);
+    insert_row(&mut pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row)).unwrap();
+    pager.commit().unwrap();
+    drop(pager);
+
+    let mut db = Database::open(&scratch.0).unwrap();
+    let error = db.query("INSERT INTO t VALUES (1)").unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("a change to a table with an index that rsqlite cannot change"),
+        "{error}"
+    );
+}

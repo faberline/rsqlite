@@ -18,6 +18,15 @@ pub(crate) struct Column {
     pub(crate) not_null: bool,
 }
 
+/// An index of a table that rsqlite keeps correct: made by `CREATE INDEX`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TableIndex {
+    pub(crate) root_page: u32,
+    /// The positions in `Table::columns` of the indexed columns, in order.
+    pub(crate) columns: Vec<usize>,
+    pub(crate) unique: bool,
+}
+
 /// A table that a statement can read.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Table {
@@ -26,6 +35,8 @@ pub(crate) struct Table {
     pub(crate) columns: Vec<Column>,
     /// The column that is another name of the rowid.
     pub(crate) rowid_alias: Option<usize>,
+    /// The indexes that a change keeps correct. `schema_table` has none.
+    pub(crate) indexes: Vec<TableIndex>,
     /// The error that a change to the table gives. `None` for a table that
     /// rsqlite can change.
     pub(crate) write_error: Option<Error>,
@@ -54,8 +65,26 @@ fn schema_table(name: &str) -> Table {
             column("sql", Affinity::Text),
         ],
         rowid_alias: None,
+        indexes: Vec::new(),
         write_error: Some(Error::Sql(format!("table {name} may not be modified"))),
     }
+}
+
+/// The index that `sql` creates on `table`, when rsqlite can keep it correct.
+fn readable_index(table: &Table, root_page: u32, sql: &str) -> Option<TableIndex> {
+    let Ok(Some((Statement::CreateIndex(create), _))) = parse_statement(sql, 0) else {
+        return None;
+    };
+    let columns = create
+        .columns
+        .iter()
+        .map(|name| table.column_index(name))
+        .collect::<Option<Vec<usize>>>()?;
+    Some(TableIndex {
+        root_page,
+        columns,
+        unique: create.unique,
+    })
 }
 
 impl Table {
@@ -95,24 +124,45 @@ impl Table {
             },
             not_null: column.not_null,
         });
-        // rsqlite does not change an index and does not run a trigger.
-        let extra = entries.iter().find(|other| {
-            other.kind != ObjectKind::Table && other.table_name.eq_ignore_ascii_case(&entry.name)
-        });
-        let limit = match (create.write_limits.first(), extra) {
-            (Some(limit), _) => Some(limit.clone()),
-            (None, Some(other)) if other.kind == ObjectKind::Index => Some("an index".to_string()),
-            (None, Some(_)) => Some("a trigger".to_string()),
-            (None, None) => None,
-        };
-        Ok(Table {
+        let mut table = Table {
             name: entry.name.clone(),
             root_page: entry.root_page,
             columns: columns.collect(),
             rowid_alias: create.rowid_alias,
-            write_error: limit
-                .map(|limit| unsupported(&format!("a change to a table with {limit}"))),
-        })
+            indexes: Vec::new(),
+            write_error: None,
+        };
+        // rsqlite does not run a trigger, and it changes an index only when
+        // it can read the index's columns from its SQL text.
+        let mut unreadable = false;
+        let mut automatic = false;
+        let mut trigger = false;
+        let related = entries.iter().filter(|other| {
+            other.kind != ObjectKind::Table && other.table_name.eq_ignore_ascii_case(&entry.name)
+        });
+        for other in related {
+            match (other.kind, other.sql.as_deref()) {
+                (ObjectKind::Index, Some(sql)) => {
+                    match readable_index(&table, other.root_page, sql) {
+                        Some(index) => table.indexes.push(index),
+                        None => unreadable = true,
+                    }
+                }
+                // An automatic index has no SQL text.
+                (ObjectKind::Index, None) => automatic = true,
+                _ => trigger = true,
+            }
+        }
+        let limit = match create.write_limits.first() {
+            Some(limit) => Some(limit.clone()),
+            None if unreadable => Some("an index that rsqlite cannot change".to_string()),
+            None if automatic => Some("an index".to_string()),
+            None if trigger => Some("a trigger".to_string()),
+            None => None,
+        };
+        table.write_error =
+            limit.map(|limit| unsupported(&format!("a change to a table with {limit}")));
+        Ok(table)
     }
 
     /// The error for a table that rsqlite cannot change.
@@ -233,11 +283,27 @@ mod tests {
         let plain = Table::find(&[other.clone(), table.clone()], "t").unwrap();
         assert!(plain.columns[0].not_null);
         assert_eq!(plain.check_writable(), Ok(()));
-        for (extra, limit) in [(index, "an index"), (trigger, "a trigger")] {
-            let found = Table::find(&[other.clone(), table.clone(), extra], "t").unwrap();
-            let error = unsupported(&format!("a change to a table with {limit}"));
-            assert_eq!(found.check_writable(), Err(error));
-        }
+        // An index on a column of the table is kept correct, so it is writable.
+        let found = Table::find(&[other.clone(), table.clone(), index], "t").unwrap();
+        assert_eq!(found.indexes.len(), 1);
+        assert_eq!(found.indexes[0].columns, vec![0]);
+        assert_eq!(found.check_writable(), Ok(()));
+        let found = Table::find(&[other.clone(), table.clone(), trigger], "t").unwrap();
+        let error = unsupported("a change to a table with a trigger");
+        assert_eq!(found.check_writable(), Err(error));
+        // An automatic index (no SQL text) still gives the old limit.
+        let automatic = entry(ObjectKind::Index, "sqlite_autoindex_t_1", 5, None);
+        let mut automatic = automatic;
+        automatic.table_name = "t".into();
+        let found = Table::find(&[other.clone(), table.clone(), automatic], "t").unwrap();
+        let error = unsupported("a change to a table with an index");
+        assert_eq!(found.check_writable(), Err(error));
+        // An index that rsqlite cannot read (an expression) gives its own limit.
+        let mut expression = entry(ObjectKind::Index, "e", 6, Some("CREATE INDEX e ON t(a+1)"));
+        expression.table_name = "t".into();
+        let found = Table::find(&[other.clone(), table.clone(), expression], "t").unwrap();
+        let error = unsupported("a change to a table with an index that rsqlite cannot change");
+        assert_eq!(found.check_writable(), Err(error));
         let unique = entry(ObjectKind::Table, "u", 2, Some("CREATE TABLE u(a UNIQUE)"));
         assert!(find(unique).unwrap().check_writable().is_err());
         let schema = Table::find(&[], "sqlite_schema").unwrap();
