@@ -181,7 +181,7 @@ fn automatic_index_rows_are_the_same() {
     let statements = [
         "CREATE TABLE t(a UNIQUE, b TEXT PRIMARY KEY, c)",
         "CREATE TABLE t(a, b, UNIQUE(a, b), UNIQUE(b, a), PRIMARY KEY(b, a))",
-        "CREATE TABLE t(a UNIQUE, UNIQUE(a), b)",
+        "CREATE TABLE t(a UNIQUE, b, UNIQUE(a))",
         "CREATE TABLE t(a INTEGER PRIMARY KEY UNIQUE, b UNIQUE)",
         "CREATE TABLE T(a UNIQUE)",
     ];
@@ -209,7 +209,7 @@ fn a_unique_conflict_of_a_table_key() {
     reference::exec(&db, "CREATE TABLE seed(x); DROP TABLE seed;").unwrap();
     Database::open(&db)
         .unwrap()
-        .query("CREATE TABLE t(a, b, UNIQUE(a, b), c TEXT PRIMARY KEY)")
+        .query("CREATE TABLE t(a, b, c TEXT PRIMARY KEY, UNIQUE(a, b))")
         .unwrap();
     // NULL values never conflict, in the key and in the text primary key.
     Database::open(&db)
@@ -237,13 +237,15 @@ fn update_and_delete_keep_an_automatic_index() {
     let (theirs, ours) = (dir.file("theirs.db"), dir.file("ours.db"));
     reference::exec(&theirs, KEYED).unwrap();
     reference::exec(&ours, KEYED).unwrap();
+    // The same keys as `printf('%0300d', i)` of the reference; rsqlite has no printf.
+    let key = |i: u32| format!("'{i:0>300}'");
     let steps = [
-        "UPDATE t SET a = a || 'x' WHERE b % 7 = 0",
-        "DELETE FROM t WHERE b % 3 = 0",
+        "UPDATE t SET a = a || 'x' WHERE b % 7 = 0".to_string(),
+        "DELETE FROM t WHERE b % 3 = 0".to_string(),
         // The key of b = 3 was deleted, so it can be used again.
-        "INSERT INTO t VALUES (printf('%0300d', 3), 9000)",
+        format!("INSERT INTO t VALUES ({}, 9000)", key(3)),
     ];
-    for sql in steps {
+    for sql in &steps {
         Database::open(&ours).unwrap().query(sql).unwrap();
         reference::exec(&theirs, sql).unwrap();
         let check = reference::query(&ours, "PRAGMA integrity_check").unwrap();
@@ -254,7 +256,7 @@ fn update_and_delete_keep_an_automatic_index() {
         assert_eq!(got, want, "{sql}");
     }
     // The key of b = 1 is still in the table, so a second one is a conflict.
-    same_error(&ours, "INSERT INTO t VALUES (printf('%0300d', 1), 9001)");
+    same_error(&ours, &format!("INSERT INTO t VALUES ({}, 9001)", key(1)));
 }
 
 #[test]
