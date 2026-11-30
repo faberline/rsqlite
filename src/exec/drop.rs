@@ -30,13 +30,6 @@ pub(crate) fn run_drop_table(pager: &mut Pager, drop: &DropTable) -> Result<()> 
         }
         return Err(Error::Sql(format!("no such table: {name}")));
     };
-    // A table with a reserved name that exists (such as sqlite_sequence) stays.
-    let reserved = name
-        .get(..7)
-        .is_some_and(|start| start.eq_ignore_ascii_case("sqlite_"));
-    if reserved {
-        return Err(Error::Sql(format!("table {name} may not be dropped")));
-    }
     free_table_tree(pager, entry.root_page)?;
     // An automatic index (of a UNIQUE constraint) has no SQL text. It goes too.
     let indexes = entries

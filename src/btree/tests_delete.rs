@@ -185,3 +185,14 @@ fn free_table_tree_frees_the_overflow_pages_of_a_cell() {
     free_table_tree(&mut pager, 2).unwrap();
     assert_eq!(pager.header().freelist_pages, 2);
 }
+
+#[test]
+fn a_visit_past_the_pages_of_the_file_is_a_loop() {
+    use super::table_free::count_visit;
+
+    let mut visited = 0;
+    assert!(count_visit(2, &mut visited, 2).is_ok());
+    assert!(count_visit(2, &mut visited, 2).is_ok());
+    let err = count_visit(2, &mut visited, 2).unwrap_err();
+    assert!(matches!(err, Error::Corrupt(_)), "{err}");
+}

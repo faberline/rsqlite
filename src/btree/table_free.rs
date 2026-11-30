@@ -14,11 +14,7 @@ pub fn free_table_tree(pager: &mut Pager, root: u32) -> Result<()> {
     let mut pending = vec![root];
     let mut visited = 0u64;
     while let Some(number) = pending.pop() {
-        visited += 1;
-        if visited > u64::from(pager.page_count()) {
-            let message = format!("the table B-tree with the root page {root} has a loop");
-            return Err(Error::Corrupt(message));
-        }
+        count_visit(root, &mut visited, pager.page_count())?;
         match read(pager, number)? {
             TablePage::Leaf(cells) => {
                 for cell in &cells {
@@ -35,6 +31,17 @@ pub fn free_table_tree(pager: &mut Pager, root: u32) -> Result<()> {
             }
         }
         pager.free_page(number)?;
+    }
+    Ok(())
+}
+
+/// Count one more visited page. A tree that visits more pages than the file
+/// has has a loop.
+pub(super) fn count_visit(root: u32, visited: &mut u64, pages: u32) -> Result<()> {
+    *visited += 1;
+    if *visited > u64::from(pages) {
+        let message = format!("the table B-tree with the root page {root} has a loop");
+        return Err(Error::Corrupt(message));
     }
     Ok(())
 }
