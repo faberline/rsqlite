@@ -1,7 +1,7 @@
 //! The scalar functions: their argument counts and their results.
 
 use super::arith::to_number;
-use super::compare::{compare, Conversion};
+use super::compare::{compare, truth, Conversion};
 use super::number_to_text;
 use crate::error::{Error, Result};
 use crate::sql::CompareOp;
@@ -15,6 +15,7 @@ pub(crate) fn arity(name: &str) -> Option<(usize, Option<usize>)> {
         "typeof" | "length" | "abs" => (1, Some(1)),
         "coalesce" => (2, None),
         "ifnull" | "nullif" => (2, Some(2)),
+        "iif" => (3, Some(3)),
         _ => return None,
     })
 }
@@ -38,6 +39,11 @@ pub(crate) fn call(name: &str, args: Vec<Value>) -> Result<Value> {
                 Ok(left)
             }
         }
+        "iif" => Ok(if truth(&args[0]) == Some(true) {
+            args[1].clone()
+        } else {
+            args[2].clone()
+        }),
         _ => Err(Error::Sql(format!("no such function: {name}"))),
     }
 }
@@ -112,7 +118,15 @@ mod tests {
         assert_eq!(arity("coalesce"), Some((2, None)));
         assert_eq!(arity("ifnull"), Some((2, Some(2))));
         assert_eq!(arity("nullif"), Some((2, Some(2))));
+        assert_eq!(arity("iif"), Some((3, Some(3))));
         assert_eq!(arity("foo"), None);
+    }
+
+    #[test]
+    fn iif_picks_the_branch_by_truth() {
+        assert_eq!(run("iif", &[int(1), text("a"), text("b")]), text("a"));
+        assert_eq!(run("iif", &[int(0), text("a"), text("b")]), text("b"));
+        assert_eq!(run("iif", &[Value::Null, text("a"), text("b")]), text("b"));
     }
 
     #[test]

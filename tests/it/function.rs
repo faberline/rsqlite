@@ -69,6 +69,19 @@ fn coalesce_ifnull_and_nullif_match_the_reference() {
 }
 
 #[test]
+fn iif_matches_the_reference() {
+    let dir = TempDir::new("function-iif");
+    let db = dir.file("a.db");
+    reference::exec(&db, "CREATE TABLE z(a)").unwrap();
+    let mut queries = Vec::new();
+    for cond in operands() {
+        queries.push(format!("SELECT iif({cond}, 'yes', 'no')"));
+        queries.push(format!("SELECT iif({cond}, NULL, 2)"));
+    }
+    assert_eq!(same_all(&db, &queries), 2 * 25);
+}
+
+#[test]
 fn functions_over_columns_match_the_reference() {
     let twins = Twins::new(
         "function-columns",
@@ -106,6 +119,7 @@ fn bad_calls_match_the_reference_errors() {
         "SELECT abs(-9223372036854775808)",
         "SELECT typeof()",
         "SELECT length(1, 2)",
+        "SELECT iif(1)",
     ] {
         same_error(&db, sql);
     }
