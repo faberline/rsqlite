@@ -5,7 +5,7 @@
 //! `>`, `>=`), the bit group (`&`, `|`, `<<`, `>>`), the sum group (`+`, `-`),
 //! the product group (`*`, `/`, `%`), `||`, and a sign (`-`, `+`, `~`).
 
-use super::ast::{affinity_of, AggregateFunc, BinaryOp, CompareOp, Expr, PatternOp};
+use super::ast::{affinity_of, Affinity, AggregateFunc, BinaryOp, CompareOp, Expr, PatternOp};
 use super::parser::{unsupported, Parser};
 use super::token::Token;
 use crate::error::{Error, Result};
@@ -503,9 +503,6 @@ impl Parser<'_> {
             words.push(self.token_text(self.at).to_string());
             self.advance(1);
         }
-        if words.is_empty() {
-            return Err(self.syntax_error());
-        }
         if self.symbol("(") {
             self.signed_number()?;
             if self.symbol(",") {
@@ -514,9 +511,16 @@ impl Parser<'_> {
             self.expect_symbol(")")?;
         }
         self.expect_symbol(")")?;
+        // The reference accepts an empty type name (`CAST(1 AS )` is 1), so
+        // an empty name gives NUMERIC rather than a syntax error.
+        let affinity = if words.is_empty() {
+            Affinity::Numeric
+        } else {
+            affinity_of(&words.join(" "))
+        };
         Ok(Expr::Cast {
             value: Box::new(value),
-            affinity: affinity_of(&words.join(" ")),
+            affinity,
         })
     }
 

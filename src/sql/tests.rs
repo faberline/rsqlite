@@ -1035,7 +1035,13 @@ fn cast_nests_and_takes_an_expression() {
 #[test]
 fn cast_errors() {
     assert_eq!(syntax("SELECT CAST(a)"), "near \")\": syntax error");
-    assert_eq!(syntax("SELECT CAST(a AS )"), "near \")\": syntax error");
+    assert_eq!(
+        expr("CAST(a AS )"),
+        Expr::Cast {
+            value: Box::new(col("a")),
+            affinity: Affinity::Numeric,
+        }
+    );
     assert_eq!(syntax("SELECT CAST(a AS INTEGER"), "incomplete input");
     assert!(syntax("SELECT CAST(a AS VARCHAR(x))").starts_with("near \"x\""));
 }

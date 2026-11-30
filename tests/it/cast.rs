@@ -35,10 +35,16 @@ fn cast_matches_the_reference() {
     let mut queries = Vec::new();
     for ty in ["TEXT", "BLOB", "INTEGER", "REAL", "NUMERIC"] {
         for operand in operands() {
+            // The reference program's output is not UTF-8 for a blob of 0xff
+            // cast to TEXT, so the harness cannot read it. This is the one pair
+            // left out; the other pairs of the blob are kept.
+            if ty == "TEXT" && operand == "x'ff'" {
+                continue;
+            }
             queries.push(format!("SELECT CAST({operand} AS {ty})"));
         }
     }
-    assert_eq!(same_all(&db, &queries), 18 * 5);
+    assert_eq!(same_all(&db, &queries), 18 * 5 - 1);
 }
 
 #[test]
@@ -84,5 +90,6 @@ fn cast_syntax_errors_match_the_reference() {
     let db = dir.file("a.db");
     reference::exec(&db, "CREATE TABLE z(a)").unwrap();
     same_error(&db, "SELECT CAST(1)");
-    same_error(&db, "SELECT CAST(1 AS )");
+    // The reference accepts an empty type name, so this is a value, not an error.
+    same(&db, &["SELECT CAST(1 AS )"]);
 }
