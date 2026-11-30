@@ -833,3 +833,111 @@ fn pattern_operators_with_a_missing_operand_are_syntax_errors() {
         "near \"ESCAPE\": syntax error"
     );
 }
+
+fn in_list(items: Vec<Expr>, negated: bool) -> Expr {
+    Expr::InList {
+        negated,
+        value: Box::new(col("a")),
+        list: items,
+    }
+}
+
+fn between_range() -> Expr {
+    Expr::And(
+        Box::new(cmp(CompareOp::Ge, col("a"), int(1))),
+        Box::new(cmp(CompareOp::Le, col("a"), int(2))),
+    )
+}
+
+#[test]
+fn in_list_parses() {
+    assert_eq!(expr("a IN (1, 2)"), in_list(vec![int(1), int(2)], false));
+    assert_eq!(expr("a NOT IN (1)"), in_list(vec![int(1)], true));
+    assert_eq!(expr("a IN ()"), in_list(vec![], false));
+    let sum = Expr::Binary(BinaryOp::Add, Box::new(int(1)), Box::new(int(1)));
+    assert_eq!(expr("a IN (1 + 1, b)"), in_list(vec![sum, col("b")], false));
+    // `IN` is at the equality level: `a IN (1) = 1` compares the list result.
+    assert_eq!(
+        expr("a IN (1) = 1"),
+        cmp(CompareOp::Eq, in_list(vec![int(1)], false), int(1))
+    );
+    assert_eq!(
+        expr("NOT a IN (1)"),
+        Expr::Not(Box::new(in_list(vec![int(1)], false)))
+    );
+}
+
+#[test]
+fn between_parses() {
+    assert_eq!(expr("a BETWEEN 1 AND 2"), between_range());
+    assert_eq!(
+        expr("a NOT BETWEEN 1 AND 2"),
+        Expr::Not(Box::new(between_range()))
+    );
+    // The `AND` of `BETWEEN` is not the `AND` operator.
+    assert_eq!(
+        expr("a BETWEEN 1 AND 2 AND b"),
+        Expr::And(Box::new(between_range()), Box::new(col("b")))
+    );
+    let sum = Expr::Binary(BinaryOp::Add, Box::new(int(1)), Box::new(int(1)));
+    assert_eq!(
+        expr("a BETWEEN 1 + 1 AND 3 < 4"),
+        Expr::And(
+            Box::new(cmp(CompareOp::Ge, col("a"), sum)),
+            Box::new(cmp(
+                CompareOp::Le,
+                col("a"),
+                cmp(CompareOp::Lt, int(3), int(4))
+            )),
+        )
+    );
+}
+
+#[test]
+fn case_parses() {
+    assert_eq!(
+        expr("CASE WHEN a THEN 1 END"),
+        Expr::Case {
+            base: None,
+            branches: vec![(col("a"), int(1))],
+            otherwise: None,
+        }
+    );
+    assert_eq!(
+        expr("CASE a WHEN 1 THEN 2 WHEN 3 THEN 4 ELSE 5 END"),
+        Expr::Case {
+            base: Some(Box::new(col("a"))),
+            branches: vec![(int(1), int(2)), (int(3), int(4))],
+            otherwise: Some(Box::new(int(5))),
+        }
+    );
+    assert_eq!(
+        expr("case when 1 then 2 else 3 end"),
+        Expr::Case {
+            base: None,
+            branches: vec![(int(1), int(2))],
+            otherwise: Some(Box::new(int(3))),
+        }
+    );
+}
+
+#[test]
+fn bad_case_and_in_are_syntax_errors() {
+    for sql in [
+        "SELECT CASE END",
+        "SELECT CASE 1 END",
+        "SELECT CASE WHEN 1 END",
+        "SELECT CASE WHEN 1 THEN 2",
+        "SELECT 1 IN 2",
+        "SELECT 1 IN (1",
+        "SELECT 1 BETWEEN 2",
+        "SELECT 1 BETWEEN 2 3",
+    ] {
+        assert!(matches!(error(sql), Error::Syntax(_)), "{sql}");
+    }
+    assert_eq!(unsupported("SELECT 1 IN (SELECT 1)"), "a subquery");
+    assert_eq!(
+        unsupported("SELECT 1 IN (WITH x AS (SELECT 1) SELECT 1)"),
+        "a subquery"
+    );
+}

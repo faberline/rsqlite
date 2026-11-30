@@ -222,9 +222,7 @@ fn each_unsupported_statement_says_so() {
     let statements = [
         "SELECT * FROM users LEFT JOIN plain ON 1",
         "SELECT name FROM users GROUP BY name",
-        "SELECT name FROM users WHERE id IN (1, 2)",
-        "SELECT name FROM users WHERE id BETWEEN 1 AND 2",
-        "SELECT CASE WHEN 1 THEN 2 END",
+        "SELECT name FROM users WHERE id IN (SELECT 1)",
         "SELECT CAST(1 AS TEXT)",
         "CREATE TABLE n(a DEFAULT ?)",
         "SELECT (SELECT 1)",
