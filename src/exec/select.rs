@@ -365,12 +365,15 @@ struct Group {
     /// column then reads the row of its extreme value.
     extreme: Option<usize>,
     /// The rowids and the values of that row. The last row when no `min` or
-    /// `max` call decides it.
+    /// `max` call decides it, or the first row in a `GROUP BY` group.
     row: Option<(Vec<Option<i64>>, Vec<Value>)>,
+    /// True when a bare column reads the first row of the group, as the
+    /// reference does for `GROUP BY`.
+    first_row: bool,
 }
 
 impl Group {
-    fn new(specs: &[AggregateSpec]) -> Group {
+    fn new(specs: &[AggregateSpec], first_row: bool) -> Group {
         let extremes: Vec<usize> = specs
             .iter()
             .enumerate()
@@ -384,6 +387,7 @@ impl Group {
                 .collect(),
             extreme: (extremes.len() == 1).then(|| extremes[0]),
             row: None,
+            first_row,
         }
     }
 
@@ -402,7 +406,11 @@ impl Group {
                 extreme_moved = moved;
             }
         }
-        if self.extreme.is_none() || extreme_moved || self.row.is_none() {
+        let replace = match self.extreme {
+            Some(_) => extreme_moved || self.row.is_none(),
+            None => !self.first_row || self.row.is_none(),
+        };
+        if replace {
             self.row = Some((row.rowids.to_vec(), row.values.to_vec()));
         }
         Ok(())
@@ -608,13 +616,12 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
 
     let specs = aggregates.unwrap_or_default();
     if having.is_some() && select.group_by.is_empty() && specs.is_empty() {
-        return Err(Error::Sql(
-            "a GROUP BY clause is required before HAVING".into(),
-        ));
+        return Err(Error::Sql("HAVING clause on a non-aggregate query".into()));
     }
     // A group query has an aggregate call or a GROUP BY. Its rows are kept
     // in groups, in the order of the group key.
     let grouped = !specs.is_empty() || !select.group_by.is_empty();
+    let first_row = !select.group_by.is_empty();
     let mut groups: Vec<(Vec<Value>, Group)> = Vec::new();
 
     // Each kept row: its sort values, then its result values.
@@ -636,7 +643,7 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
             return match groups.binary_search_by(|(k, _)| cmp_keys(k, &key)) {
                 Ok(index) => groups[index].1.add(&specs, row),
                 Err(index) => {
-                    let mut group = Group::new(&specs);
+                    let mut group = Group::new(&specs, first_row);
                     group.add(&specs, row)?;
                     groups.insert(index, (key, group));
                     Ok(())
@@ -666,7 +673,7 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
     // A query with aggregates and no GROUP BY gives one group, even for a
     // table with no rows. With GROUP BY, no row gives no group.
     if grouped && select.group_by.is_empty() && groups.is_empty() {
-        groups.push((Vec::new(), Group::new(&specs)));
+        groups.push((Vec::new(), Group::new(&specs, first_row)));
     }
     for (_, group) in groups {
         if let Some(pair) = group.finish(&exprs, having.as_ref(), &keys)? {
@@ -1252,13 +1259,25 @@ mod tests {
         let mut db = grouped_db();
         let err = sql_error(&mut db, "SELECT a FROM g HAVING a > 1");
         assert!(
-            matches!(&err, Error::Sql(m) if m == "a GROUP BY clause is required before HAVING"),
+            matches!(&err, Error::Sql(m) if m == "HAVING clause on a non-aggregate query"),
             "{err}"
         );
         assert!(rows(&mut db, "SELECT count(*) FROM g HAVING count(*) > 100").is_empty());
         assert_eq!(
             rows(&mut db, "SELECT count(*) FROM g HAVING count(*) > 1"),
             vec![vec![Value::Integer(6)]]
+        );
+    }
+
+    #[test]
+    fn a_bare_column_of_a_group_reads_its_first_row() {
+        let mut db = database("CREATE TABLE f(x); INSERT INTO f VALUES (1), (1.0), (2);");
+        assert_eq!(
+            rows(&mut db, "SELECT x, count(*) FROM f GROUP BY x"),
+            vec![
+                vec![Value::Integer(1), Value::Integer(2)],
+                vec![Value::Integer(2), Value::Integer(1)],
+            ]
         );
     }
 
