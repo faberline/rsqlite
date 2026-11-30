@@ -53,10 +53,13 @@ A statement text can have more than one statement, with `;` between them.
   - `SELECT` without `FROM`, for constants.
   - The aggregate functions `count`, `sum`, `total`, `avg`, `min`, `max` and
     `group_concat` with one argument (`group_concat` also with a separator),
-    or `count(*)`, and without `GROUP BY`. `DISTINCT` is allowed before the
-    argument (`count(DISTINCT x)`). Such a `SELECT` gives exactly one row, also
-    for a table with no rows. A bare column next to `min` or `max` gives the
-    value of its row.
+    or `count(*)`. `DISTINCT` is allowed before the argument
+    (`count(DISTINCT x)`). A `SELECT` with an aggregate and no `GROUP BY` gives
+    exactly one row, also for a table with no rows. A bare column next to `min`
+    or `max` gives the value of its row.
+  - `GROUP BY` and `HAVING`: a `SELECT` with `GROUP BY` gives one row for each
+    group, in the order of the group key, and `HAVING` filters the groups. Such
+    a `SELECT` gives no row for a table with no rows.
   - Another name for the one table in `FROM`: `FROM t AS x` or `FROM t x`.
     The qualifier of a column is then `x`, and `t.a` is an error.
   - `WHERE` with `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NOT`,
@@ -110,8 +113,6 @@ for each line. The number is the issue that adds the feature.
   a descending index column, `COLLATE` and expressions in an index, a partial
   index, a `UNIQUE` constraint in `CREATE TABLE`, and a change to a table that
   has an index ([#26](https://github.com/faberline/rsqlite/issues/26)).
-- `GROUP BY` and `HAVING`
-  ([#28](https://github.com/faberline/rsqlite/issues/28)).
 - `CAST`, all
   functions, `CHECK`, `COLLATE` and a default that is an expression
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
