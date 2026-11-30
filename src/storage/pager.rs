@@ -332,6 +332,24 @@ impl Pager {
         Ok(())
     }
 
+    /// Forget all pages but page 1: the next `allocate_page` gives page 2
+    /// again. The free list is empty. The caller must write page 1 again.
+    /// VACUUM uses it.
+    pub fn restart_pages(&mut self) -> Result<()> {
+        self.begin()?;
+        let numbers: Vec<u32> = self.dirty.keys().copied().filter(|n| *n > 1).collect();
+        for number in numbers {
+            if let Some(undo) = &mut self.statement {
+                undo.keep(number, &self.dirty);
+            }
+            self.dirty.remove(&number);
+        }
+        self.page_count = 1;
+        self.header.first_freelist_trunk = 0;
+        self.header.freelist_pages = 0;
+        Ok(())
+    }
+
     /// Add 1 to the schema cookie: the schema changed. A database that had
     /// no schema gets the schema format 4.
     pub fn change_schema_cookie(&mut self) -> Result<()> {
@@ -387,10 +405,18 @@ impl Pager {
         self.dirty.insert(1, first);
         let page_size = self.header.page_size;
         let mut originals = Vec::new();
-        for number in self.dirty.keys().filter(|n| **n <= self.disk_pages) {
+        // A cut page is journaled too: the journal must put it back.
+        let mut numbers: Vec<u32> = self
+            .dirty
+            .keys()
+            .copied()
+            .filter(|n| *n <= self.disk_pages)
+            .collect();
+        numbers.extend(self.page_count.saturating_add(1)..=self.disk_pages);
+        for number in numbers {
             let mut page = vec![0u8; page_size as usize];
-            self.storage.read_at(self.page_offset(*number), &mut page)?;
-            originals.push((*number, page));
+            self.storage.read_at(self.page_offset(number), &mut page)?;
+            originals.push((number, page));
         }
         let clock = SystemTime::now().duration_since(UNIX_EPOCH);
         let nonce = clock.map_or(0, |d| d.subsec_nanos()) ^ self.header.change_counter;
@@ -399,9 +425,10 @@ impl Pager {
         for (number, page) in &self.dirty {
             self.storage.write_at(self.page_offset(*number), page)?;
         }
-        // A new page that got no content must be in the file too.
+        // A new page that got no content must be in the file too, and a cut
+        // page must leave it.
         let size = u64::from(self.page_count) * u64::from(page_size);
-        if self.storage.size()? < size {
+        if self.storage.size()? != size {
             self.storage.set_size(size)?;
         }
         self.storage.sync()?;

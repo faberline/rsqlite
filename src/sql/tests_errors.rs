@@ -369,3 +369,9 @@ fn a_text_limit_is_a_datatype_mismatch() {
         "a LIMIT or OFFSET that is not an integer constant"
     );
 }
+
+#[test]
+fn vacuum_into_and_vacuum_with_a_schema_name_are_unsupported() {
+    assert_eq!(unsupported("VACUUM INTO 'x.db'"), "VACUUM INTO");
+    assert_eq!(unsupported("VACUUM main"), "VACUUM with a schema name");
+}

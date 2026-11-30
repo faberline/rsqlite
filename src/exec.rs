@@ -14,6 +14,7 @@ mod keys;
 mod pattern;
 mod select;
 mod table;
+mod vacuum;
 
 pub(crate) use change::{run_delete, run_update};
 pub(crate) use compare::number_to_text;
@@ -24,6 +25,7 @@ pub(crate) use index::{run_create_index, run_drop_index};
 pub(crate) use insert::run_insert;
 pub(crate) use select::run_select;
 pub use select::QueryResult;
+pub(crate) use vacuum::run_vacuum;
 
 #[cfg(test)]
 mod tests_drop;

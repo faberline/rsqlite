@@ -1052,3 +1052,10 @@ fn cast_errors() {
         }
     );
 }
+
+#[test]
+fn vacuum_statement() {
+    assert_eq!(one("VACUUM"), Statement::Vacuum);
+    assert_eq!(one("vacuum;"), Statement::Vacuum);
+    assert_eq!(one("VACUUM ;"), Statement::Vacuum);
+}

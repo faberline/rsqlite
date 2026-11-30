@@ -16,6 +16,7 @@ pub enum Statement {
     Begin,
     Commit,
     Rollback,
+    Vacuum,
 }
 
 /// An expression.

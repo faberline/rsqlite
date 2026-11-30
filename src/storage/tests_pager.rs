@@ -378,3 +378,75 @@ fn an_open_puts_back_a_journal_and_ignores_a_wal_file_that_is_not_valid() {
     assert!(Pager::open(dir.join("a.db")).is_ok());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn restart_pages_forgets_the_pages_and_a_rollback_gets_them_back() {
+    let (mut pager, storage) = open(5);
+    pager.begin_statement().unwrap();
+    pager.write_page(3, vec![9; 512]).unwrap();
+    pager.restart_pages().unwrap();
+    assert_eq!(pager.page_count(), 1);
+    assert_eq!(pager.allocate_page().unwrap(), 2);
+    pager.end_statement(false);
+    assert_eq!(pager.page_count(), 5);
+    assert_eq!(pager.read_page(3).unwrap(), vec![3; 512]);
+    assert_eq!(pager.read_page(5).unwrap(), vec![5; 512]);
+    assert_eq!(storage.bytes().len(), 5 * 512);
+}
+
+/// A storage that fails its `sync`: the commit stops after the journal and
+/// the new pages are written, before the file is final.
+#[derive(Clone)]
+struct FailSync(MemStorage);
+
+impl Storage for FailSync {
+    fn size(&mut self) -> Result<u64> {
+        self.0.size()
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.0.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
+        self.0.write_at(offset, bytes)
+    }
+
+    fn set_size(&mut self, size: u64) -> Result<()> {
+        self.0.set_size(size)
+    }
+
+    fn sync(&mut self) -> Result<()> {
+        Err(Error::Io("sync".into()))
+    }
+}
+
+#[test]
+fn a_commit_that_cuts_the_file_is_journaled_and_cuts_the_file() {
+    let (mut pager, storage) = open(5);
+    let before = storage.bytes();
+    pager.begin().unwrap();
+    pager.restart_pages().unwrap();
+    let page = pager.read_page(1).unwrap();
+    pager.write_page(1, page).unwrap();
+    pager.commit().unwrap();
+    assert_eq!(storage.bytes().len(), 512);
+    let header = Header::parse(&storage.bytes()[..HEADER_SIZE]).unwrap();
+    assert_eq!(header.database_size, 1);
+
+    // A crash after the cut: the journal puts the old pages back.
+    let storage = MemStorage::new(before.clone());
+    let journal = MemStorage::default();
+    let mut pager = Pager::with_journal(
+        Box::new(FailSync(storage.clone())),
+        Box::new(journal.clone()),
+    )
+    .unwrap();
+    pager.begin().unwrap();
+    pager.restart_pages().unwrap();
+    let page = pager.read_page(1).unwrap();
+    pager.write_page(1, page).unwrap();
+    assert!(pager.commit().is_err());
+    let _ = Pager::with_journal(Box::new(storage.clone()), Box::new(journal.clone())).unwrap();
+    assert_eq!(storage.bytes(), before);
+}
