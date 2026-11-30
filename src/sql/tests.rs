@@ -1044,4 +1044,11 @@ fn cast_errors() {
     );
     assert_eq!(syntax("SELECT CAST(a AS INTEGER"), "incomplete input");
     assert!(syntax("SELECT CAST(a AS VARCHAR(x))").starts_with("near \"x\""));
+    assert_eq!(
+        expr("CAST(a AS DECIMAL(+5, -2))"),
+        Expr::Cast {
+            value: Box::new(col("a")),
+            affinity: Affinity::Numeric,
+        }
+    );
 }

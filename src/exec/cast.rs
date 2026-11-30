@@ -28,21 +28,19 @@ pub(crate) fn cast(value: Value, affinity: Affinity) -> Value {
         Affinity::Integer => match &value {
             Value::Text(text) => Value::Integer(integer_prefix(text.as_bytes())),
             Value::Blob(bytes) => Value::Integer(integer_prefix(bytes)),
-            _ => match to_number(&value) {
-                Some(Value::Real(r)) => Value::Integer(r as i64),
-                Some(number) => number,
-                None => Value::Null,
+            // NULL was handled above, so the number is always there.
+            _ => match to_number(&value).unwrap_or(Value::Null) {
+                Value::Real(r) => Value::Integer(r as i64),
+                number => number,
             },
         },
-        Affinity::Real => match to_number(&value) {
-            Some(Value::Integer(i)) => Value::Real(i as f64),
-            Some(number) => number,
-            None => Value::Null,
+        Affinity::Real => match to_number(&value).unwrap_or(Value::Null) {
+            Value::Integer(i) => Value::Real(i as f64),
+            number => number,
         },
-        Affinity::Numeric => match to_number(&value) {
-            Some(Value::Real(r)) => apply_affinity(Value::Real(r), Affinity::Numeric),
-            Some(number) => number,
-            None => Value::Null,
+        Affinity::Numeric => match to_number(&value).unwrap_or(Value::Null) {
+            Value::Real(r) => apply_affinity(Value::Real(r), Affinity::Numeric),
+            number => number,
         },
     }
 }
@@ -139,6 +137,11 @@ mod tests {
 
     #[test]
     fn real_cast_of_integers_and_text() {
+        assert_eq!(cast(Value::Real(2.5), Affinity::Real), Value::Real(2.5));
+        assert_eq!(
+            cast(Value::Integer(5), Affinity::Integer),
+            Value::Integer(5)
+        );
         assert_eq!(cast(Value::Integer(3), Affinity::Real), Value::Real(3.0));
         assert_eq!(cast(text("2.5x"), Affinity::Real), Value::Real(2.5));
         assert_eq!(cast(text("abc"), Affinity::Real), Value::Real(0.0));
