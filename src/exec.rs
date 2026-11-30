@@ -8,6 +8,7 @@ mod compare;
 mod create;
 mod drop;
 mod expr;
+pub(crate) mod function;
 mod index;
 mod insert;
 mod keys;

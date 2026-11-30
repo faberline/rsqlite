@@ -367,6 +367,12 @@ fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
                 .collect(),
             otherwise: otherwise.as_deref().map(sub),
         },
+        Bound::Function(name, args) => Bound::Function(
+            name.clone(),
+            args.iter()
+                .map(|arg| substitute(arg, results, has_row))
+                .collect(),
+        ),
         Bound::Literal(_) | Bound::Column(_) | Bound::Rowid(_) => bound.clone(),
     }
 }
@@ -1007,6 +1013,15 @@ mod tests {
         assert_eq!(
             db.query("SELECT count(count(*)) FROM t").unwrap_err(),
             Error::Sql("misuse of aggregate function count()".into())
+        );
+    }
+
+    #[test]
+    fn substitute_replaces_the_aggregates_inside_a_function_call() {
+        let call = Bound::Function("abs".into(), vec![Bound::Aggregate(0)]);
+        assert_eq!(
+            substitute(&call, &[Value::Integer(-5)], true),
+            Bound::Function("abs".into(), vec![Bound::Literal(Value::Integer(-5))])
         );
     }
 }

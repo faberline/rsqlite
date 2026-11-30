@@ -252,7 +252,7 @@ fn each_unsupported_statement_says_so() {
         "ATTACH 'x.db' AS x",
         "EXPLAIN SELECT 1",
         "WITH w AS (SELECT 1) SELECT * FROM w",
-        "SELECT abs(age) FROM users",
+        "SELECT upper(age) FROM users",
         "SELECT name FROM users ORDER BY age NULLS LAST",
         "CREATE TRIGGER g AFTER INSERT ON plain BEGIN SELECT 1; END",
         "CREATE VIRTUAL TABLE n USING fts5(a)",
