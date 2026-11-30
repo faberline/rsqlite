@@ -2,9 +2,10 @@
 
 use std::path::PathBuf;
 
-use crate::btree::IndexCursor;
+use crate::btree::{insert_row, max_rowid, IndexCursor, IndexPage};
 use crate::db::Database;
-use crate::schema::read_schema;
+use crate::format::encode_record;
+use crate::schema::{read_schema, SCHEMA_ROOT_PAGE};
 use crate::storage::Pager;
 use crate::value::Value;
 
@@ -176,4 +177,44 @@ fn the_schema_cookie_changes() {
     let dropped = cookie(&scratch.0);
     assert_eq!(created, before + 1);
     assert_eq!(dropped, created + 1);
+}
+
+#[test]
+fn an_automatic_index_cannot_be_dropped() {
+    let scratch = Scratch::new("auto");
+    let mut db = Database::open(&scratch.0).unwrap();
+    db.query("CREATE TABLE t(a)").unwrap();
+    drop(db);
+    // An automatic index has a schema row with no SQL text (the NULL below).
+    let mut pager = Pager::open(&scratch.0).unwrap();
+    pager.begin().unwrap();
+    let root = pager.allocate_page().unwrap();
+    let (size, usable) = (pager.header().page_size as usize, pager.usable_size());
+    let empty = IndexPage::Leaf(Vec::new()).encode(root, size, usable);
+    pager.write_page(root, empty.unwrap_or_default()).unwrap();
+    let row = [
+        text("index"),
+        text("sqlite_autoindex_t_1"),
+        text("t"),
+        Value::Integer(i64::from(root)),
+        Value::Null,
+    ];
+    let rowid = max_rowid(&mut pager, SCHEMA_ROOT_PAGE)
+        .unwrap()
+        .map_or(1, |max| max + 1);
+    insert_row(&mut pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row)).unwrap();
+    pager.commit().unwrap();
+    drop(pager);
+
+    let mut db = Database::open(&scratch.0).unwrap();
+    let error = db.query("DROP INDEX sqlite_autoindex_t_1").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped"
+    );
+    let rows = db
+        .query("SELECT count(*) FROM sqlite_schema WHERE type = 'index'")
+        .unwrap()
+        .rows;
+    assert_eq!(rows, vec![vec![Value::Integer(1)]]);
 }

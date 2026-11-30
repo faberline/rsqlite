@@ -60,7 +60,8 @@ fn index_errors_are_the_same() {
     let db = dir.file("a.db");
     reference::exec(
         &db,
-        "CREATE TABLE t(a, b); INSERT INTO t VALUES (1, 2), (1, 3); CREATE INDEX i ON t(b);",
+        "CREATE TABLE t(a, b); INSERT INTO t VALUES (1, 2), (1, 3); CREATE INDEX i ON t(b);
+         CREATE TABLE u(x UNIQUE);",
     )
     .unwrap();
     for sql in [
@@ -70,9 +71,30 @@ fn index_errors_are_the_same() {
         "CREATE INDEX i ON t(a)",
         "DROP INDEX nope",
         "CREATE UNIQUE INDEX u ON t(a)",
+        "DROP INDEX sqlite_autoindex_u_1",
     ] {
         same_error(&db, sql);
     }
+}
+
+#[test]
+fn drop_index_keeps_an_automatic_index() {
+    let dir = TempDir::new("index-auto");
+    let db = dir.file("a.db");
+    reference::exec(&db, "CREATE TABLE u(x UNIQUE); INSERT INTO u VALUES (1);").unwrap();
+    let error = Database::open(&db)
+        .unwrap()
+        .query("DROP INDEX sqlite_autoindex_u_1")
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped"
+    );
+    let result = reference::query(&db, "PRAGMA integrity_check").unwrap();
+    assert_eq!(result, [[Val::Text("ok".into())]]);
+    let rows =
+        reference::query(&db, "SELECT name FROM sqlite_schema WHERE type = 'index'").unwrap();
+    assert_eq!(rows, [[Val::Text("sqlite_autoindex_u_1".into())]]);
 }
 
 #[test]

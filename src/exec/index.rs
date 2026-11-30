@@ -145,6 +145,13 @@ pub(crate) fn run_drop_index(pager: &mut Pager, drop: &DropIndex) -> Result<()> 
         }
         return Err(Error::Sql(format!("no such index: {}", drop.name)));
     };
+    // An automatic index (for a UNIQUE or PRIMARY KEY constraint) has no SQL
+    // text in its schema row; the reference refuses to drop it.
+    if entry.sql.is_none() {
+        return Err(Error::Sql(
+            "index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped".into(),
+        ));
+    }
     free_index_tree(pager, entry.root_page)?;
     delete_row(pager, SCHEMA_ROOT_PAGE, entry.rowid)?;
     pager.change_schema_cookie()
