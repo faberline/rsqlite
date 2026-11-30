@@ -11,6 +11,7 @@ mod cli;
 mod differential;
 mod distinct;
 mod drop;
+mod group_by;
 mod harness;
 mod index;
 mod join;

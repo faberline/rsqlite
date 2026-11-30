@@ -102,11 +102,39 @@ fn a_select_with_every_clause() {
             joins: vec![],
         }),
         where_clause: Some(cmp(CompareOp::Eq, col("a"), int(1))),
+        group_by: Vec::new(),
+        having: None,
         order_by: vec![term("a", true), term("b", false), term("c", false)],
         limit: Some(10),
         offset: 2,
     };
     assert_eq!(got, want);
+}
+
+#[test]
+fn group_by_and_having_are_parsed() {
+    let got = select(
+        "SELECT a, count(*) FROM t WHERE b = 1 GROUP BY a, 2 HAVING count(*) > 1 ORDER BY a",
+    );
+    assert_eq!(got.where_clause, Some(cmp(CompareOp::Eq, col("b"), int(1))));
+    assert_eq!(got.group_by, vec![col("a"), int(2)]);
+    let count = aggregate(AggregateFunc::Count, None);
+    assert_eq!(got.having, Some(cmp(CompareOp::Gt, count, int(1))));
+    let want = OrderTerm {
+        expr: col("a"),
+        descending: false,
+    };
+    assert_eq!(got.order_by, vec![want]);
+}
+
+#[test]
+fn group_by_syntax_errors() {
+    assert_eq!(
+        syntax("SELECT a FROM t GROUP a"),
+        "near \"a\": syntax error"
+    );
+    assert_eq!(syntax("SELECT a FROM t GROUP BY"), "incomplete input");
+    assert_eq!(syntax("SELECT a FROM t HAVING"), "incomplete input");
 }
 
 fn table_ref(name: &str, alias: Option<&str>) -> TableRef {
