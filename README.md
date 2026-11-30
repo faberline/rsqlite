@@ -90,6 +90,10 @@ A statement text can have more than one statement, with `;` between them.
 - `INSERT INTO ... VALUES` with one or more rows, a column list, and
   `DEFAULT VALUES`. A row without a rowid gets the next rowid.
 - `DELETE FROM ... WHERE`.
+- `DROP TABLE [IF EXISTS] name`: the pages of the table and of its indexes go to
+  the free list, and the schema rows of the table, its indexes and its triggers
+  are removed. `DROP TABLE` of a view, of `sqlite_schema` and of a name that
+  starts with `sqlite_` gives the error of the reference version.
 - `UPDATE ... SET ... WHERE`. It can change the rowid.
 - `BEGIN`, `COMMIT`, `END` and `ROLLBACK`. Without `BEGIN`, each statement is
   one transaction. A statement that gives an error in a transaction changes
@@ -123,7 +127,7 @@ for each line. The number is the issue that adds the feature.
 - Writing to the write-ahead log, checkpoints and `PRAGMA`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
 - `VACUUM` ([#31](https://github.com/faberline/rsqlite/issues/31)).
-- `DROP TABLE`, `ALTER TABLE`, a schema name before a table name (`main.t`),
+- `ALTER TABLE`, a schema name before a table name (`main.t`),
   `AUTOINCREMENT`, `CREATE TEMP TABLE` and `STRICT`
   ([#34](https://github.com/faberline/rsqlite/issues/34)).
 - Subqueries, `UNION` and the other compound operators, `WITH`, views,

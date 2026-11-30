@@ -6,6 +6,7 @@ mod cast;
 mod change;
 mod compare;
 mod create;
+mod drop;
 mod expr;
 mod index;
 mod insert;
@@ -17,10 +18,13 @@ pub(crate) use change::{run_delete, run_update};
 pub(crate) use compare::number_to_text;
 pub(crate) use compare::{compare_values, convert_for_affinity};
 pub(crate) use create::run_create_table;
+pub(crate) use drop::run_drop_table;
 pub(crate) use index::{run_create_index, run_drop_index};
 pub(crate) use insert::run_insert;
 pub(crate) use select::run_select;
 pub use select::QueryResult;
 
+#[cfg(test)]
+mod tests_drop;
 #[cfg(test)]
 mod tests_index;

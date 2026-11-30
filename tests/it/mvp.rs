@@ -239,7 +239,7 @@ fn each_unsupported_statement_says_so() {
         "CREATE TABLE n(a INTEGER PRIMARY KEY AUTOINCREMENT)",
         "CREATE TABLE n(a DEFAULT (1 + 1))",
         "CREATE TABLE n(a COLLATE NOCASE)",
-        "DROP TABLE plain",
+        "DROP VIEW v",
         "ALTER TABLE plain RENAME TO p",
         "INSERT INTO plain SELECT 1, 2, 3",
         "INSERT OR REPLACE INTO plain VALUES (1, 2, 3)",

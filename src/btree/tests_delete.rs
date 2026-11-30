@@ -120,3 +120,79 @@ fn a_payload_that_is_larger_than_the_database_is_corrupt() {
     let result = delete_row(&mut pager, 2, 1);
     assert!(matches!(result, Err(Error::Corrupt(_))));
 }
+
+#[test]
+fn free_table_tree_frees_each_page() {
+    use super::table_free::free_table_tree;
+
+    let leaf = |rowid| {
+        TablePage::Leaf(vec![LeafCell {
+            rowid,
+            payload_size: 1,
+            local: vec![rowid as u8],
+            overflow: 0,
+        }])
+    };
+    let mut pager = pager(vec![
+        TablePage::Interior {
+            cells: vec![InteriorCell {
+                left_child: 3,
+                key: 1,
+            }],
+            right_child: 4,
+        },
+        leaf(1),
+        leaf(2),
+    ]);
+    let before = pager.header().freelist_pages;
+    free_table_tree(&mut pager, 2).unwrap();
+    assert_eq!(pager.header().freelist_pages - before, 3);
+}
+
+#[test]
+fn free_table_tree_stops_at_a_loop() {
+    use super::table_free::free_table_tree;
+
+    let mut pager = pager(vec![TablePage::Interior {
+        cells: Vec::new(),
+        right_child: 2,
+    }]);
+    let err = free_table_tree(&mut pager, 2).unwrap_err();
+    assert!(matches!(err, Error::Corrupt(_)), "{err}");
+}
+
+#[test]
+fn free_table_tree_frees_the_overflow_pages_of_a_cell() {
+    use super::table_free::free_table_tree;
+
+    // Page 2 holds one cell whose payload is on page 3 (a page of zeros, the
+    // end of its chain).
+    // The local part of a payload this big is the one that the page keeps;
+    // the rest is on the overflow page.
+    let local = local_payload_size(SIZE, SIZE);
+    let cell = LeafCell {
+        rowid: 1,
+        payload_size: SIZE,
+        local: vec![0; local],
+        overflow: 3,
+    };
+    let header = Header::new(SIZE as u32, 3);
+    let mut bytes = TablePage::Leaf(Vec::new()).encode(1, SIZE, SIZE).unwrap();
+    bytes[..100].copy_from_slice(&header.to_bytes());
+    bytes.extend(TablePage::Leaf(vec![cell]).encode(2, SIZE, SIZE).unwrap());
+    bytes.extend(vec![0u8; SIZE]);
+    let mut pager = Pager::from_storage(Box::new(MemStorage::new(bytes))).unwrap();
+    free_table_tree(&mut pager, 2).unwrap();
+    assert_eq!(pager.header().freelist_pages, 2);
+}
+
+#[test]
+fn a_visit_past_the_pages_of_the_file_is_a_loop() {
+    use super::table_free::count_visit;
+
+    let mut visited = 0;
+    assert!(count_visit(2, &mut visited, 2).is_ok());
+    assert!(count_visit(2, &mut visited, 2).is_ok());
+    let err = count_visit(2, &mut visited, 2).unwrap_err();
+    assert!(matches!(err, Error::Corrupt(_)), "{err}");
+}

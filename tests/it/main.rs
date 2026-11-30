@@ -10,6 +10,7 @@ mod change;
 mod cli;
 mod differential;
 mod distinct;
+mod drop;
 mod harness;
 mod index;
 mod join;

@@ -339,7 +339,7 @@ fn the_tables_and_statements_that_rsqlite_does_not_read() {
         "SELECT * FROM v",
         "SELECT * FROM folded",
         "SELECT * FROM made",
-        "SELECT 1; DROP TABLE plain",
+        "SELECT 1; DROP VIEW v",
         "SELECT a FROM plain JOIN v",
     ] {
         let error = database.query(sql).unwrap_err();
