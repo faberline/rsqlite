@@ -1,6 +1,6 @@
 //! `CREATE TABLE`: a new table B-tree and its row in the schema table.
 
-use crate::btree::{insert_row, max_rowid, TablePage};
+use crate::btree::{insert_row, max_rowid, IndexPage, TablePage};
 use crate::error::{Error, Result};
 use crate::format::encode_record;
 use crate::schema::{read_schema, ObjectKind, SCHEMA_ROOT_PAGE};
@@ -60,5 +60,22 @@ pub(crate) fn run_create_table(pager: &mut Pager, create: &CreateTable) -> Resul
     ];
     let rowid = max_rowid(pager, SCHEMA_ROOT_PAGE)?.map_or(1, |max| max + 1);
     insert_row(pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row))?;
+    // Each `UNIQUE` and `PRIMARY KEY` makes an automatic index: an empty
+    // index tree and a schema row without SQL text.
+    for (number, _) in create.unique_keys.iter().enumerate() {
+        let index_root = pager.allocate_page()?;
+        let empty = IndexPage::Leaf(Vec::new()).encode(index_root, size, usable);
+        pager.write_page(index_root, empty.unwrap_or_default())?;
+        let index_name = format!("sqlite_autoindex_{name}_{}", number + 1);
+        let row = [
+            text("index"),
+            text(&index_name),
+            text(name),
+            Value::Integer(i64::from(index_root)),
+            Value::Null,
+        ];
+        let rowid = max_rowid(pager, SCHEMA_ROOT_PAGE)?.map_or(1, |max| max + 1);
+        insert_row(pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row))?;
+    }
     pager.change_schema_cookie()
 }

@@ -135,7 +135,7 @@ impl Table {
         // rsqlite does not run a trigger, and it changes an index only when
         // it can read the index's columns from its SQL text.
         let mut unreadable = false;
-        let mut automatic = false;
+        let mut automatic: Vec<u32> = Vec::new();
         let mut trigger = false;
         let related = entries.iter().filter(|other| {
             other.kind != ObjectKind::Table && other.table_name.eq_ignore_ascii_case(&entry.name)
@@ -149,14 +149,26 @@ impl Table {
                     }
                 }
                 // An automatic index has no SQL text.
-                (ObjectKind::Index, None) => automatic = true,
+                (ObjectKind::Index, None) => automatic.push(other.root_page),
                 _ => trigger = true,
             }
+        }
+        // The automatic indexes are in the order of the keys of the table. A
+        // different count means that SQLite made another set of indexes.
+        if automatic.len() == create.unique_keys.len() {
+            for (root_page, key) in automatic.iter().zip(&create.unique_keys) {
+                table.indexes.push(TableIndex {
+                    root_page: *root_page,
+                    columns: key.clone(),
+                    unique: true,
+                });
+            }
+        } else {
+            unreadable = true;
         }
         let limit = match create.write_limits.first() {
             Some(limit) => Some(limit.clone()),
             None if unreadable => Some("an index that rsqlite cannot change".to_string()),
-            None if automatic => Some("an index".to_string()),
             None if trigger => Some("a trigger".to_string()),
             None => None,
         };
@@ -291,12 +303,13 @@ mod tests {
         let found = Table::find(&[other.clone(), table.clone(), trigger], "t").unwrap();
         let error = unsupported("a change to a table with a trigger");
         assert_eq!(found.check_writable(), Err(error));
-        // An automatic index (no SQL text) still gives the old limit.
+        // An automatic index (no SQL text) with no key of the table is not
+        // a key that rsqlite can keep correct.
         let automatic = entry(ObjectKind::Index, "sqlite_autoindex_t_1", 5, None);
         let mut automatic = automatic;
         automatic.table_name = "t".into();
         let found = Table::find(&[other.clone(), table.clone(), automatic], "t").unwrap();
-        let error = unsupported("a change to a table with an index");
+        let error = unsupported("a change to a table with an index that rsqlite cannot change");
         assert_eq!(found.check_writable(), Err(error));
         // An index that rsqlite cannot read (an expression) gives its own limit.
         let mut expression = entry(ObjectKind::Index, "e", 6, Some("CREATE INDEX e ON t(a+1)"));
@@ -305,7 +318,20 @@ mod tests {
         let error = unsupported("a change to a table with an index that rsqlite cannot change");
         assert_eq!(found.check_writable(), Err(error));
         let unique = entry(ObjectKind::Table, "u", 2, Some("CREATE TABLE u(a UNIQUE)"));
-        assert!(find(unique).unwrap().check_writable().is_err());
+        assert!(find(unique.clone()).unwrap().check_writable().is_err());
+        // The automatic index of the key is kept correct, so the table is writable.
+        let mut autoindex = entry(ObjectKind::Index, "sqlite_autoindex_u_1", 5, None);
+        autoindex.table_name = "u".into();
+        let found = Table::find(&[unique, autoindex], "u").unwrap();
+        assert_eq!(found.check_writable(), Ok(()));
+        assert_eq!(
+            found.indexes,
+            [TableIndex {
+                root_page: 5,
+                columns: vec![0],
+                unique: true
+            }]
+        );
         let schema = Table::find(&[], "sqlite_schema").unwrap();
         assert!(schema.check_writable().is_err());
     }
