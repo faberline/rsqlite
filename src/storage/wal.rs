@@ -24,6 +24,21 @@ pub(super) struct WalIndex {
     frames: HashMap<u32, u64>,
     /// The database size in pages from the last commit frame. 0 when there is none.
     db_size: u32,
+    /// Where a new commit goes. `None` when the WAL file has no valid header.
+    tail: Option<Tail>,
+}
+
+/// The end of the valid part of a WAL file: what a new commit needs.
+#[derive(Clone, Copy)]
+struct Tail {
+    /// The checksums are big-endian.
+    big_endian: bool,
+    /// The salts of the header. Each frame has them.
+    salts: (u32, u32),
+    /// The checksum of the last commit frame, or of the header when there is none.
+    seed: (u32, u32),
+    /// The offset where the next frame goes: the end of the last commit frame.
+    end: u64,
 }
 
 impl WalIndex {
@@ -32,6 +47,7 @@ impl WalIndex {
         WalIndex {
             frames: HashMap::new(),
             db_size: 0,
+            tail: None,
         }
     }
 
@@ -62,6 +78,12 @@ impl WalIndex {
         let frame_size = FRAME_HEADER_SIZE + u64::from(page_size);
         let count = (size - HEADER_SIZE) / frame_size;
         let mut index = WalIndex::empty();
+        index.tail = Some(Tail {
+            big_endian,
+            salts,
+            seed: header_sum,
+            end: HEADER_SIZE,
+        });
         let mut pending = Vec::new();
         let mut seed = header_sum;
         let mut frame = vec![0u8; frame_size as usize];
@@ -88,6 +110,12 @@ impl WalIndex {
             if commit != 0 {
                 index.frames.extend(pending.drain(..));
                 index.db_size = commit;
+                index.tail = Some(Tail {
+                    big_endian,
+                    salts,
+                    seed: sum,
+                    end: offset + frame_size,
+                });
             }
         }
         Ok(index)
@@ -103,6 +131,62 @@ impl WalIndex {
     pub(super) fn db_size(&self) -> u32 {
         self.db_size
     }
+}
+
+/// Append one commit to a WAL file: a frame for each page of `pages`, the
+/// last one with `db_pages` as the database size. `pages` is in the order to
+/// write, and each page has `page_size` bytes. When the WAL has no valid
+/// header, a new header is written with the salts from `nonce`. The frames
+/// after the last commit frame of `index` are overwritten. The file is cut
+/// after the new frames, and it is synced.
+pub(super) fn append_commit(
+    wal: &mut dyn Storage,
+    index: &WalIndex,
+    page_size: u32,
+    pages: &[(u32, Vec<u8>)],
+    db_pages: u32,
+    nonce: u32,
+) -> Result<()> {
+    let (start, mut tail, mut bytes) = match index.tail {
+        Some(tail) => (tail.end, tail, Vec::new()),
+        None => {
+            let salts = (nonce, nonce.rotate_left(16) ^ 0x9e37_79b9);
+            let mut header = Vec::with_capacity(HEADER_SIZE as usize);
+            for word in [MAGIC_LITTLE_ENDIAN, VERSION, page_size, 0, salts.0, salts.1] {
+                header.extend(word.to_be_bytes());
+            }
+            let sum = checksum(false, &header, (0, 0));
+            header.extend(sum.0.to_be_bytes());
+            header.extend(sum.1.to_be_bytes());
+            let tail = Tail {
+                big_endian: false,
+                salts,
+                seed: sum,
+                end: HEADER_SIZE,
+            };
+            (0, tail, header)
+        }
+    };
+    for (k, (number, content)) in pages.iter().enumerate() {
+        let commit = if k + 1 == pages.len() { db_pages } else { 0 };
+        let mut head = Vec::with_capacity(FRAME_HEADER_SIZE as usize);
+        for word in [*number, commit, tail.salts.0, tail.salts.1] {
+            head.extend(word.to_be_bytes());
+        }
+        let sum = checksum(
+            tail.big_endian,
+            content,
+            checksum(tail.big_endian, &head[..8], tail.seed),
+        );
+        head.extend(sum.0.to_be_bytes());
+        head.extend(sum.1.to_be_bytes());
+        bytes.extend(head);
+        bytes.extend(content);
+        tail.seed = sum;
+    }
+    wal.write_at(start, &bytes)?;
+    wal.set_size(start + bytes.len() as u64)?;
+    wal.sync()
 }
 
 /// The checksum of `bytes` from `seed`. `bytes` has a length that is a

@@ -4,11 +4,12 @@
 use super::file::{FileStorage, MemStorage, Storage};
 use super::journal::{roll_back, write_journal};
 use super::savepoint::Undo;
-use super::wal::WalIndex;
+use super::wal::{append_commit, WalIndex};
 use crate::error::{Error, Result};
 use crate::format::{Header, TextEncoding, HEADER_SIZE, REFERENCE_VERSION_NUMBER};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The page size of a database that rsqlite makes.
@@ -19,7 +20,9 @@ const NEW_PAGE_SIZE: u32 = 4096;
 /// A change stays in memory until [`Pager::commit`]. The commit writes the
 /// old content of each changed page to the journal, then the new pages to the
 /// database, then it removes the journal. After a crash, the next open puts
-/// the old content back from the journal.
+/// the old content back from the journal. In WAL mode, the commit appends the
+/// new pages to the write-ahead log instead, and the database file does not
+/// change.
 pub struct Pager {
     storage: Box<dyn Storage>,
     journal: Box<dyn Storage>,
@@ -31,6 +34,9 @@ pub struct Pager {
     wal: Option<Box<dyn Storage>>,
     /// The newest committed frame of each page in `wal`.
     wal_index: WalIndex,
+    /// The `-shm` file of the database. A WAL commit deletes it, because
+    /// rsqlite does not keep it correct.
+    shm: Option<PathBuf>,
     /// The changed pages of the transaction.
     pub(super) dirty: BTreeMap<u32, Vec<u8>>,
     /// The undo of the statement that runs now.
@@ -61,8 +67,8 @@ impl Pager {
     /// completed, the open puts the old pages back.
     ///
     /// A database in WAL mode also reads its `-wal` file: a page that the WAL
-    /// holds is read from there. A change to such a database is refused with
-    /// [`Error::Unsupported`].
+    /// holds is read from there. A change to such a database appends frames
+    /// to the `-wal` file, and the database file stays as it is.
     pub fn open(path: impl AsRef<Path>) -> Result<Pager> {
         Pager::open_path(path.as_ref())
     }
@@ -76,12 +82,14 @@ impl Pager {
         };
         let journal = FileStorage::journal(Path::new(&beside("-journal")));
         let wal = FileStorage::open(Path::new(&beside("-wal")))?;
-        Pager::build(
+        let mut pager = Pager::build(
             Box::new(storage),
             Box::new(journal),
             file_exists,
             Some(Box::new(wal)),
-        )
+        )?;
+        pager.shm = Some(PathBuf::from(beside("-shm")));
+        Ok(pager)
     }
 
     /// Open a database that is in `storage`, with a journal in memory.
@@ -120,6 +128,7 @@ impl Pager {
             disk_pages: 0,
             wal,
             wal_index: WalIndex::empty(),
+            shm: None,
             dirty: BTreeMap::new(),
             statement: None,
             saved: None,
@@ -279,10 +288,12 @@ impl Pager {
     /// Start a transaction. It does nothing when a transaction is open.
     ///
     /// The transaction has the write lock of the storage until its end.
-    /// The result is [`Error::Unsupported`] for a database in WAL mode and
-    /// for a database with auto-vacuum, because rsqlite cannot keep their
-    /// extra structures correct. It is the same for a database with UTF-16
-    /// text, because rsqlite writes text only as UTF-8.
+    /// The result is [`Error::Unsupported`] for a database with auto-vacuum,
+    /// because rsqlite cannot keep its extra structures correct. It is the
+    /// same for a database with UTF-16 text, because rsqlite writes text only
+    /// as UTF-8. A journal-mode database with a non-empty WAL file is refused
+    /// too: the pages of its WAL would not see a change of the file. A
+    /// database in WAL mode is accepted, and its commit appends to the WAL.
     pub fn begin(&mut self) -> Result<()> {
         if self.saved.is_some() {
             return Ok(());
@@ -296,16 +307,26 @@ impl Pager {
         result
     }
 
+    /// True when the database is in WAL mode and its WAL file is open.
+    fn wal_mode(&self) -> bool {
+        self.wal.is_some() && (self.header.write_version, self.header.read_version) == (2, 2)
+    }
+
     fn check_writable(&mut self) -> Result<()> {
         let unsupported = |feature: &str| Err(Error::Unsupported(feature.to_string()));
-        if (self.header.write_version, self.header.read_version) != (1, 1) {
-            return unsupported("a change to a database in WAL mode");
-        }
-        // The pages of a WAL with frames would not see a change of the file.
-        if let Some(wal) = self.wal.as_mut() {
-            if wal.size()? > 0 {
-                return unsupported("a change to a database with a write-ahead log (WAL) file");
+        match (self.header.write_version, self.header.read_version) {
+            (1, 1) => {
+                // The pages of a WAL with frames would not see a change of the file.
+                if let Some(wal) = self.wal.as_mut() {
+                    if wal.size()? > 0 {
+                        return unsupported(
+                            "a change to a database with a write-ahead log (WAL) file",
+                        );
+                    }
+                }
             }
+            (2, 2) if self.wal.is_some() => {}
+            _ => return unsupported("a change to a database in WAL mode"),
         }
         if self.header.largest_root_page != 0 {
             return unsupported("a change to a database with auto-vacuum");
@@ -372,12 +393,61 @@ impl Pager {
         self.header.version_valid_for = self.header.change_counter;
         self.header.database_size = self.page_count;
         self.header.sqlite_version = REFERENCE_VERSION_NUMBER;
-        let result = self.write_out();
+        let wal_mode = self.wal_mode();
+        let result = if wal_mode {
+            self.write_wal(page_count)
+        } else {
+            self.write_out()
+        };
         self.storage.unlock();
         self.dirty.clear();
         self.failed = result.is_err();
-        self.disk_pages = self.page_count;
+        if !wal_mode {
+            self.disk_pages = self.page_count;
+        }
         result
+    }
+
+    /// Append the changed pages to the WAL as one commit, then delete the
+    /// `-shm` file. `before` is the page count before the transaction. A new
+    /// page that got no content is written as a page of zeros.
+    fn write_wal(&mut self, before: u32) -> Result<()> {
+        let mut first = self.read_page(1)?;
+        first[..HEADER_SIZE].copy_from_slice(&self.header.to_bytes());
+        self.dirty.insert(1, first);
+        let page_size = self.header.page_size;
+        for number in before + 1..=self.page_count {
+            self.dirty
+                .entry(number)
+                .or_insert_with(|| vec![0; page_size as usize]);
+        }
+        let pages: Vec<(u32, Vec<u8>)> = self
+            .dirty
+            .iter()
+            .map(|(number, page)| (*number, page.clone()))
+            .collect();
+        let clock = SystemTime::now().duration_since(UNIX_EPOCH);
+        let nonce = clock.map_or(0, |d| d.subsec_nanos()) ^ self.header.change_counter;
+        let wal = self.wal.as_mut().expect("a commit in WAL mode has a WAL");
+        append_commit(
+            wal.as_mut(),
+            &self.wal_index,
+            page_size,
+            &pages,
+            self.page_count,
+            nonce,
+        )?;
+        self.wal_index = WalIndex::scan(wal.as_mut(), page_size)?;
+        if let Some(shm) = &self.shm {
+            match std::fs::remove_file(shm) {
+                Err(e) if e.kind() != ErrorKind::NotFound => {
+                    let name = shm.display();
+                    return Err(Error::Io(format!("cannot remove {name}: {e}")));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Write the journal, then the changed pages, then remove the journal.

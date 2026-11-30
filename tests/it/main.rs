@@ -25,4 +25,5 @@ mod reference;
 mod schema;
 mod select;
 mod wal_read;
+mod wal_write;
 mod write;

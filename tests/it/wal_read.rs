@@ -1,9 +1,9 @@
 //! Reads of a database in WAL mode, compared with the reference program. The
-//! reference program writes the WAL. rsqlite only reads it, and a change is
-//! refused with the files unchanged.
+//! reference program writes the WAL that these tests read. A change by rsqlite
+//! is tested in `wal_write.rs`.
 
 use crate::reference::{self, TempDir, Val};
-use rsqlite::{Database, Error};
+use rsqlite::Database;
 use std::path::{Path, PathBuf};
 
 /// The WAL file of a database file.
@@ -151,8 +151,8 @@ fn a_read_never_changes_the_files() {
 }
 
 #[test]
-fn a_write_is_refused_and_changes_nothing() {
-    let dir = TempDir::new("wal-refused");
+fn a_write_appends_frames_and_leaves_the_database_file() {
+    let dir = TempDir::new("wal-appends");
     let pair = wal_pair(
         &dir,
         "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT);\n\
@@ -163,13 +163,18 @@ fn a_write_is_refused_and_changes_nothing() {
         std::fs::read(&mine).unwrap(),
         std::fs::read(wal_of(&mine)).unwrap(),
     );
-    let err = Database::open(&mine)
+    Database::open(&mine)
         .unwrap()
         .query("INSERT INTO t(a) VALUES ('q')")
-        .unwrap_err();
-    assert!(matches!(err, Error::Unsupported(_)), "{err}");
+        .unwrap();
     assert_eq!(std::fs::read(&mine).unwrap(), db_before);
-    assert_eq!(std::fs::read(wal_of(&mine)).unwrap(), wal_before);
+    let wal_after = std::fs::read(wal_of(&mine)).unwrap();
+    assert!(wal_after.len() > wal_before.len());
+    assert_eq!(wal_after[..wal_before.len()], wal_before[..]);
+    assert_eq!(
+        rows(&mine, "SELECT a FROM t ORDER BY id"),
+        vec![vec![Val::Text("kept".into())], vec![Val::Text("q".into())]]
+    );
 }
 
 #[test]
