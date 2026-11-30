@@ -176,7 +176,27 @@ impl Storage for Unreadable {
 
 #[test]
 fn a_read_error_is_an_error() {
-    assert!(WalIndex::scan(&mut Unreadable, PAGE).is_err());
+    // The test double takes writes, and its reads fail.
+    let mut storage = Unreadable;
+    assert!(storage.write_at(0, &[]).is_ok());
+    assert!(storage.set_size(0).is_ok());
+    assert!(storage.sync().is_ok());
+    assert!(WalIndex::scan(&mut storage, PAGE).is_err());
+}
+
+#[test]
+fn a_page_of_a_wal_that_is_gone_is_corrupt() {
+    let mut wal_file = MemStorage::new(wal(false, &[frame(2, 2, 9)]));
+    let mut pager = Pager::with_wal(
+        Box::new(MemStorage::new(database(3))),
+        Box::new(MemStorage::default()),
+        Box::new(wal_file.clone()),
+    )
+    .unwrap();
+    // The WAL is cut short after the open: its page can no longer be read.
+    wal_file.set_size(0).unwrap();
+    let err = pager.read_page(2).unwrap_err();
+    assert!(matches!(err, Error::Corrupt(_)), "{err}");
 }
 
 /// A database of `pages` pages of 512 bytes, as file bytes. Page n is filled
