@@ -223,7 +223,6 @@ fn each_unsupported_statement_says_so() {
         "SELECT * FROM users RIGHT JOIN plain ON 1",
         "SELECT name FROM users GROUP BY name",
         "SELECT name FROM users WHERE id IN (SELECT 1)",
-        "SELECT CAST(1 AS TEXT)",
         "CREATE TABLE n(a DEFAULT ?)",
         "SELECT (SELECT 1)",
         "SELECT * FROM (SELECT 1)",

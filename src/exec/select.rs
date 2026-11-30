@@ -326,6 +326,7 @@ fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
         Bound::Binary(op, left, right) => Bound::Binary(*op, sub(left), sub(right)),
         Bound::Negate(inner) => Bound::Negate(sub(inner)),
         Bound::BitNot(inner) => Bound::BitNot(sub(inner)),
+        Bound::Cast(affinity, inner) => Bound::Cast(*affinity, sub(inner)),
         Bound::Pattern {
             op,
             negated,
@@ -525,7 +526,7 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
 mod tests {
     use super::super::pattern::Escape;
     use super::*;
-    use crate::sql::{BinaryOp, CompareOp, PatternOp};
+    use crate::sql::{Affinity, BinaryOp, CompareOp, PatternOp};
     use crate::{Database, Error, MemStorage};
 
     #[test]
@@ -834,6 +835,18 @@ mod tests {
                 )],
                 otherwise: Some(Box::new(Bound::Literal(Value::Integer(8)))),
             }
+        );
+    }
+
+    #[test]
+    fn a_cast_takes_the_result_of_an_aggregate() {
+        assert_eq!(
+            substitute(
+                &Bound::Cast(Affinity::Text, Box::new(Bound::Aggregate(0))),
+                &[Value::Integer(7)],
+                false
+            ),
+            Bound::Cast(Affinity::Text, Box::new(Bound::Literal(Value::Integer(7))))
         );
     }
 

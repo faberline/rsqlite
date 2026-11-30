@@ -36,6 +36,11 @@ pub enum Expr {
     Negate(Box<Expr>),
     /// `~expr`.
     BitNot(Box<Expr>),
+    /// CAST(value AS type). The type is kept as its affinity.
+    Cast {
+        value: Box<Expr>,
+        affinity: Affinity,
+    },
     /// `value [NOT] LIKE pattern [ESCAPE escape]` or `value [NOT] GLOB pattern`.
     Pattern {
         op: PatternOp,
@@ -251,19 +256,24 @@ pub struct ColumnDef {
 impl ColumnDef {
     /// The affinity that SQLite gives to the declared type.
     pub fn affinity(&self) -> Affinity {
-        let name = self.type_name.to_ascii_uppercase();
-        let has = |parts: &[&str]| parts.iter().any(|part| name.contains(part));
-        if has(&["INT"]) {
-            Affinity::Integer
-        } else if has(&["CHAR", "CLOB", "TEXT"]) {
-            Affinity::Text
-        } else if name.is_empty() || has(&["BLOB"]) {
-            Affinity::Blob
-        } else if has(&["REAL", "FLOA", "DOUB"]) {
-            Affinity::Real
-        } else {
-            Affinity::Numeric
-        }
+        affinity_of(&self.type_name)
+    }
+}
+
+/// The affinity that SQLite gives to a declared type name.
+pub(crate) fn affinity_of(type_name: &str) -> Affinity {
+    let name = type_name.to_ascii_uppercase();
+    let has = |parts: &[&str]| parts.iter().any(|part| name.contains(part));
+    if has(&["INT"]) {
+        Affinity::Integer
+    } else if has(&["CHAR", "CLOB", "TEXT"]) {
+        Affinity::Text
+    } else if name.is_empty() || has(&["BLOB"]) {
+        Affinity::Blob
+    } else if has(&["REAL", "FLOA", "DOUB"]) {
+        Affinity::Real
+    } else {
+        Affinity::Numeric
     }
 }
 

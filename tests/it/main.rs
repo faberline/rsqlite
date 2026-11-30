@@ -5,6 +5,7 @@ mod aggregate;
 mod aggregate_distinct;
 mod arith;
 mod btree;
+mod cast;
 mod change;
 mod cli;
 mod differential;

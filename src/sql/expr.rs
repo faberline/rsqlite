@@ -5,15 +5,14 @@
 //! `>`, `>=`), the bit group (`&`, `|`, `<<`, `>>`), the sum group (`+`, `-`),
 //! the product group (`*`, `/`, `%`), `||`, and a sign (`-`, `+`, `~`).
 
-use super::ast::{AggregateFunc, BinaryOp, CompareOp, Expr, PatternOp};
+use super::ast::{affinity_of, Affinity, AggregateFunc, BinaryOp, CompareOp, Expr, PatternOp};
 use super::parser::{unsupported, Parser};
 use super::token::Token;
 use crate::error::{Error, Result};
 use crate::value::Value;
 
 const OPERATOR_WORDS: [&str; 3] = ["REGEXP", "MATCH", "COLLATE"];
-const OTHER_EXPRESSIONS: [&str; 5] = [
-    "CAST",
+const OTHER_EXPRESSIONS: [&str; 4] = [
     "EXISTS",
     "CURRENT_TIME",
     "CURRENT_DATE",
@@ -452,6 +451,15 @@ impl Parser<'_> {
         if !quoted && self.at_keyword("CASE") {
             return self.case_expr();
         }
+        if !quoted
+            && self.at_keyword("CAST")
+            && self
+                .tokens
+                .get(self.at + 1)
+                .is_some_and(|t| t.token == Token::Symbol("("))
+        {
+            return self.cast_expr();
+        }
         if !quoted && self.at_any_keyword(&OTHER_EXPRESSIONS) {
             let word = self.token_text(self.at).to_ascii_uppercase();
             return Err(unsupported(&format!("the expression {word}")));
@@ -482,6 +490,52 @@ impl Parser<'_> {
             table: Some(first),
             name: self.name()?,
         })
+    }
+
+    /// `CAST(value AS type)`. The type name is one or more words, with an
+    /// optional `(n)` or `(n, m)` that is read and ignored.
+    fn cast_expr(&mut self) -> Result<Expr> {
+        self.advance(2);
+        let value = self.expr()?;
+        self.expect_keyword("AS")?;
+        let mut words = Vec::new();
+        while matches!(self.peek(), Some(Token::Word(_))) {
+            words.push(self.token_text(self.at).to_string());
+            self.advance(1);
+        }
+        if self.symbol("(") {
+            self.signed_number()?;
+            if self.symbol(",") {
+                self.signed_number()?;
+            }
+            self.expect_symbol(")")?;
+        }
+        self.expect_symbol(")")?;
+        // The reference accepts an empty type name (`CAST(1 AS )` is 1), so
+        // an empty name gives NUMERIC rather than a syntax error.
+        let affinity = if words.is_empty() {
+            Affinity::Numeric
+        } else {
+            affinity_of(&words.join(" "))
+        };
+        Ok(Expr::Cast {
+            value: Box::new(value),
+            affinity,
+        })
+    }
+
+    /// A number with an optional sign, as in the length of a type name.
+    fn signed_number(&mut self) -> Result<()> {
+        if !self.symbol("-") {
+            self.symbol("+");
+        }
+        match self.peek() {
+            Some(Token::Integer(_)) | Some(Token::Real(_)) => {
+                self.advance(1);
+                Ok(())
+            }
+            _ => Err(self.syntax_error()),
+        }
     }
 
     /// A bound parameter: its number, and its value as a literal. `?` takes
