@@ -9,6 +9,7 @@ mod change;
 mod cli;
 mod differential;
 mod distinct;
+mod group_by;
 mod harness;
 mod index;
 mod join;

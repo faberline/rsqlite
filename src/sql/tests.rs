@@ -102,6 +102,8 @@ fn a_select_with_every_clause() {
             joins: vec![],
         }),
         where_clause: Some(cmp(CompareOp::Eq, col("a"), int(1))),
+        group_by: Vec::new(),
+        having: None,
         order_by: vec![term("a", true), term("b", false), term("c", false)],
         limit: Some(10),
         offset: 2,
@@ -990,4 +992,37 @@ fn bad_case_and_in_are_syntax_errors() {
         unsupported("SELECT 1 IN (WITH x AS (SELECT 1) SELECT 1)"),
         "a subquery"
     );
+}
+
+#[test]
+fn group_by_and_having_are_parsed() {
+    let got = select(
+        "SELECT a, count(*) FROM t WHERE b = 1 GROUP BY a, 2 HAVING count(*) > 1 ORDER BY a",
+    );
+    let count = Expr::Aggregate {
+        func: AggregateFunc::Count,
+        arg: None,
+        distinct: false,
+        separator: None,
+    };
+    assert_eq!(got.group_by, vec![col("a"), int(2)]);
+    assert_eq!(got.having, Some(cmp(CompareOp::Gt, count, int(1))));
+    assert_eq!(got.where_clause, Some(cmp(CompareOp::Eq, col("b"), int(1))));
+    assert_eq!(
+        got.order_by,
+        vec![OrderTerm {
+            expr: col("a"),
+            descending: false,
+        }]
+    );
+}
+
+#[test]
+fn group_by_syntax_errors() {
+    assert_eq!(
+        syntax("SELECT a FROM t GROUP a"),
+        "near \"a\": syntax error"
+    );
+    assert_eq!(syntax("SELECT a FROM t GROUP BY"), "incomplete input");
+    assert_eq!(syntax("SELECT a FROM t HAVING"), "incomplete input");
 }

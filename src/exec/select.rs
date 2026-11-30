@@ -120,6 +120,236 @@ fn sort_key(
     }
 }
 
+/// The index of the result column whose alias is `name`. A `*` counts as all
+/// its columns, as in `sort_key`.
+fn alias_index(select: &Select, tables: &[Table], name: &str) -> Option<usize> {
+    let mut index = 0;
+    for column in &select.columns {
+        match column {
+            ResultColumn::Expr {
+                alias: Some(alias), ..
+            } if alias.eq_ignore_ascii_case(name) => return Some(index),
+            ResultColumn::Expr { .. } => index += 1,
+            ResultColumn::Star => {
+                index += tables
+                    .iter()
+                    .map(|table| table.columns.len())
+                    .sum::<usize>();
+            }
+        }
+    }
+    None
+}
+
+/// The expression of the result column at `index`. `None` for a column that
+/// a `*` gives, since it has no expression of its own.
+fn result_expr<'a>(select: &'a Select, tables: &[Table], index: usize) -> Option<&'a Expr> {
+    let mut at = 0;
+    for column in &select.columns {
+        match column {
+            ResultColumn::Expr { expr, .. } => {
+                if at == index {
+                    return Some(expr);
+                }
+                at += 1;
+            }
+            ResultColumn::Star => {
+                let width = tables
+                    .iter()
+                    .map(|table| table.columns.len())
+                    .sum::<usize>();
+                if index < at + width {
+                    return None;
+                }
+                at += width;
+            }
+        }
+    }
+    None
+}
+
+/// True when the expression holds an aggregate call.
+fn has_aggregate(expr: &Expr) -> bool {
+    match expr {
+        Expr::Aggregate { .. } => true,
+        Expr::Literal(_) | Expr::Column { .. } => false,
+        Expr::Not(inner) | Expr::Negate(inner) | Expr::BitNot(inner) => has_aggregate(inner),
+        Expr::Compare(_, left, right)
+        | Expr::And(left, right)
+        | Expr::Or(left, right)
+        | Expr::Binary(_, left, right) => has_aggregate(left) || has_aggregate(right),
+        Expr::Pattern {
+            value,
+            pattern,
+            escape,
+            ..
+        } => {
+            has_aggregate(value)
+                || has_aggregate(pattern)
+                || escape.as_deref().is_some_and(has_aggregate)
+        }
+        Expr::InList { value, list, .. } => has_aggregate(value) || list.iter().any(has_aggregate),
+        Expr::Case {
+            base,
+            branches,
+            otherwise,
+        } => {
+            base.as_deref().is_some_and(has_aggregate)
+                || branches
+                    .iter()
+                    .any(|(when, then)| has_aggregate(when) || has_aggregate(then))
+                || otherwise.as_deref().is_some_and(has_aggregate)
+        }
+    }
+}
+
+/// The value that one term of `GROUP BY` groups by. An integer is the
+/// position of a result column. A name is the alias of a result column when
+/// the alias comes first; any other term is an expression of each row.
+fn group_key(
+    position: usize,
+    term: &Expr,
+    select: &Select,
+    tables: &[Table],
+    results: &[Bound],
+) -> Result<Bound> {
+    let count = results.len();
+    let aggregate_error =
+        || Error::Sql("aggregate functions are not allowed in the GROUP BY clause".to_string());
+    match term {
+        // Only an integer whose digits fit in 32 bits is a position, as in
+        // `sort_key`.
+        Expr::Literal(Value::Integer(k)) if k.unsigned_abs() <= i32::MAX as u64 => {
+            match usize::try_from(*k) {
+                Ok(k) if (1..=count).contains(&k) => {
+                    if result_expr(select, tables, k - 1).is_some_and(has_aggregate) {
+                        return Err(aggregate_error());
+                    }
+                    Ok(results[k - 1].clone())
+                }
+                _ => Err(Error::Sql(format!(
+                    "{} GROUP BY term out of range - should be between 1 and {count}",
+                    ordinal(position + 1)
+                ))),
+            }
+        }
+        Expr::Column { table: None, name } => match alias_index(select, tables, name) {
+            Some(index) => {
+                if result_expr(select, tables, index).is_some_and(has_aggregate) {
+                    return Err(aggregate_error());
+                }
+                Ok(results[index].clone())
+            }
+            None => bind_with(term, tables, &mut None),
+        },
+        expr if has_aggregate(expr) => Err(aggregate_error()),
+        expr => bind_with(expr, tables, &mut None),
+    }
+}
+
+/// Compare two group keys term by term. NULL is one group, as `compare_values`
+/// gives.
+fn cmp_keys(left: &[Value], right: &[Value]) -> std::cmp::Ordering {
+    left.iter()
+        .zip(right)
+        .map(|(a, b)| compare_values(a, b))
+        .find(|order| order.is_ne())
+        .unwrap_or(std::cmp::Ordering::Equal)
+}
+
+/// The condition of `HAVING` with each result alias replaced by the
+/// expression of its result column. A name that a column of `FROM` has keeps
+/// its column.
+fn expand_aliases(expr: &Expr, select: &Select, tables: &[Table]) -> Expr {
+    let expand = |inner: &Expr| Box::new(expand_aliases(inner, select, tables));
+    match expr {
+        Expr::Column { table: None, name }
+            if !tables.iter().any(|table| {
+                table
+                    .columns
+                    .iter()
+                    .any(|c| c.name.eq_ignore_ascii_case(name))
+            }) =>
+        {
+            alias_index(select, tables, name)
+                .and_then(|index| result_expr(select, tables, index))
+                .cloned()
+                .unwrap_or_else(|| expr.clone())
+        }
+        Expr::Literal(_) | Expr::Column { .. } => expr.clone(),
+        Expr::Not(inner) => Expr::Not(expand(inner)),
+        Expr::Negate(inner) => Expr::Negate(expand(inner)),
+        Expr::BitNot(inner) => Expr::BitNot(expand(inner)),
+        Expr::Compare(op, left, right) => Expr::Compare(*op, expand(left), expand(right)),
+        Expr::And(left, right) => Expr::And(expand(left), expand(right)),
+        Expr::Or(left, right) => Expr::Or(expand(left), expand(right)),
+        Expr::Binary(op, left, right) => Expr::Binary(*op, expand(left), expand(right)),
+        Expr::Pattern {
+            op,
+            negated,
+            value,
+            pattern,
+            escape,
+        } => Expr::Pattern {
+            op: *op,
+            negated: *negated,
+            value: expand(value),
+            pattern: expand(pattern),
+            escape: escape
+                .as_deref()
+                .map(|e| Box::new(expand_aliases(e, select, tables))),
+        },
+        Expr::Aggregate {
+            func,
+            arg,
+            distinct,
+            separator,
+        } => Expr::Aggregate {
+            func: *func,
+            arg: arg
+                .as_deref()
+                .map(|a| Box::new(expand_aliases(a, select, tables))),
+            distinct: *distinct,
+            separator: separator
+                .as_deref()
+                .map(|s| Box::new(expand_aliases(s, select, tables))),
+        },
+        Expr::InList {
+            negated,
+            value,
+            list,
+        } => Expr::InList {
+            negated: *negated,
+            value: expand(value),
+            list: list
+                .iter()
+                .map(|item| expand_aliases(item, select, tables))
+                .collect(),
+        },
+        Expr::Case {
+            base,
+            branches,
+            otherwise,
+        } => Expr::Case {
+            base: base
+                .as_deref()
+                .map(|b| Box::new(expand_aliases(b, select, tables))),
+            branches: branches
+                .iter()
+                .map(|(when, then)| {
+                    (
+                        expand_aliases(when, select, tables),
+                        expand_aliases(then, select, tables),
+                    )
+                })
+                .collect(),
+            otherwise: otherwise
+                .as_deref()
+                .map(|o| Box::new(expand_aliases(o, select, tables))),
+        },
+    }
+}
+
 /// Read all the rows of a table, once.
 fn read_rows(pager: &mut Pager, table: &Table) -> Result<Rows> {
     let encoding = pager.header().text_encoding;
@@ -209,9 +439,15 @@ impl Group {
         Ok(())
     }
 
-    /// The output row: each result expression, evaluated after its
+    /// The output row of the group, with its sort values, or `None` when
+    /// `HAVING` drops the group. Each result expression is evaluated after its
     /// aggregate calls are replaced by their results.
-    fn finish(self, exprs: &[Bound]) -> Result<Vec<Value>> {
+    fn finish(
+        self,
+        exprs: &[Bound],
+        having: Option<&Bound>,
+        keys: &[SortKey],
+    ) -> Result<Option<(Vec<Value>, Vec<Value>)>> {
         let results = self
             .accumulators
             .iter()
@@ -223,10 +459,24 @@ impl Group {
             rowids: &rowids,
             values: &values,
         };
-        exprs
+        if let Some(having) = having {
+            let condition = eval(&substitute(having, &results, has_row), &row)?;
+            if truth(&condition) != Some(true) {
+                return Ok(None);
+            }
+        }
+        let output = exprs
             .iter()
             .map(|expr| eval(&substitute(expr, &results, has_row), &row))
-            .collect()
+            .collect::<Result<Vec<Value>>>()?;
+        let sort_values = keys
+            .iter()
+            .map(|key| match key {
+                SortKey::Output(index) => Ok(output[*index].clone()),
+                SortKey::Expr(expr) => eval(&substitute(expr, &results, has_row), &row),
+            })
+            .collect::<Result<Vec<Value>>>()?;
+        Ok(Some((sort_values, output)))
     }
 }
 
@@ -348,10 +598,34 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
         )?);
     }
 
+    // The terms of `GROUP BY`: each is the value that a row groups by.
+    let mut group_terms = Vec::new();
+    for (position, term) in select.group_by.iter().enumerate() {
+        group_terms.push(group_key(position, term, select, tables, &exprs)?);
+    }
+    let having = select
+        .having
+        .as_ref()
+        .map(|expr| {
+            bind_with(
+                &expand_aliases(expr, select, tables),
+                tables,
+                &mut aggregates,
+            )
+        })
+        .transpose()?;
     let specs = aggregates.unwrap_or_default();
-    let mut group = Group::new(&specs);
+    // A query with an aggregate call or with `GROUP BY` works on groups.
+    let grouped = !specs.is_empty() || !select.group_by.is_empty();
+    if having.is_some() && !grouped {
+        return Err(Error::Sql(
+            "a GROUP BY clause is required before HAVING".to_string(),
+        ));
+    }
 
-    // Each kept row: its sort values, then its result values.
+    // The groups, in the order of their keys. Each kept row: its sort values,
+    // then its result values.
+    let mut groups: Vec<(Vec<Value>, Group)> = Vec::new();
     let mut kept: Vec<(Vec<Value>, Vec<Value>)> = Vec::new();
     let mut keep = |row: &Row| -> Result<()> {
         if filter
@@ -362,8 +636,20 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
         {
             return Ok(());
         }
-        if !specs.is_empty() {
-            return group.add(&specs, row);
+        if grouped {
+            let key = group_terms
+                .iter()
+                .map(|term| eval(term, row))
+                .collect::<Result<Vec<Value>>>()?;
+            match groups.binary_search_by(|(other, _)| cmp_keys(other, &key)) {
+                Ok(index) => groups[index].1.add(&specs, row)?,
+                Err(index) => {
+                    let mut group = Group::new(&specs);
+                    group.add(&specs, row)?;
+                    groups.insert(index, (key, group));
+                }
+            }
+            return Ok(());
         }
         let output: Vec<Value> = exprs
             .iter()
@@ -384,9 +670,15 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
         .map(|table| read_rows(pager, table))
         .collect::<Result<_>>()?;
     for_each_combination(&sources, &mut keep)?;
-    // An aggregate query gives exactly one row, with no sort.
-    if !specs.is_empty() {
-        kept.push((Vec::new(), group.finish(&exprs)?));
+    // A query with aggregates and no `GROUP BY` gives one group, even for no
+    // rows.
+    if grouped && select.group_by.is_empty() && groups.is_empty() {
+        groups.push((Vec::new(), Group::new(&specs)));
+    }
+    for (_, group) in groups {
+        if let Some(pair) = group.finish(&exprs, having.as_ref(), &keys)? {
+            kept.push(pair);
+        }
     }
 
     // `SELECT DISTINCT`: keep the first row of each class of equal results.
@@ -846,6 +1138,131 @@ mod tests {
         assert_eq!(
             db.query("SELECT count(count(*)) FROM t").unwrap_err(),
             Error::Sql("misuse of aggregate function count()".into())
+        );
+    }
+
+    /// The rows of the table `g` used by the `GROUP BY` tests.
+    fn group_db() -> Database {
+        database(
+            "CREATE TABLE g(a, b);
+             INSERT INTO g VALUES (2, 'x'), (1, 'y'), (2, 'z'), (NULL, 'w'), (NULL, 'v'), (1, 'y');",
+        )
+    }
+
+    fn int_row(values: &[Option<i64>]) -> Vec<Value> {
+        values
+            .iter()
+            .map(|v| v.map_or(Value::Null, Value::Integer))
+            .collect()
+    }
+
+    fn query_error(db: &mut Database, sql: &str) -> String {
+        match db.query(sql).unwrap_err() {
+            Error::Sql(message) => message,
+            other => panic!("not an SQL error for `{sql}`: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn groups_come_out_in_key_order() {
+        let mut db = group_db();
+        assert_eq!(
+            rows(&mut db, "SELECT a, count(*) FROM g GROUP BY a"),
+            vec![
+                int_row(&[None, Some(2)]),
+                int_row(&[Some(1), Some(2)]),
+                int_row(&[Some(2), Some(2)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn having_filters_groups() {
+        let mut db = group_db();
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT a FROM g GROUP BY a HAVING count(*) > 1 AND a > 1"
+            ),
+            vec![int_row(&[Some(2)])]
+        );
+    }
+
+    #[test]
+    fn an_empty_table_has_no_group_with_group_by() {
+        let mut db = database("CREATE TABLE e(a);");
+        assert!(rows(&mut db, "SELECT a, count(*) FROM e GROUP BY a").is_empty());
+        assert_eq!(
+            rows(&mut db, "SELECT count(*) FROM e"),
+            vec![int_row(&[Some(0)])]
+        );
+    }
+
+    #[test]
+    fn group_by_position_and_alias() {
+        let mut db = group_db();
+        let by_position = rows(&mut db, "SELECT a AS k, count(*) FROM g GROUP BY 1");
+        assert_eq!(
+            by_position,
+            rows(&mut db, "SELECT a AS k, count(*) FROM g GROUP BY k")
+        );
+        assert_eq!(
+            by_position,
+            rows(&mut db, "SELECT a AS k, count(*) FROM g GROUP BY a")
+        );
+        assert_eq!(
+            query_error(&mut db, "SELECT a, count(*) FROM g GROUP BY 3"),
+            "1st GROUP BY term out of range - should be between 1 and 2"
+        );
+    }
+
+    #[test]
+    fn having_needs_group_by_or_an_aggregate() {
+        let mut db = group_db();
+        assert_eq!(
+            query_error(&mut db, "SELECT a FROM g HAVING a > 1"),
+            "a GROUP BY clause is required before HAVING"
+        );
+        assert!(rows(&mut db, "SELECT count(*) FROM g HAVING count(*) > 100").is_empty());
+        assert_eq!(
+            rows(&mut db, "SELECT count(*) FROM g HAVING count(*) > 1"),
+            vec![int_row(&[Some(6)])]
+        );
+    }
+
+    #[test]
+    fn an_aggregate_is_not_allowed_in_group_by() {
+        let mut db = group_db();
+        assert_eq!(
+            query_error(&mut db, "SELECT a FROM g GROUP BY count(*)"),
+            "aggregate functions are not allowed in the GROUP BY clause"
+        );
+    }
+
+    #[test]
+    fn order_by_can_use_an_aggregate_in_a_group_query() {
+        let mut db = group_db();
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT a, count(*) AS c FROM g GROUP BY a ORDER BY c DESC, a"
+            ),
+            vec![
+                int_row(&[None, Some(2)]),
+                int_row(&[Some(1), Some(2)]),
+                int_row(&[Some(2), Some(2)]),
+            ]
+        );
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT a, count(*) FROM g GROUP BY a ORDER BY count(*) DESC, a DESC"
+            ),
+            vec![
+                int_row(&[Some(2), Some(2)]),
+                int_row(&[Some(1), Some(2)]),
+                int_row(&[None, Some(2)]),
+            ]
         );
     }
 }
