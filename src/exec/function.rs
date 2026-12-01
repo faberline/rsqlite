@@ -171,7 +171,11 @@ fn substr(args: &[Value]) -> Value {
     let start = cut_to_integer(&args[1]);
     let len = args.get(2).map(cut_to_integer);
     match &args[0] {
-        Value::Blob(bytes) => Value::Blob(window(bytes, start, len).to_vec()),
+        // The reference version gives NULL, not an empty blob.
+        Value::Blob(bytes) => match window(bytes, start, len) {
+            [] => Value::Null,
+            part => Value::Blob(part.to_vec()),
+        },
         value => {
             let chars: Vec<char> = as_text(value).unwrap_or_default().chars().collect();
             Value::Text(window(&chars, start, len).iter().collect())
@@ -246,9 +250,8 @@ fn trim(args: &[Value], left: bool, right: bool) -> Value {
 }
 
 /// `replace(x, from, to)`. Every match of `from` becomes `to`, from left to
-/// right. An empty `from` returns `x` as it is, except that a blob gives
-/// text; the reference version checks `to` for NULL only when `from` is not
-/// empty.
+/// right. An empty `from` gives `x` as text, and then `to` is not read: the
+/// reference version gives text even when `to` is NULL.
 fn replace(args: &[Value]) -> Value {
     let Some(text) = as_text(&args[0]) else {
         return Value::Null;
@@ -257,10 +260,7 @@ fn replace(args: &[Value]) -> Value {
         return Value::Null;
     };
     if from.is_empty() {
-        return match &args[0] {
-            Value::Blob(_) => Value::Text(text),
-            _ => args[0].clone(),
-        };
+        return Value::Text(text);
     }
     let Some(to) = as_text(&args[2]) else {
         return Value::Null;
@@ -564,10 +564,10 @@ mod tests {
     }
 
     #[test]
-    fn replace_with_an_empty_from_gives_x_as_the_reference_does() {
+    fn replace_with_an_empty_from_gives_x_as_text() {
         assert_eq!(
             call("replace", vec![int(12345), text(""), text("x")]).unwrap(),
-            int(12345)
+            text("12345")
         );
         assert_eq!(
             call("replace", vec![text("abc"), text(""), Value::Null]).unwrap(),
@@ -580,6 +580,18 @@ mod tests {
             )
             .unwrap(),
             text("abc")
+        );
+    }
+
+    #[test]
+    fn substr_of_a_blob_with_no_bytes_is_null() {
+        assert_eq!(
+            call("substr", vec![Value::Blob(b"abc".to_vec()), int(5)]).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            call("substr", vec![Value::Blob(vec![]), int(1), int(1)]).unwrap(),
+            Value::Null
         );
     }
 
