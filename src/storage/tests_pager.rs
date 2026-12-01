@@ -378,3 +378,14 @@ fn an_open_puts_back_a_journal_and_ignores_a_wal_file_that_is_not_valid() {
     assert!(Pager::open(dir.join("a.db")).is_ok());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn pages_read_counts_page_reads() {
+    let (mut pager, _) = open(3);
+    assert_eq!(pager.pages_read(), 0);
+    pager.read_page(1).unwrap();
+    pager.read_page(2).unwrap();
+    assert_eq!(pager.pages_read(), 2);
+    assert!(pager.read_page(99).is_err());
+    assert_eq!(pager.pages_read(), 2);
+}
