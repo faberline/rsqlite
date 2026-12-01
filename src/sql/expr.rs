@@ -21,15 +21,7 @@ const OTHER_EXPRESSIONS: [&str; 4] = [
 ];
 /// Functions that are not supported yet. A call of one of them gives the
 /// error "unsupported", as the other calls did before the scalar functions.
-const LATER_FUNCTIONS: [&str; 7] = [
-    "hex",
-    "quote",
-    "round",
-    "unicode",
-    "char",
-    "zeroblob",
-    "group_concat",
-];
+const LATER_FUNCTIONS: [&str; 1] = ["group_concat"];
 
 fn compare(op: CompareOp, left: Expr, right: Expr) -> Expr {
     Expr::Compare(op, Box::new(left), Box::new(right))
@@ -431,6 +423,18 @@ impl Parser<'_> {
                     if self.at_symbol(",") {
                         return Err(wrong_arguments(&name));
                     }
+                }
+                AggregateFunc::Min | AggregateFunc::Max if !distinct => {
+                    // With two or more arguments, `min` and `max` are scalar functions.
+                    let mut args = vec![arg];
+                    loop {
+                        args.push(self.expr()?);
+                        if !self.symbol(",") {
+                            break;
+                        }
+                    }
+                    self.expect_symbol(")")?;
+                    return Ok(Expr::Function { name, args });
                 }
                 AggregateFunc::Min | AggregateFunc::Max => {
                     return Err(unsupported(&format!("the function {name}()")));

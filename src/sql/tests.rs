@@ -1112,3 +1112,25 @@ fn function_call_errors() {
     assert_eq!(message("SELECT foo(1)"), "no such function: foo");
     assert_eq!(message("SELECT Foo(1)"), "no such function: Foo");
 }
+
+#[test]
+fn min_and_max_with_many_arguments_are_scalar_calls() {
+    let lit = |i| Expr::Literal(Value::Integer(i));
+    let call = |name: &str, args: Vec<Expr>| Expr::Function {
+        name: name.into(),
+        args,
+    };
+    assert_eq!(expr("min(1, 2)"), call("min", vec![lit(1), lit(2)]));
+    assert_eq!(
+        expr("max(a, b, c)"),
+        call("max", vec![col("a"), col("b"), col("c")])
+    );
+    assert_eq!(
+        expr("min(a)"),
+        aggregate(AggregateFunc::Min, Some(col("a")))
+    );
+    assert_eq!(
+        unsupported("SELECT min(DISTINCT a, b) FROM t"),
+        "the function min()"
+    );
+}
