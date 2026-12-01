@@ -1176,3 +1176,53 @@ fn temp_is_unsupported_for_now() {
 fn main_before_a_missing_name_is_a_syntax_error() {
     assert!(matches!(error("SELECT * FROM main."), Error::Syntax(_)));
 }
+
+#[test]
+fn pragma_without_a_value() {
+    assert_eq!(
+        one("PRAGMA journal_mode"),
+        Statement::Pragma {
+            name: "journal_mode".into(),
+            value: None
+        }
+    );
+}
+
+#[test]
+fn pragma_with_a_value() {
+    let with_value = |value: &str| Statement::Pragma {
+        name: "journal_mode".into(),
+        value: Some(value.into()),
+    };
+    assert_eq!(one("PRAGMA journal_mode = wal"), with_value("wal"));
+    assert_eq!(one("PRAGMA journal_mode = 'wal'"), with_value("wal"));
+    assert_eq!(one("PRAGMA journal_mode(wal)"), with_value("wal"));
+    assert_eq!(
+        one("pragma JOURNAL_MODE=WAL;"),
+        Statement::Pragma {
+            name: "JOURNAL_MODE".into(),
+            value: Some("WAL".into()),
+        }
+    );
+    assert_eq!(
+        one("PRAGMA user_version = 3"),
+        Statement::Pragma {
+            name: "user_version".into(),
+            value: Some("3".into()),
+        }
+    );
+    assert_eq!(
+        one("PRAGMA cache_size = 2.5"),
+        Statement::Pragma {
+            name: "cache_size".into(),
+            value: Some("2.5".into()),
+        }
+    );
+}
+
+#[test]
+fn pragma_syntax_errors() {
+    assert!(parse("PRAGMA").is_err());
+    assert!(parse("PRAGMA journal_mode =").is_err());
+    assert!(parse("PRAGMA journal_mode(wal").is_err());
+}

@@ -68,13 +68,12 @@ const RESERVED: [&str; 58] = [
 ];
 
 /// The statements that SQLite has and rsqlite does not.
-const OTHER_STATEMENTS: [&str; 13] = [
+const OTHER_STATEMENTS: [&str; 12] = [
     "ANALYZE",
     "ATTACH",
     "DETACH",
     "DROP",
     "EXPLAIN",
-    "PRAGMA",
     "REINDEX",
     "RELEASE",
     "REPLACE",
@@ -279,6 +278,9 @@ impl Parser<'_> {
         }
         if self.keyword("ALTER") {
             return self.alter_table().map(Statement::AlterTable);
+        }
+        if self.keyword("PRAGMA") {
+            return self.pragma();
         }
         if self.at_any_keyword(&OTHER_STATEMENTS) {
             let word = self.token_text(self.at).to_ascii_uppercase();

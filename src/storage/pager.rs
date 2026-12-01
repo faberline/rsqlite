@@ -49,6 +49,9 @@ pub struct Pager {
     master_exists: fn(&str) -> bool,
     /// The number of calls of `read_page` that passed the page number check.
     pages_read: u64,
+    /// The commit of a change of the journal mode. It goes through the
+    /// rollback journal, even when the header already says WAL mode.
+    journal_commit: bool,
 }
 
 /// A master journal is taken as there: a storage has no file names.
@@ -137,6 +140,7 @@ impl Pager {
             failed: false,
             master_exists,
             pages_read: 0,
+            journal_commit: false,
         };
         pager.load(false)?;
         Ok(pager)
@@ -373,6 +377,40 @@ impl Pager {
         Ok(())
     }
 
+    /// Switch the database to WAL mode (`wal`) or to the rollback journal.
+    ///
+    /// The switch is one commit through the rollback journal: it writes the
+    /// header with bytes 18 and 19 set to 2 or to 1. It changes nothing when
+    /// the database is in the wanted mode already. A switch to WAL needs a
+    /// WAL file. A switch out of WAL mode needs an empty WAL file.
+    pub fn set_journal_mode(&mut self, wal: bool) -> Result<()> {
+        self.begin()?;
+        let (write, read) = if wal { (2, 2) } else { (1, 1) };
+        if (self.header.write_version, self.header.read_version) == (write, read) {
+            return self.commit();
+        }
+        if wal && self.wal.is_none() {
+            self.rollback();
+            let feature = "PRAGMA journal_mode = wal without a WAL file";
+            return Err(Error::Unsupported(feature.into()));
+        }
+        if !wal {
+            if let Some(wal_file) = self.wal.as_mut() {
+                if wal_file.size()? > 0 {
+                    self.rollback();
+                    let feature = "leave WAL mode with frames in the WAL";
+                    return Err(Error::Unsupported(feature.into()));
+                }
+            }
+        }
+        self.header.write_version = write;
+        self.header.read_version = read;
+        self.journal_commit = true;
+        let result = self.commit();
+        self.journal_commit = false;
+        result
+    }
+
     /// Drop the changes of the transaction.
     pub fn rollback(&mut self) {
         self.statement = None;
@@ -402,7 +440,7 @@ impl Pager {
         self.header.version_valid_for = self.header.change_counter;
         self.header.database_size = self.page_count;
         self.header.sqlite_version = REFERENCE_VERSION_NUMBER;
-        let wal_mode = self.wal_mode();
+        let wal_mode = self.wal_mode() && !self.journal_commit;
         let result = if wal_mode {
             self.write_wal(page_count)
         } else {

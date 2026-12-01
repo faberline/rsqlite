@@ -104,6 +104,11 @@ A statement text can have more than one statement, with `;` between them.
 - `BEGIN`, `COMMIT`, `END` and `ROLLBACK`. Without `BEGIN`, each statement is
   one transaction. A statement that gives an error in a transaction changes
   nothing, and the earlier statements of the transaction stay.
+- `PRAGMA journal_mode`. It reads the mode. `= wal` and `= delete` switch the
+  file between WAL mode and the rollback journal. A switch is not allowed
+  in a transaction. A switch out of WAL mode is an error while the WAL has
+  frames, because there is no checkpoint yet. The modes `truncate`,
+  `persist`, `memory` and `off` give the error "unsupported".
 - Constants: integers, real numbers, text, blobs (`x'00ff'`) and `NULL`.
   The text of a real number is the text that the reference version prints.
 - Bound parameters `?`, `?NNN`, `:name`, `@name` and `$name` in `SELECT`,
@@ -130,7 +135,7 @@ for each line. The number is the issue that adds the feature.
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
 - The other functions, `CHECK`, `COLLATE` and a default that is an expression
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
-- Writing to the write-ahead log, checkpoints and `PRAGMA`
+- Checkpoints and the `PRAGMA` statements other than `journal_mode`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
 - `VACUUM` ([#31](https://github.com/faberline/rsqlite/issues/31)).
 - `ALTER TABLE`, the schema name `temp` before a table name,

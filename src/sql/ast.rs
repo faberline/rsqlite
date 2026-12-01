@@ -17,6 +17,12 @@ pub enum Statement {
     Begin,
     Commit,
     Rollback,
+    /// `PRAGMA name`, `PRAGMA name = value` or `PRAGMA name(value)`. The
+    /// name is as written; the value is the text of a word, a string or a number.
+    Pragma {
+        name: String,
+        value: Option<String>,
+    },
 }
 
 /// An expression.

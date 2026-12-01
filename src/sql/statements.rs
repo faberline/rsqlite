@@ -1,10 +1,11 @@
 //! The parsers of `SELECT`, `INSERT`, `DELETE` and `UPDATE`.
 
 use super::ast::{
-    Delete, Expr, FromClause, Insert, Join, JoinKind, OrderTerm, ResultColumn, Select, TableRef,
-    Update,
+    Delete, Expr, FromClause, Insert, Join, JoinKind, OrderTerm, ResultColumn, Select, Statement,
+    TableRef, Update,
 };
 use super::parser::{unsupported, Parser};
+use super::token::Token;
 use crate::error::Result;
 
 /// The words that end a table in `FROM` and are not another name for it.
@@ -255,5 +256,33 @@ impl Parser<'_> {
             assignments,
             where_clause,
         })
+    }
+
+    /// `PRAGMA name`, `PRAGMA name = value` and `PRAGMA name(value)`. The
+    /// `PRAGMA` word is read already.
+    pub(super) fn pragma(&mut self) -> Result<Statement> {
+        let name = self.name()?;
+        let value = if self.symbol("=") {
+            Some(self.pragma_value()?)
+        } else if self.symbol("(") {
+            let value = self.pragma_value()?;
+            self.expect_symbol(")")?;
+            Some(value)
+        } else {
+            None
+        };
+        Ok(Statement::Pragma { name, value })
+    }
+
+    /// The value of a pragma as its text: a word, a string or a number.
+    fn pragma_value(&mut self) -> Result<String> {
+        let text = match self.peek() {
+            Some(Token::Word(word) | Token::Quoted(word) | Token::Text(word)) => word.clone(),
+            Some(Token::Integer(number)) => number.to_string(),
+            Some(Token::Real(number)) => number.to_string(),
+            _ => return Err(self.syntax_error()),
+        };
+        self.advance(1);
+        Ok(text)
     }
 }
