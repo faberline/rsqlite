@@ -80,8 +80,9 @@ A statement text can have more than one statement, with `;` between them.
     reference version, also for NULL, text with a number at its start, blobs
     and a big real.
   - The scalar functions `typeof`, `length`, `abs`, `coalesce`, `ifnull`,
-    `nullif` and `iif`, in every expression, with the results of the
-    reference version. A function name is not case sensitive.
+    `nullif`, `iif`, `upper`, `lower`, `substr`, `substring`, `trim`, `ltrim`,
+    `rtrim`, `replace` and `instr`, in every expression, with the results of
+    the reference version. A function name is not case sensitive.
   - Operators in result columns, `WHERE`, `ORDER BY`, `UPDATE ... SET` and
     `INSERT ... VALUES`: `+`, `-`, `*`, `/`, `%`, `||`, `&`, `|`, `<<`, `>>`,
     and the prefix signs `-`, `+` and `~`, in the order and with the results
