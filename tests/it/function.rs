@@ -348,6 +348,7 @@ fn min_and_max_with_many_arguments_match_the_reference() {
     let values = [
         "NULL",
         "1",
+        "1.0",
         "2.5",
         "-1",
         "'a'",

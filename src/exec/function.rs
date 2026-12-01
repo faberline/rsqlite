@@ -425,7 +425,9 @@ fn zeroblob(value: &Value) -> Value {
 }
 
 /// `min` or `max` with two or more arguments: NULL when one argument is
-/// NULL, else the extreme value. With equal values the first one wins.
+/// NULL, else the extreme value. On a tie `max` keeps the first value and
+/// `min` takes the last one, as SQLite's `minmaxFunc` does (an integer and
+/// an equal real can differ in type).
 fn extreme(args: &[Value], largest: bool) -> Value {
     if any_null(args) {
         return Value::Null;
@@ -437,7 +439,7 @@ fn extreme(args: &[Value], largest: bool) -> Value {
             let replace = if largest {
                 ordering == Ordering::Greater
             } else {
-                ordering == Ordering::Less
+                ordering != Ordering::Greater
             };
             if replace {
                 arg
@@ -892,5 +894,16 @@ mod tests {
         assert_eq!(call("max", vec![int(2), int(1), int(3)]).unwrap(), int(3));
         assert_eq!(call("min", vec![int(1), Value::Null]).unwrap(), Value::Null);
         assert_eq!(call("max", vec![text("a"), int(5)]).unwrap(), text("a"));
+    }
+
+    #[test]
+    fn min_takes_the_last_equal_value_and_max_the_first() {
+        // SQLite's minmaxFunc: min replaces the best on a tie, max does not.
+        assert_eq!(
+            call("min", vec![int(1), Value::Real(1.0)]).unwrap(),
+            Value::Real(1.0)
+        );
+        assert_eq!(call("min", vec![Value::Real(1.0), int(1)]).unwrap(), int(1));
+        assert_eq!(call("max", vec![int(1), Value::Real(1.0)]).unwrap(), int(1));
     }
 }
