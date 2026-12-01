@@ -267,3 +267,203 @@ fn text_functions_over_columns_match_the_reference() {
     );
     twins.compare(&["t"]);
 }
+
+#[test]
+fn hex_quote_unicode_zeroblob_match_the_reference() {
+    let dir = TempDir::new("function-new-one");
+    let db = dir.file("a.db");
+    reference::exec(&db, "CREATE TABLE z(a)").unwrap();
+    let mut queries = Vec::new();
+    for name in ["hex", "quote", "unicode"] {
+        for x in operands() {
+            queries.push(format!("SELECT {name}({x})"));
+        }
+    }
+    // Only small sizes: zeroblob of a big number makes a big blob.
+    for x in [
+        "NULL",
+        "0",
+        "1",
+        "-1",
+        "7",
+        "3",
+        "2.5",
+        "'12'",
+        "'abc'",
+        "''",
+        "x'33'",
+        "x''",
+        "'日本é'",
+    ] {
+        queries.push(format!("SELECT zeroblob({x})"));
+        queries.push(format!("SELECT quote(zeroblob({x}))"));
+    }
+    for sql in [
+        "SELECT quote(0.1)",
+        "SELECT quote(1e100)",
+        "SELECT quote(-0.0)",
+        "SELECT quote(1.0)",
+        "SELECT quote(1e15)",
+        "SELECT quote(1e-5)",
+        "SELECT quote(123456789.123456789)",
+        "SELECT quote('it''s')",
+        "SELECT quote(x'00ff')",
+    ] {
+        queries.push(sql.to_string());
+    }
+    assert_eq!(same_all(&db, &queries), queries.len());
+}
+
+#[test]
+fn round_matches_the_reference() {
+    let dir = TempDir::new("function-round");
+    let db = dir.file("a.db");
+    reference::exec(&db, "CREATE TABLE z(a)").unwrap();
+    let mut queries = Vec::new();
+    let values = [
+        "0.5",
+        "1.5",
+        "2.5",
+        "2.675",
+        "0.125",
+        "1.005",
+        "-0.5",
+        "-2.5",
+        "1e15",
+        "1e300",
+        "NULL",
+        "'3.7'",
+        "'abc'",
+        "x'31'",
+        "7",
+        "'日本é'",
+    ];
+    for x in values {
+        queries.push(format!("SELECT round({x})"));
+        queries.push(format!("SELECT round({x}, NULL)"));
+        for n in -1..=31 {
+            queries.push(format!("SELECT round({x}, {n})"));
+        }
+    }
+    for sql in ["SELECT round(2.5, '日本é')", "SELECT round(2.567, x'32')"] {
+        queries.push(sql.to_string());
+    }
+    assert_eq!(same_all(&db, &queries), queries.len());
+}
+
+#[test]
+fn char_matches_the_reference() {
+    let dir = TempDir::new("function-char");
+    let db = dir.file("a.db");
+    reference::exec(&db, "CREATE TABLE z(a)").unwrap();
+    let mut queries = vec!["SELECT char()".to_string()];
+    for n in [
+        "0",
+        "65",
+        "233",
+        "1114111",
+        "1114112",
+        "-1",
+        "NULL",
+        "1.5",
+        "'66'",
+        "'abc'",
+        "x'41'",
+        "x'3635'",
+        "x''",
+        "'日本é'",
+    ] {
+        queries.push(format!("SELECT char({n})"));
+        queries.push(format!("SELECT hex(char({n}))"));
+    }
+    for sql in [
+        "SELECT char(72, 105)",
+        "SELECT char(65, NULL, 66)",
+        "SELECT hex(char(65, x'3636', 'é'))",
+        "SELECT hex(char('日本é'))",
+    ] {
+        queries.push(sql.to_string());
+    }
+    assert_eq!(same_all(&db, &queries), queries.len());
+}
+
+#[test]
+fn min_and_max_with_many_arguments_match_the_reference() {
+    let dir = TempDir::new("function-minmax");
+    let db = dir.file("a.db");
+    reference::exec(&db, "CREATE TABLE z(a)").unwrap();
+    // `1.0` equals `1`: the result type of a tie tells the order of the
+    // arguments, so both orders are in the list.
+    let values = [
+        "NULL",
+        "1",
+        "1.0",
+        "2.5",
+        "-1",
+        "'a'",
+        "'B'",
+        "''",
+        "x'00'",
+        "x'ff'",
+        "'10'",
+        "9223372036854775807",
+        "'日本é'",
+        "'é'",
+    ];
+    let mut queries = Vec::new();
+    for x in values {
+        for y in values {
+            queries.push(format!("SELECT min({x}, {y})"));
+            queries.push(format!("SELECT max({x}, {y})"));
+            for z in values {
+                queries.push(format!("SELECT min({x}, {y}, {z})"));
+                queries.push(format!("SELECT max({x}, {y}, {z})"));
+            }
+        }
+    }
+    assert_eq!(same_all(&db, &queries), queries.len());
+}
+
+#[test]
+fn new_function_errors_match_the_reference() {
+    let dir = TempDir::new("function-new-errors");
+    let db = dir.file("a.db");
+    reference::exec(&db, "CREATE TABLE z(a)").unwrap();
+    for sql in [
+        "SELECT hex()",
+        "SELECT hex(1, 2)",
+        "SELECT quote()",
+        "SELECT quote(1, 2)",
+        "SELECT round()",
+        "SELECT round(1, 2, 3)",
+        "SELECT unicode()",
+        "SELECT unicode(1, 2)",
+        "SELECT zeroblob()",
+        "SELECT zeroblob(1, 2)",
+        "SELECT min()",
+        "SELECT max()",
+        "SELECT min(1)",
+    ] {
+        same_error(&db, sql);
+    }
+}
+
+#[test]
+fn new_functions_over_columns_match_the_reference() {
+    let twins = Twins::new(
+        "function-new-write",
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, tx TEXT, b BLOB, r REAL, i INTEGER); \
+         INSERT INTO t VALUES (1, 'Abc é', x'6162', 2.675, 7), (2, NULL, NULL, NULL, NULL), \
+         (3, '', x'', -0.5, 0);",
+    );
+    same(
+        &twins.ours,
+        &[
+            "SELECT id, hex(tx), hex(b), quote(tx), quote(b), quote(r), round(r, 2), \
+             unicode(tx), char(i), zeroblob(i), min(i, id), max(r, i, id) FROM t ORDER BY id",
+            "SELECT min(i), max(i) FROM t",
+            "SELECT id FROM t WHERE min(i, id) = 0 ORDER BY id",
+        ],
+    );
+    twins.compare(&["t"]);
+}
