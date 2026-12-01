@@ -3,7 +3,7 @@
 
 use super::file::{MemStorage, Storage};
 use super::pager::Pager;
-use super::wal::{checksum, WalIndex};
+use super::wal::{append_commit, checksum, WalIndex};
 use crate::error::{Error, Result};
 use crate::format::{Header, HEADER_SIZE};
 
@@ -299,4 +299,298 @@ fn refresh_reads_the_wal_again() {
         .unwrap();
     pager.refresh().unwrap();
     assert_eq!(pager.read_page(2).unwrap(), fill(9));
+}
+
+/// A storage whose writes fail. Its other operations work on its bytes.
+struct FailingWrites(MemStorage);
+
+impl Storage for FailingWrites {
+    fn size(&mut self) -> Result<u64> {
+        self.0.size()
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.0.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, _offset: u64, _bytes: &[u8]) -> Result<()> {
+        Err(Error::Io("disk full".into()))
+    }
+
+    fn set_size(&mut self, size: u64) -> Result<()> {
+        self.0.set_size(size)
+    }
+
+    fn sync(&mut self) -> Result<()> {
+        self.0.sync()
+    }
+}
+
+/// A database of `pages` pages in WAL mode: bytes 18 and 19 of the header are 2.
+fn wal_database(pages: u32) -> Vec<u8> {
+    let mut bytes = database(pages);
+    let mut header = Header::new(PAGE, pages);
+    (header.write_version, header.read_version) = (2, 2);
+    bytes[..HEADER_SIZE].copy_from_slice(&header.to_bytes());
+    bytes
+}
+
+/// A pager in WAL mode on a database of `pages` pages and an empty WAL. The
+/// storages it returns share their bytes with the storages of the pager.
+fn wal_pager(pages: u32) -> (Pager, MemStorage, MemStorage) {
+    let db = MemStorage::new(wal_database(pages));
+    let wal_file = MemStorage::default();
+    let pager = Pager::with_wal(
+        Box::new(db.clone()),
+        Box::new(MemStorage::default()),
+        Box::new(wal_file.clone()),
+    )
+    .unwrap();
+    (pager, db, wal_file)
+}
+
+/// A new pager on the same two storages: it reads them as they are now.
+fn reopen(db: &MemStorage, wal_file: &MemStorage) -> Pager {
+    Pager::with_wal(
+        Box::new(db.clone()),
+        Box::new(MemStorage::default()),
+        Box::new(wal_file.clone()),
+    )
+    .unwrap()
+}
+
+#[test]
+fn append_commit_writes_a_header_and_frames() {
+    let mut file = MemStorage::default();
+    let pages = [(2, fill(5)), (3, fill(6))];
+    append_commit(&mut file, &WalIndex::empty(), PAGE, &pages, 3, 11).unwrap();
+    let bytes = file.bytes();
+    assert_eq!(bytes.len() as u64, WAL_HEADER + 2 * FRAME);
+    let word = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+    assert_eq!(
+        [word(0), word(4), word(8), word(12), word(16)],
+        [0x377f_0682, 3_007_000, PAGE, 0, 11]
+    );
+    let index = scan(bytes);
+    assert_eq!(index.page_offset(2), Some(content_at(0)));
+    assert_eq!(index.page_offset(3), Some(content_at(1)));
+    assert_eq!(index.page_offset(4), None);
+    assert_eq!(index.db_size(), 3);
+    assert_eq!(
+        file.bytes()[content_at(1) as usize..][..PAGE as usize],
+        fill(6)
+    );
+}
+
+#[test]
+fn a_second_commit_appends_after_the_first() {
+    let mut file = MemStorage::default();
+    append_commit(
+        &mut file,
+        &WalIndex::empty(),
+        PAGE,
+        &[(2, fill(5)), (3, fill(6))],
+        3,
+        11,
+    )
+    .unwrap();
+    let before = file.bytes();
+    let index = scan(before.clone());
+    append_commit(&mut file, &index, PAGE, &[(2, fill(9))], 4, 99).unwrap();
+    let after = file.bytes();
+    assert_eq!(after.len() as u64, WAL_HEADER + 3 * FRAME);
+    assert_eq!(after[16..24], before[16..24]);
+    assert_eq!(
+        after[..(WAL_HEADER + FRAME) as usize],
+        before[..(WAL_HEADER + FRAME) as usize]
+    );
+    let index = scan(after);
+    assert_eq!(index.page_offset(2), Some(content_at(2)));
+    assert_eq!(index.page_offset(3), Some(content_at(1)));
+    assert_eq!(index.db_size(), 4);
+}
+
+#[test]
+fn a_commit_cut_in_the_middle_is_ignored() {
+    let mut file = MemStorage::default();
+    append_commit(
+        &mut file,
+        &WalIndex::empty(),
+        PAGE,
+        &[(2, fill(5)), (3, fill(6))],
+        3,
+        11,
+    )
+    .unwrap();
+    let index = scan(file.bytes());
+    append_commit(&mut file, &index, PAGE, &[(2, fill(9))], 4, 99).unwrap();
+    let len = file.bytes().len() as u64;
+    file.set_size(len - 10).unwrap();
+    let index = scan(file.bytes());
+    assert_eq!(index.page_offset(2), Some(content_at(0)));
+    assert_eq!(index.page_offset(3), Some(content_at(1)));
+    assert_eq!(index.db_size(), 3);
+}
+
+#[test]
+fn a_commit_overwrites_frames_that_were_never_committed() {
+    let mut file = MemStorage::new(wal(false, &[frame(2, 2, 1), frame(3, 0, 2)]));
+    let index = scan(file.bytes());
+    append_commit(&mut file, &index, PAGE, &[(2, fill(9))], 2, 5).unwrap();
+    assert_eq!(file.bytes().len() as u64, WAL_HEADER + 2 * FRAME);
+    let index = scan(file.bytes());
+    assert_eq!(index.page_offset(2), Some(content_at(1)));
+    assert_eq!(index.page_offset(3), None);
+    assert_eq!(index.db_size(), 2);
+}
+
+#[test]
+fn a_big_endian_wal_stays_big_endian() {
+    let mut file = MemStorage::new(wal(true, &[frame(2, 2, 1)]));
+    let index = scan(file.bytes());
+    append_commit(&mut file, &index, PAGE, &[(2, fill(9))], 2, 5).unwrap();
+    let bytes = file.bytes();
+    assert_eq!(bytes[..4], 0x377f_0683u32.to_be_bytes());
+    let index = scan(bytes);
+    assert_eq!(index.page_offset(2), Some(content_at(1)));
+    assert_eq!(index.db_size(), 2);
+}
+
+#[test]
+fn a_file_that_is_not_a_wal_is_replaced() {
+    let mut file = MemStorage::new(vec![7; 100]);
+    append_commit(&mut file, &WalIndex::empty(), PAGE, &[(2, fill(9))], 2, 5).unwrap();
+    assert_eq!(file.bytes().len() as u64, WAL_HEADER + FRAME);
+    let index = scan(file.bytes());
+    assert_eq!(index.page_offset(2), Some(content_at(0)));
+    assert_eq!(index.db_size(), 2);
+}
+
+#[test]
+fn a_write_error_of_the_wal_is_an_error() {
+    let mut failing = FailingWrites(MemStorage::new(vec![0; 8]));
+    let err = append_commit(
+        &mut failing,
+        &WalIndex::empty(),
+        PAGE,
+        &[(2, fill(5))],
+        2,
+        1,
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::Io(_)), "{err}");
+    // The other operations of the storage work.
+    assert_eq!(failing.size().unwrap(), 8);
+    failing.read_at(0, &mut [0; 8]).unwrap();
+    failing.set_size(8).unwrap();
+    failing.sync().unwrap();
+}
+
+#[test]
+fn a_commit_in_wal_mode_appends_frames_and_keeps_the_file() {
+    let (mut pager, db, wal_file) = wal_pager(3);
+    let before = db.bytes();
+    let counter = pager.header().change_counter;
+    pager.write_page(2, fill(9)).unwrap();
+    pager.commit().unwrap();
+    assert_eq!(db.bytes(), before);
+    assert_eq!(wal_file.bytes().len() as u64, WAL_HEADER + 2 * FRAME);
+    assert_eq!(pager.read_page(2).unwrap(), fill(9));
+    let page1 = pager.read_page(1).unwrap();
+    assert_eq!((page1[18], page1[19]), (2, 2));
+
+    let mut reopened = reopen(&db, &wal_file);
+    assert_eq!(reopened.read_page(2).unwrap(), fill(9));
+    assert_eq!(reopened.page_count(), 3);
+    assert_eq!(reopened.header().change_counter, counter.wrapping_add(1));
+}
+
+#[test]
+fn two_commits_and_a_rollback() {
+    let (mut pager, db, wal_file) = wal_pager(3);
+    pager.write_page(2, fill(9)).unwrap();
+    pager.commit().unwrap();
+    pager.write_page(3, fill(7)).unwrap();
+    pager.rollback();
+    assert_eq!(wal_file.bytes().len() as u64, WAL_HEADER + 2 * FRAME);
+    assert_eq!(pager.read_page(3).unwrap(), fill(3));
+    pager.write_page(3, fill(8)).unwrap();
+    pager.commit().unwrap();
+
+    let mut reopened = reopen(&db, &wal_file);
+    assert_eq!(reopened.read_page(2).unwrap(), fill(9));
+    assert_eq!(reopened.read_page(3).unwrap(), fill(8));
+    assert_eq!(wal_file.bytes().len() as u64, WAL_HEADER + 4 * FRAME);
+}
+
+#[test]
+fn a_new_page_without_content_gets_a_frame() {
+    let (mut pager, db, wal_file) = wal_pager(3);
+    assert_eq!(pager.allocate_page().unwrap(), 4);
+    pager.commit().unwrap();
+    let mut reopened = reopen(&db, &wal_file);
+    assert_eq!(reopened.page_count(), 4);
+    assert_eq!(reopened.read_page(4).unwrap(), vec![0; PAGE as usize]);
+}
+
+#[test]
+fn a_failed_wal_commit_blocks_the_pager() {
+    let db = MemStorage::new(wal_database(3));
+    let mut pager = Pager::with_wal(
+        Box::new(db.clone()),
+        Box::new(MemStorage::default()),
+        Box::new(FailingWrites(MemStorage::default())),
+    )
+    .unwrap();
+    pager.write_page(2, fill(9)).unwrap();
+    let err = pager.commit().unwrap_err();
+    assert!(matches!(err, Error::Io(_)), "{err}");
+    let err = pager.read_page(2).unwrap_err();
+    assert!(matches!(err, Error::Io(_)), "{err}");
+    assert_eq!(db.bytes(), wal_database(3));
+}
+
+#[test]
+fn a_wal_commit_deletes_the_shm_file() {
+    let dir = std::env::temp_dir().join(format!("rsqlite-{}-wal-shm", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let shm = dir.join("a.db-shm");
+    std::fs::write(dir.join("a.db"), wal_database(3)).unwrap();
+    std::fs::write(&shm, b"x").unwrap();
+
+    let mut pager = Pager::open(dir.join("a.db")).unwrap();
+    pager.write_page(2, fill(9)).unwrap();
+    pager.commit().unwrap();
+    assert!(!shm.exists());
+    assert!(dir.join("a.db-wal").exists());
+
+    // No shm file now: the commit goes on.
+    pager.write_page(2, fill(8)).unwrap();
+    pager.commit().unwrap();
+
+    // A folder cannot be removed as a file, so the commit gives an error.
+    std::fs::create_dir(&shm).unwrap();
+    pager.write_page(2, fill(7)).unwrap();
+    let err = pager.commit().unwrap_err();
+    assert!(matches!(err, Error::Io(_)), "{err}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_database_with_mixed_versions_is_refused() {
+    for (write, read) in [(2, 1), (1, 2)] {
+        let mut header = Header::new(PAGE, 3);
+        (header.write_version, header.read_version) = (write, read);
+        let mut bytes = database(3);
+        bytes[..HEADER_SIZE].copy_from_slice(&header.to_bytes());
+        let mut pager = Pager::with_wal(
+            Box::new(MemStorage::new(bytes)),
+            Box::new(MemStorage::default()),
+            Box::new(MemStorage::default()),
+        )
+        .unwrap();
+        let err = pager.write_page(2, fill(9)).unwrap_err();
+        assert!(matches!(err, Error::Unsupported(_)), "{err}");
+    }
 }
