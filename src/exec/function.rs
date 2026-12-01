@@ -340,82 +340,56 @@ fn quote(value: &Value) -> Value {
     })
 }
 
-/// The text of a real for `quote`: fifteen significant digits, as `%!0.15g`
-/// writes them. When those do not read back as the same real, the text has
-/// seventeen digits in the exponent form instead (`3.0000000000000004e-01`).
+/// The text of a real for `quote`. The digits are the fifteen significant
+/// digits of the value when they read back as the same real, else seventeen.
+/// The layout is the fixed form for an exponent from -4 to 16, and the exponent
+/// form otherwise. A decimal point is always written (`1.0`,
+/// `1000000000000000.0`, `1.0e+100`).
 fn quote_real(real: f64) -> String {
     if real.is_infinite() {
         return if real < 0.0 { "-9.0e+999" } else { "9.0e+999" }.into();
     }
-    let short = quote_real_fifteen(real);
-    if short.parse::<f64>() == Ok(real) {
-        short
-    } else {
-        quote_real_seventeen(real)
-    }
-}
-
-/// A real with fifteen significant digits, as `%!0.15g` writes it: the
-/// exponent form when the exponent is below -4 or 15 or more, and a decimal
-/// point always (`1.0`, `1.0e+15`).
-fn quote_real_fifteen(real: f64) -> String {
     // As SQLite's printf: only a value below zero has a sign, so -0.0 is `0.0`.
     let sign = if real < 0.0 { "-" } else { "" };
     let magnitude = real.abs();
     if magnitude == 0.0 {
         return format!("{sign}0.0");
     }
-    let scientific = format!("{magnitude:.14e}");
-    let (mantissa, exponent) = scientific
-        .split_once('e')
-        .unwrap_or((scientific.as_str(), "0"));
+    let fifteen = format!("{magnitude:.14e}");
+    let text = if fifteen.parse::<f64>() == Ok(magnitude) {
+        fifteen
+    } else {
+        format!("{magnitude:.16e}")
+    };
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((text.as_str(), "0"));
     let exponent: i32 = exponent.parse().unwrap_or(0);
-    if !(-4..15).contains(&exponent) {
+    let all: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let digits = match all.trim_end_matches('0') {
+        "" => "0",
+        trimmed => trimmed,
+    };
+    if !(-4..17).contains(&exponent) {
+        let rest = if digits.len() > 1 { &digits[1..] } else { "0" };
         let sign_of_exponent = if exponent < 0 { '-' } else { '+' };
         return format!(
-            "{sign}{}e{sign_of_exponent}{:02}",
-            with_point(trim_zeros(mantissa)),
+            "{sign}{}.{rest}e{sign_of_exponent}{:02}",
+            &digits[..1],
             exponent.abs()
         );
     }
-    let decimals = (14 - exponent).max(0) as usize;
-    let fixed = format!("{:.*}", decimals, magnitude);
-    format!("{sign}{}", with_point(trim_zeros(&fixed)))
-}
-
-/// A real with seventeen significant digits in the exponent form, with the
-/// zeros after the point removed.
-fn quote_real_seventeen(real: f64) -> String {
-    let sign = if real < 0.0 { "-" } else { "" };
-    let scientific = format!("{:.16e}", real.abs());
-    let (mantissa, exponent) = scientific
-        .split_once('e')
-        .unwrap_or((scientific.as_str(), "0"));
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    let sign_of_exponent = if exponent < 0 { '-' } else { '+' };
-    format!(
-        "{sign}{}e{sign_of_exponent}{:02}",
-        with_point(trim_zeros(mantissa)),
-        exponent.abs()
-    )
-}
-
-/// Removes the zeros after a decimal point, and the point when no digit is left.
-fn trim_zeros(text: &str) -> &str {
-    if text.contains('.') {
-        text.trim_end_matches('0').trim_end_matches('.')
+    let fixed = if exponent < 0 {
+        format!("0.{}{digits}", "0".repeat((-exponent - 1) as usize))
     } else {
-        text
-    }
-}
-
-/// The text with a decimal point: `1` becomes `1.0`.
-fn with_point(text: &str) -> String {
-    if text.contains('.') {
-        text.to_string()
-    } else {
-        format!("{text}.0")
-    }
+        let point = exponent as usize + 1;
+        let mut padded = digits.to_string();
+        while padded.len() < point {
+            padded.push('0');
+        }
+        let (whole, fraction) = padded.split_at(point);
+        let fraction = if fraction.is_empty() { "0" } else { fraction };
+        format!("{whole}.{fraction}")
+    };
+    format!("{sign}{fixed}")
 }
 
 /// `round(x)` and `round(x, n)`: `x` with `n` decimals (0 to 30), halves
@@ -910,16 +884,23 @@ mod tests {
         assert_eq!(call("quote", vec![real(0.1)]).unwrap(), text("0.1"));
         assert_eq!(call("quote", vec![real(-0.0)]).unwrap(), text("0.0"));
         assert_eq!(call("quote", vec![real(-0.5)]).unwrap(), text("-0.5"));
-        assert_eq!(call("quote", vec![real(1e15)]).unwrap(), text("1.0e+15"));
+        assert_eq!(
+            call("quote", vec![real(1e15)]).unwrap(),
+            text("1000000000000000.0")
+        );
         assert_eq!(call("quote", vec![real(1e100)]).unwrap(), text("1.0e+100"));
+        assert_eq!(
+            call("quote", vec![real(9223372036854775808.0)]).unwrap(),
+            text("9.2233720368547758e+18")
+        );
         // Fifteen digits do not read back: seventeen digits, exponent form.
         assert_eq!(
             call("quote", vec![real(0.1 + 0.2)]).unwrap(),
-            text("3.0000000000000004e-01")
+            text("0.30000000000000004")
         );
         assert_eq!(
             call("quote", vec![real("123456789.123456789".parse().unwrap())]).unwrap(),
-            text("1.2345678912345679e+08")
+            text("123456789.12345679")
         );
     }
 
