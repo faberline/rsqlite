@@ -99,6 +99,9 @@ fn rename_table_in_sql_replaces_the_name_token() {
         renamed("CREATE TABLE IF NOT EXISTS t(x)", "u"),
         "CREATE TABLE IF NOT EXISTS \"u\"(x)"
     );
-    let error = rename_table_in_sql("SELECT 1", "u").unwrap_err();
-    assert!(matches!(error, Error::Corrupt(_)), "{error:?}");
+    // No name token after the keyword, and a symbol where the name should be.
+    for sql in ["SELECT 1", "CREATE TABLE", "CREATE TABLE (x)"] {
+        let error = rename_table_in_sql(sql, "u").unwrap_err();
+        assert!(matches!(error, Error::Corrupt(_)), "{sql}: {error:?}");
+    }
 }

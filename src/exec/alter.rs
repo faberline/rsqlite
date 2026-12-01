@@ -57,16 +57,12 @@ pub(crate) fn run_alter_table(pager: &mut Pager, alter: &AlterTable) -> Result<(
 
     let text = |text: &str| Value::Text(text.to_string());
     let mut rows = Vec::new();
-    let table_sql = match &table.sql {
-        Some(sql) => Value::Text(rename_table_in_sql(sql, new_name)?),
-        None => Value::Null,
-    };
     let table_row = [
         text("table"),
         text(new_name),
         text(new_name),
         Value::Integer(i64::from(table.root_page)),
-        table_sql,
+        renamed_sql(table.sql.as_deref(), new_name)?,
     ];
     rows.push((table.rowid, table_row));
 
@@ -74,27 +70,18 @@ pub(crate) fn run_alter_table(pager: &mut Pager, alter: &AlterTable) -> Result<(
         .iter()
         .filter(|e| e.kind == ObjectKind::Index && e.table_name.eq_ignore_ascii_case(&table.name));
     for index in indexes {
-        // An automatic index is named after its table: `sqlite_autoindex_<table>_<n>`.
+        // An automatic index (no SQL text) is named after its table: `sqlite_autoindex_<table>_<n>`.
         let prefix = format!("sqlite_autoindex_{}_", table.name);
-        let (index_name, index_sql) = match &index.sql {
-            Some(sql) => (
-                index.name.clone(),
-                Value::Text(rename_table_in_sql(sql, new_name)?),
-            ),
-            None => {
-                let name = match index.name.strip_prefix(&prefix) {
-                    Some(rest) => format!("sqlite_autoindex_{new_name}_{rest}"),
-                    None => index.name.clone(),
-                };
-                (name, Value::Null)
-            }
+        let index_name = match index.name.strip_prefix(&prefix) {
+            Some(rest) if index.sql.is_none() => format!("sqlite_autoindex_{new_name}_{rest}"),
+            _ => index.name.clone(),
         };
         let row = [
             text("index"),
             text(&index_name),
             text(new_name),
             Value::Integer(i64::from(index.root_page)),
-            index_sql,
+            renamed_sql(index.sql.as_deref(), new_name)?,
         ];
         rows.push((index.rowid, row));
     }
@@ -105,4 +92,13 @@ pub(crate) fn run_alter_table(pager: &mut Pager, alter: &AlterTable) -> Result<(
         insert_row(pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row))?;
     }
     pager.change_schema_cookie()
+}
+
+/// The SQL text of a schema row with the new table name. An automatic index
+/// has no SQL text, so its value is NULL.
+fn renamed_sql(sql: Option<&str>, new_name: &str) -> Result<Value> {
+    let renamed = sql
+        .map(|sql| rename_table_in_sql(sql, new_name))
+        .transpose()?;
+    Ok(renamed.map_or(Value::Null, Value::Text))
 }
