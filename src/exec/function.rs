@@ -362,9 +362,36 @@ fn round(args: &[Value]) -> Value {
 }
 
 /// `x` with `n` decimals (`n` above 0). The rounding is of the exact binary
-/// value, as the reference version does it: `round(2.675, 2)` is 2.67.
+/// value, with halves going away from zero: `round(2.675, 2)` is 2.67 and
+/// `round(0.125, 2)` is 0.13, as in the reference version.
 fn round_decimals(x: f64, n: usize) -> f64 {
-    format!("{x:.n$}").parse().unwrap_or(x)
+    // A double has at most 1074 decimal digits after the point, so this is exact.
+    let text = format!("{:.1100}", x.abs());
+    let (int_part, frac) = text.split_once('.').unwrap_or((text.as_str(), ""));
+    let mut digits: Vec<u8> = int_part.bytes().chain(frac.bytes().take(n)).collect();
+    if frac.as_bytes().get(n).is_some_and(|digit| *digit >= b'5') {
+        let mut carry = true;
+        for digit in digits.iter_mut().rev() {
+            if *digit == b'9' {
+                *digit = b'0';
+            } else {
+                *digit += 1;
+                carry = false;
+                break;
+            }
+        }
+        if carry {
+            digits.insert(0, b'1');
+        }
+    }
+    let rounded: f64 = format!("{}e-{n}", String::from_utf8_lossy(&digits))
+        .parse()
+        .unwrap_or(x.abs());
+    if x < 0.0 {
+        -rounded
+    } else {
+        rounded
+    }
 }
 
 /// `unicode`: the code point of the first character. NULL or an empty text
@@ -804,6 +831,10 @@ mod tests {
         assert_eq!(
             call("round", vec![Value::Real(2.675), int(2)]).unwrap(),
             Value::Real(2.67)
+        );
+        assert_eq!(
+            call("round", vec![Value::Real(0.125), int(2)]).unwrap(),
+            Value::Real(0.13)
         );
         assert_eq!(call("round", vec![Value::Null]).unwrap(), Value::Null);
         assert_eq!(
