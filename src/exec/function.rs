@@ -364,10 +364,8 @@ fn quote_real(real: f64) -> String {
     let (mantissa, exponent) = text.split_once('e').unwrap_or((text.as_str(), "0"));
     let exponent: i32 = exponent.parse().unwrap_or(0);
     let all: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let digits = match all.trim_end_matches('0') {
-        "" => "0",
-        trimmed => trimmed,
-    };
+    // A non-zero value starts with a non-zero digit, so some digit is left.
+    let digits = all.trim_end_matches('0');
     if !(-4..17).contains(&exponent) {
         let rest = if digits.len() > 1 { &digits[1..] } else { "0" };
         let sign_of_exponent = if exponent < 0 { '-' } else { '+' };
@@ -876,6 +874,42 @@ mod tests {
         assert_eq!(call("quote", vec![text("a'b")]).unwrap(), text("'a''b'"));
         assert_eq!(call("quote", vec![blob(&[0xab])]).unwrap(), text("X'AB'"));
         assert_eq!(call("quote", vec![int(5)]).unwrap(), text("5"));
+    }
+
+    #[test]
+    fn quote_of_an_infinite_or_a_tiny_real_uses_the_exponent_form() {
+        assert_eq!(
+            call("quote", vec![real(f64::INFINITY)]).unwrap(),
+            text("9.0e+999")
+        );
+        assert_eq!(
+            call("quote", vec![real(f64::NEG_INFINITY)]).unwrap(),
+            text("-9.0e+999")
+        );
+        assert_eq!(call("quote", vec![real(1e-5)]).unwrap(), text("1.0e-05"));
+        assert_eq!(call("quote", vec![real(-1e-5)]).unwrap(), text("-1.0e-05"));
+    }
+
+    #[test]
+    fn round_keeps_zero_and_infinity_and_rounds_a_tiny_value_to_zero() {
+        assert_eq!(call("round", vec![real(0.0), int(2)]).unwrap(), real(0.0));
+        assert_eq!(
+            call("round", vec![real(f64::INFINITY), int(2)]).unwrap(),
+            real(f64::INFINITY)
+        );
+        assert_eq!(
+            call("round", vec![real(0.0001), int(2)]).unwrap(),
+            real(0.0)
+        );
+        // Thirty decimals of 0.1 are all the digits there are: nothing to round.
+        assert_eq!(call("round", vec![real(0.1), int(30)]).unwrap(), real(0.1));
+        let negative = call("round", vec![real(-0.0001), int(2)]).unwrap();
+        assert!(matches!(negative, Value::Real(r) if r == 0.0 && r.is_sign_negative()));
+    }
+
+    #[test]
+    fn zeroblob_above_the_limit_is_an_error() {
+        assert!(call("zeroblob", vec![int(2_000_000_000)]).is_err());
     }
 
     #[test]
