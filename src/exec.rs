@@ -1,6 +1,7 @@
 //! The executor: it runs a parsed statement on a database.
 
 mod aggregate;
+mod alter;
 mod arith;
 mod cast;
 mod change;
@@ -18,6 +19,7 @@ mod select;
 mod table;
 mod vacuum;
 
+pub(crate) use alter::run_alter_table;
 pub(crate) use change::{run_delete, run_update};
 pub(crate) use compare::number_to_text;
 pub(crate) use compare::{compare_values, convert_for_affinity};

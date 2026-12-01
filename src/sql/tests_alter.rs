@@ -75,3 +75,30 @@ fn alter_table_with_missing_words_is_a_syntax_error() {
         syntax(sql);
     }
 }
+
+#[test]
+fn rename_table_in_sql_replaces_the_name_token() {
+    let renamed = |sql: &str, new_name: &str| rename_table_in_sql(sql, new_name).unwrap();
+    assert_eq!(
+        renamed("CREATE TABLE Foo(a INTEGER PRIMARY KEY, b)", "Bar"),
+        "CREATE TABLE \"Bar\"(a INTEGER PRIMARY KEY, b)"
+    );
+    assert_eq!(
+        renamed("CREATE INDEX i ON Foo (b)", "Bar"),
+        "CREATE INDEX i ON \"Bar\" (b)"
+    );
+    assert_eq!(
+        renamed("CREATE UNIQUE INDEX i ON t(a)", "u"),
+        "CREATE UNIQUE INDEX i ON \"u\"(a)"
+    );
+    assert_eq!(
+        renamed("CREATE TABLE \"a b\"(x)", "c\"d"),
+        "CREATE TABLE \"c\"\"d\"(x)"
+    );
+    assert_eq!(
+        renamed("CREATE TABLE IF NOT EXISTS t(x)", "u"),
+        "CREATE TABLE IF NOT EXISTS \"u\"(x)"
+    );
+    let error = rename_table_in_sql("SELECT 1", "u").unwrap_err();
+    assert!(matches!(error, Error::Corrupt(_)), "{error:?}");
+}

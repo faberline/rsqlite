@@ -240,7 +240,7 @@ fn each_unsupported_statement_says_so() {
         "CREATE TABLE n(a DEFAULT (1 + 1))",
         "CREATE TABLE n(a COLLATE NOCASE)",
         "DROP VIEW v",
-        "ALTER TABLE plain RENAME TO p",
+        "ALTER TABLE plain ADD COLUMN x",
         "INSERT INTO plain SELECT 1, 2, 3",
         "INSERT OR REPLACE INTO plain VALUES (1, 2, 3)",
         "REPLACE INTO plain VALUES (1, 2, 3)",

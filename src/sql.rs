@@ -20,6 +20,7 @@ mod tests_errors;
 #[cfg(test)]
 mod tests_index;
 
+pub(crate) use alter::rename_table_in_sql;
 pub use ast::{
     Affinity, AggregateFunc, AlterAction, AlterTable, BinaryOp, ColumnDef, ColumnDefault,
     CompareOp, CreateIndex, CreateTable, Delete, DropIndex, DropTable, Expr, FromClause, Insert,
