@@ -47,9 +47,11 @@ impl Parser<'_> {
             self.expect_keyword("NOT")?;
             self.expect_keyword("EXISTS")?;
         }
-        let name_at = self.at;
+        let name = self.schema_table_name(true)?;
+        // The stored SQL text starts at the table name, not at a schema name.
+        let name_at = self.at - 1;
         let mut table = CreateTable {
-            name: self.table_name()?,
+            name,
             if_not_exists,
             columns: Vec::new(),
             rowid_alias: None,

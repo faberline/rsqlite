@@ -24,6 +24,7 @@ mod pattern;
 mod predicate;
 mod reference;
 mod schema;
+mod schema_name;
 mod select;
 mod wal_read;
 mod wal_write;

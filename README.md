@@ -111,6 +111,8 @@ A statement text can have more than one statement, with `;` between them.
   `Database::execute_with`. The numbers start at 1 in each statement. A
   parameter with no value is NULL. A parameter in `CREATE TABLE` is not
   supported.
+- A table name may start with the schema name `main` (not case sensitive).
+  Another schema name gives an error.
 - Error messages for a table or column that does not exist, a syntax error,
   a `NOT NULL` or rowid conflict, and a wrong use of a transaction are the
   messages of the reference version.
@@ -131,7 +133,7 @@ for each line. The number is the issue that adds the feature.
 - Writing to the write-ahead log, checkpoints and `PRAGMA`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
 - `VACUUM` ([#31](https://github.com/faberline/rsqlite/issues/31)).
-- `ALTER TABLE`, a schema name before a table name (`main.t`),
+- `ALTER TABLE`, the schema name `temp` before a table name,
   `AUTOINCREMENT`, `CREATE TEMP TABLE` and `STRICT`
   ([#34](https://github.com/faberline/rsqlite/issues/34)).
 - Subqueries, `UNION` and the other compound operators, `WITH`, views,

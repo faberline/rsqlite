@@ -106,7 +106,7 @@ fn features_that_are_not_supported() {
         ),
         ("SELECT * FROM a JOIN b USING (a)", "JOIN ... USING"),
         ("SELECT * FROM (SELECT 1)", "a subquery in FROM"),
-        ("SELECT * FROM main.t", "a schema name before a table name"),
+        ("SELECT * FROM temp.t", "a schema name before a table name"),
         ("SELECT a FROM t GROUP BY a", "GROUP BY and HAVING"),
         ("SELECT a FROM t HAVING a", "GROUP BY and HAVING"),
         ("SELECT a FROM t WINDOW w AS ()", "a window definition"),
@@ -308,7 +308,7 @@ fn statements_that_are_not_supported() {
         "CREATE TABLE with AS SELECT"
     );
     assert_eq!(
-        unsupported("CREATE TABLE main.t(a)"),
+        unsupported("CREATE TABLE temp.t(a)"),
         "a schema name before a table name"
     );
 }

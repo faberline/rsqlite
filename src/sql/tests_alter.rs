@@ -36,6 +36,10 @@ fn alter_table_rename_is_parsed() {
         parse("alter table t rename to u;").unwrap(),
         rename("t", "u")
     );
+    assert_eq!(
+        parse("ALTER TABLE main.t RENAME TO u").unwrap(),
+        rename("t", "u")
+    );
 }
 
 #[test]
@@ -45,7 +49,6 @@ fn other_forms_of_alter_table_are_unsupported() {
         "ALTER TABLE t RENAME COLUMN a TO b",
         "ALTER TABLE t DROP COLUMN a",
         "ALTER TABLE t RENAME TO main.u",
-        "ALTER TABLE main.t RENAME TO u",
     ] {
         assert_eq!(
             unsupported(sql),
