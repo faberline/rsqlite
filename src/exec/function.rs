@@ -430,22 +430,22 @@ fn extreme(args: &[Value], largest: bool) -> Value {
     if any_null(args) {
         return Value::Null;
     }
-    let Some((first, rest)) = args.split_first() else {
-        return Value::Null;
-    };
-    let mut best = first;
-    for arg in rest {
-        let ordering = compare_values(arg, best);
-        let replace = if largest {
-            ordering == Ordering::Greater
-        } else {
-            ordering == Ordering::Less
-        };
-        if replace {
-            best = arg;
-        }
-    }
-    best.clone()
+    args.iter()
+        .cloned()
+        .reduce(|best, arg| {
+            let ordering = compare_values(&arg, &best);
+            let replace = if largest {
+                ordering == Ordering::Greater
+            } else {
+                ordering == Ordering::Less
+            };
+            if replace {
+                arg
+            } else {
+                best
+            }
+        })
+        .unwrap_or(Value::Null)
 }
 
 #[cfg(test)]
@@ -835,6 +835,18 @@ mod tests {
         assert_eq!(
             call("round", vec![Value::Real(0.125), int(2)]).unwrap(),
             Value::Real(0.13)
+        );
+        assert_eq!(
+            call("round", vec![Value::Real(-0.125), int(2)]).unwrap(),
+            Value::Real(-0.13)
+        );
+        assert_eq!(
+            call("round", vec![Value::Real(9.999), int(2)]).unwrap(),
+            Value::Real(10.0)
+        );
+        assert_eq!(
+            call("round", vec![Value::Real(1e300), int(2)]).unwrap(),
+            Value::Real(1e300)
         );
         assert_eq!(call("round", vec![Value::Null]).unwrap(), Value::Null);
         assert_eq!(

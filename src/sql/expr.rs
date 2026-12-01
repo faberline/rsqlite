@@ -19,9 +19,6 @@ const OTHER_EXPRESSIONS: [&str; 4] = [
     "CURRENT_DATE",
     "CURRENT_TIMESTAMP",
 ];
-/// Functions that are not supported yet. A call of one of them gives the
-/// error "unsupported", as the other calls did before the scalar functions.
-const LATER_FUNCTIONS: [&str; 1] = ["group_concat"];
 
 fn compare(op: CompareOp, left: Expr, right: Expr) -> Expr {
     Expr::Compare(op, Box::new(left), Box::new(right))
@@ -491,9 +488,6 @@ impl Parser<'_> {
                 return self.aggregate_call(func);
             }
             let lower = name.to_ascii_lowercase();
-            if LATER_FUNCTIONS.contains(&lower.as_str()) {
-                return Err(unsupported(&format!("the function {name}()")));
-            }
             let Some((least, most)) = function::arity(&lower) else {
                 return Err(Error::Sql(format!("no such function: {name}")));
             };
