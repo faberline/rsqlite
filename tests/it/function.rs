@@ -325,16 +325,16 @@ fn char_matches_the_reference() {
     let dir = TempDir::new("function-char");
     let db = dir.file("a.db");
     reference::exec(&db, "CREATE TABLE z(a)").unwrap();
+    // The reference prints text only up to its first NUL, so results that may
+    // hold a NUL are compared as hex.
     let mut queries = vec![
         "SELECT char()".to_string(),
         "SELECT char(72, 105)".to_string(),
-        "SELECT char(65, NULL, 66)".to_string(),
+        "SELECT hex(char(65, NULL, 66))".to_string(),
     ];
     for n in [
         "0", "65", "233", "1114111", "1114112", "-1", "NULL", "1.5", "'66'", "'abc'",
     ] {
-        queries.push(format!("SELECT char({n})"));
-        // `hex` shows a NUL and U+FFFD, which the text output may hide.
         queries.push(format!("SELECT hex(char({n}))"));
     }
     assert_eq!(same_all(&db, &queries), queries.len());
@@ -410,7 +410,7 @@ fn new_functions_over_columns_match_the_reference() {
         &twins.ours,
         &[
             "SELECT id, hex(tx), hex(b), quote(tx), quote(b), quote(r), round(r, 2), \
-             unicode(tx), char(i), zeroblob(i), min(i, id), max(r, i, id) FROM t ORDER BY id",
+             unicode(tx), hex(char(i)), hex(zeroblob(i)), min(i, id), max(r, i, id) FROM t ORDER BY id",
             // One argument is still an aggregate.
             "SELECT min(i), max(i) FROM t",
             "SELECT id FROM t WHERE min(i, id) = 0 ORDER BY id",

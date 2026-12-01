@@ -356,57 +356,15 @@ fn round(args: &[Value]) -> Value {
             -((-x + 0.5).floor())
         }
     } else {
-        round_half_up(x, n as usize)
+        round_decimals(x, n as usize)
     };
     Value::Real(rounded)
 }
 
-/// `x` with `n` decimals (`n` above 0). SQLite prints about 15 significant
-/// digits and rounds half up on the decimal digits. This works on those
-/// digits, so `round(2.675, 2)` is 2.68 as in the reference.
-fn round_half_up(x: f64, n: usize) -> f64 {
-    let text = format!("{:.14e}", x.abs());
-    let (mantissa, exponent) = text.split_once('e').unwrap_or((text.as_str(), "0"));
-    let exponent: i64 = exponent.parse().unwrap_or(0);
-    // Fifteen digits; the first one has the place value 10^exponent.
-    let digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();
-    // The number of leading digits that stay: those with a place of 10^-n or more.
-    let keep = exponent + 1 + n as i64;
-    if keep < 0 {
-        return 0.0;
-    }
-    let keep = keep as usize;
-    let mut kept: Vec<u8> = digits.iter().take(keep).copied().collect();
-    kept.resize(keep, b'0');
-    let round_up = digits.get(keep).is_some_and(|digit| *digit >= b'5');
-    if round_up {
-        let mut carry = true;
-        for digit in kept.iter_mut().rev() {
-            if !carry {
-                break;
-            }
-            if *digit == b'9' {
-                *digit = b'0';
-            } else {
-                *digit += 1;
-                carry = false;
-            }
-        }
-        if carry {
-            kept.insert(0, b'1');
-        }
-    }
-    let integer = if kept.is_empty() {
-        "0".to_string()
-    } else {
-        String::from_utf8_lossy(&kept).into_owned()
-    };
-    let rounded: f64 = format!("{integer}e-{n}").parse().unwrap_or(x.abs());
-    if x < 0.0 {
-        -rounded
-    } else {
-        rounded
-    }
+/// `x` with `n` decimals (`n` above 0). The rounding is of the exact binary
+/// value, as the reference version does it: `round(2.675, 2)` is 2.67.
+fn round_decimals(x: f64, n: usize) -> f64 {
+    format!("{x:.n$}").parse().unwrap_or(x)
 }
 
 /// `unicode`: the code point of the first character. NULL or an empty text
@@ -433,11 +391,8 @@ fn char_function(args: &[Value]) -> Value {
     )
 }
 
-/// `zeroblob(n)`: a blob of `n` zero bytes. `n` below 0 gives an empty blob.
+/// `zeroblob(n)`: a blob of `n` zero bytes. `n` below 0 and NULL give an empty blob.
 fn zeroblob(value: &Value) -> Value {
-    if *value == Value::Null {
-        return Value::Null;
-    }
     let n = cut_to_integer(value).max(0);
     Value::Blob(vec![0; n as usize])
 }
@@ -848,7 +803,7 @@ mod tests {
         );
         assert_eq!(
             call("round", vec![Value::Real(2.675), int(2)]).unwrap(),
-            Value::Real(2.68)
+            Value::Real(2.67)
         );
         assert_eq!(call("round", vec![Value::Null]).unwrap(), Value::Null);
         assert_eq!(
@@ -882,7 +837,10 @@ mod tests {
             call("zeroblob", vec![int(-1)]).unwrap(),
             Value::Blob(vec![])
         );
-        assert_eq!(call("zeroblob", vec![Value::Null]).unwrap(), Value::Null);
+        assert_eq!(
+            call("zeroblob", vec![Value::Null]).unwrap(),
+            Value::Blob(vec![])
+        );
     }
 
     #[test]
