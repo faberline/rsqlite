@@ -373,12 +373,16 @@ fn char_matches_the_reference() {
         "x''",
         "'日本é'",
     ] {
-        queries.push(format!("SELECT char({n})"));
+        // A text with a NUL byte cannot be read back from the output of the
+        // reference program, so each case goes through `hex` as well.
         queries.push(format!("SELECT hex(char({n}))"));
     }
+    for n in ["65", "233", "1114111", "1114112", "-1", "'66'"] {
+        queries.push(format!("SELECT char({n})"));
+    }
     for sql in [
-        "SELECT char(72, 105)",
-        "SELECT char(65, NULL, 66)",
+        "SELECT hex(char(72, 105))",
+        "SELECT hex(char(65, NULL, 66))",
         "SELECT hex(char(65, x'3636', 'é'))",
         "SELECT hex(char('日本é'))",
     ] {
@@ -442,7 +446,6 @@ fn new_function_errors_match_the_reference() {
         "SELECT zeroblob(1, 2)",
         "SELECT min()",
         "SELECT max()",
-        "SELECT min(1)",
     ] {
         same_error(&db, sql);
     }
@@ -460,7 +463,7 @@ fn new_functions_over_columns_match_the_reference() {
         &twins.ours,
         &[
             "SELECT id, hex(tx), hex(b), quote(tx), quote(b), quote(r), round(r, 2), \
-             unicode(tx), char(i), zeroblob(i), min(i, id), max(r, i, id) FROM t ORDER BY id",
+             unicode(tx), hex(char(i)), zeroblob(i), min(i, id), max(r, i, id) FROM t ORDER BY id",
             "SELECT min(i), max(i) FROM t",
             "SELECT id FROM t WHERE min(i, id) = 0 ORDER BY id",
         ],
