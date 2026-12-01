@@ -1,5 +1,6 @@
 //! The SQL text: the tokenizer, the syntax tree and the parser.
 
+mod alter;
 mod ast;
 mod create;
 mod expr;
@@ -11,6 +12,8 @@ mod token;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_alter;
+#[cfg(test)]
 mod tests_create;
 #[cfg(test)]
 mod tests_errors;
@@ -18,8 +21,8 @@ mod tests_errors;
 mod tests_index;
 
 pub use ast::{
-    Affinity, AggregateFunc, BinaryOp, ColumnDef, ColumnDefault, CompareOp, CreateIndex,
-    CreateTable, Delete, DropIndex, DropTable, Expr, FromClause, Insert, Join, JoinKind, OrderTerm,
-    PatternOp, ResultColumn, Select, Statement, TableRef, Update,
+    Affinity, AggregateFunc, AlterAction, AlterTable, BinaryOp, ColumnDef, ColumnDefault,
+    CompareOp, CreateIndex, CreateTable, Delete, DropIndex, DropTable, Expr, FromClause, Insert,
+    Join, JoinKind, OrderTerm, PatternOp, ResultColumn, Select, Statement, TableRef, Update,
 };
 pub use parser::{parse, parse_statement, parse_statement_with};
