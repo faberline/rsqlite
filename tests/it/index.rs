@@ -5,7 +5,7 @@
 //! query gives the same rows in the file of rsqlite and in the file that the
 //! reference program changed with the same statements.
 
-use crate::differential::same_error;
+use crate::differential::{same, same_all, same_error};
 use crate::reference::{self, TempDir, Val};
 use rsqlite::Database;
 
@@ -295,4 +295,110 @@ fn a_missing_key_column_is_the_same_error() {
     }
     let rows = reference::query(&db, "SELECT count(*) FROM sqlite_schema").unwrap();
     assert_eq!(rows, [[Val::Int(0)]]);
+}
+
+/// The text value of `n` in column `a` of `SETUP`: `printf('%0300d', n)`, as
+/// a literal, so that the equality is a key of the lookup.
+fn key(n: u32) -> String {
+    format!("'{n:0>300}'")
+}
+
+#[test]
+fn a_lookup_reads_few_pages() {
+    let dir = TempDir::new("lookup-pages");
+    let db = dir.file("a.db");
+    reference::exec(&db, SETUP).unwrap();
+    Database::open(&db)
+        .unwrap()
+        .query("CREATE INDEX t_a ON t(a)")
+        .unwrap();
+    let mut database = Database::open(&db).unwrap();
+    let before = database.pages_read();
+    database
+        .query(&format!("SELECT b FROM t WHERE a = {}", key(7)))
+        .unwrap();
+    let lookup = database.pages_read() - before;
+    let before = database.pages_read();
+    database.query("SELECT count(*) FROM t").unwrap();
+    let scan = database.pages_read() - before;
+    assert!(
+        lookup * 20 < scan,
+        "a lookup read {lookup} pages, a scan {scan}"
+    );
+    same(
+        &db,
+        &[&format!("SELECT b FROM t WHERE a = {} ORDER BY b", key(7))],
+    );
+}
+
+#[test]
+fn lookups_give_the_reference_rows() {
+    let dir = TempDir::new("lookup-rows");
+    let db = dir.file("a.db");
+    reference::exec(
+        &db,
+        &format!("{SETUP} CREATE INDEX t_a ON t(a); CREATE INDEX t_b ON t(b); CREATE INDEX t_ab ON t(b, a);"),
+    )
+    .unwrap();
+    let queries = [
+        format!("SELECT b FROM t WHERE a = {} ORDER BY b", key(7)),
+        "SELECT b FROM t WHERE b = 5 ORDER BY b".to_string(),
+        "SELECT a FROM t WHERE b = '5' ORDER BY a".to_string(),
+        "SELECT count(*) FROM t WHERE b = 5.0".to_string(),
+        format!("SELECT b FROM t WHERE a = {} AND b > 0 ORDER BY b", key(7)),
+        "SELECT b FROM t WHERE a IS NULL ORDER BY b".to_string(),
+        "SELECT b FROM t WHERE a = NULL".to_string(),
+        "SELECT b FROM t WHERE a = 'nope'".to_string(),
+        format!("SELECT * FROM t WHERE a = {} ORDER BY b LIMIT 1", key(2999)),
+    ];
+    same_all(&db, &queries);
+}
+
+#[test]
+fn an_integer_column_converts_the_probe() {
+    let dir = TempDir::new("lookup-affinity");
+    let db = dir.file("a.db");
+    reference::exec(
+        &db,
+        "CREATE TABLE u(x INTEGER, y);
+         INSERT INTO u VALUES (3, 1), ('3', 2), (3.0, 3), ('abc', 4), (4, 5), (NULL, 6);
+         CREATE INDEX u_x ON u(x);",
+    )
+    .unwrap();
+    let queries = [
+        "SELECT y FROM u WHERE x = 3 ORDER BY y",
+        "SELECT y FROM u WHERE x = '3' ORDER BY y",
+        "SELECT y FROM u WHERE x = 3.0 ORDER BY y",
+        "SELECT y FROM u WHERE x = 'abc' ORDER BY y",
+    ];
+    same(&db, &queries);
+}
+
+#[test]
+fn the_lookup_sees_the_rows_that_rsqlite_changed() {
+    let dir = TempDir::new("lookup-changes");
+    let db = dir.file("a.db");
+    reference::exec(
+        &db,
+        &format!("{SETUP} CREATE INDEX t_a ON t(a); CREATE UNIQUE INDEX t_b ON t(b);"),
+    )
+    .unwrap();
+    Database::open(&db)
+        .unwrap()
+        .query(&format!(
+            "INSERT INTO t VALUES ({}, 5000);
+             UPDATE t SET a = {} WHERE b = 8;
+             DELETE FROM t WHERE b = 9;",
+            key(7),
+            key(8)
+        ))
+        .unwrap();
+    let queries = [
+        format!("SELECT b FROM t WHERE a = {} ORDER BY b", key(7)),
+        format!("SELECT b FROM t WHERE a = {} ORDER BY b", key(8)),
+        "SELECT b FROM t WHERE b = 9 ORDER BY b".to_string(),
+    ];
+    same_all(&db, &queries);
+    let result = reference::query(&db, "PRAGMA integrity_check").unwrap();
+    assert_eq!(result, [[Val::Text("ok".into())]]);
 }
