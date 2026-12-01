@@ -45,6 +45,11 @@ impl Database {
         })
     }
 
+    /// The number of page reads so far. A test uses the difference of two values to measure a query.
+    pub fn pages_read(&self) -> u64 {
+        self.pager.pages_read()
+    }
+
     /// Run the statements in `sql` and give the rows of the last `SELECT`.
     ///
     /// The result has no columns and no rows when `sql` has no `SELECT`.

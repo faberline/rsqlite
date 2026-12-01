@@ -74,6 +74,39 @@ impl TableCursor {
         Ok(())
     }
 
+    /// Put the cursor before the first row whose rowid is `>= rowid`. The
+    /// next `next_row` call gives that row, or `None` when there is none.
+    pub fn seek(&mut self, pager: &mut Pager, rowid: i64) -> Result<()> {
+        self.started = true;
+        self.stack.clear();
+        let mut number = self.root;
+        loop {
+            self.push(pager, number)?;
+            let frame = self.stack.last_mut().expect("the frame was pushed");
+            match &frame.page {
+                TablePage::Leaf(cells) => {
+                    frame.next = cells
+                        .iter()
+                        .position(|cell| cell.rowid >= rowid)
+                        .unwrap_or(cells.len());
+                    return Ok(());
+                }
+                TablePage::Interior { cells, right_child } => {
+                    match cells.iter().position(|cell| cell.key >= rowid) {
+                        Some(i) => {
+                            frame.next = i + 1;
+                            number = cells[i].left_child;
+                        }
+                        None => {
+                            frame.next = cells.len() + 1;
+                            number = *right_child;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// The next row: its rowid and its payload. `None` after the last row.
     pub fn next_row(&mut self, pager: &mut Pager) -> Result<Option<(i64, Vec<u8>)>> {
         if !self.started {
@@ -289,5 +322,66 @@ mod tests {
         let mut pager = pager(vec![overflow_page(0, 0)]);
         let err = rows(&mut pager, 2).unwrap_err();
         assert!(err.to_string().contains("invalid page type"), "{err}");
+    }
+
+    /// The rowids that a seek and the rows after it give.
+    fn from_seek(pager: &mut Pager, root: u32, rowid: i64) -> Result<Option<i64>> {
+        let mut cursor = TableCursor::new(root);
+        cursor.seek(pager, rowid)?;
+        Ok(cursor.next_row(pager)?.map(|(rowid, _)| rowid))
+    }
+
+    #[test]
+    fn seek_finds_the_first_row_not_less() {
+        // The tree of `a_tree_of_three_levels_is_read_in_order`: rows 1 to 8.
+        let mut pager = pager(vec![
+            encode(interior(&[(3, 4)], 4), 2),
+            encode(interior(&[(5, 2)], 6), 3),
+            encode(interior(&[(7, 6)], 8), 4),
+            encode(leaf(&[1, 2]), 5),
+            encode(leaf(&[3, 4]), 6),
+            encode(leaf(&[5, 6]), 7),
+            encode(leaf(&[7, 8]), 8),
+        ]);
+        let cases = [
+            (0, Some(1)), // less than every row
+            (1, Some(1)),
+            (2, Some(2)), // equal to an interior key
+            (3, Some(3)),
+            (4, Some(4)), // equal to an interior key
+            (5, Some(5)), // between two keys
+            (6, Some(6)), // equal to an interior key
+            (8, Some(8)),
+            (9, None), // larger than every row
+        ];
+        for (seek, want) in cases {
+            assert_eq!(from_seek(&mut pager, 2, seek).unwrap(), want, "seek {seek}");
+        }
+        // The rows after a seek continue in order to the last row.
+        let mut cursor = TableCursor::new(2);
+        cursor.seek(&mut pager, 5).unwrap();
+        let mut rest = Vec::new();
+        while let Some((rowid, _)) = cursor.next_row(&mut pager).unwrap() {
+            rest.push(rowid);
+        }
+        assert_eq!(rest, vec![5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn seek_in_a_gap_of_a_leaf() {
+        let mut pager = pager(vec![encode(leaf(&[1, 3, 5]), 2)]);
+        assert_eq!(from_seek(&mut pager, 2, 2).unwrap(), Some(3));
+        assert_eq!(from_seek(&mut pager, 2, 4).unwrap(), Some(5));
+        assert_eq!(from_seek(&mut pager, 2, 6).unwrap(), None);
+    }
+
+    #[test]
+    fn seek_in_a_cycle_is_corrupt() {
+        let mut pager = pager(vec![
+            encode(interior(&[(3, 4)], 3), 2),
+            encode(interior(&[(2, 4)], 2), 3),
+        ]);
+        let err = from_seek(&mut pager, 2, 0).unwrap_err();
+        assert!(err.to_string().contains("a cycle of pages"), "{err}");
     }
 }

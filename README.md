@@ -51,6 +51,7 @@ A statement text can have more than one statement, with `;` between them.
   - Result columns: `*`, column names, constants, expressions with the operators below, the rowid names `rowid`,
     `_rowid_` and `oid`, and another name for a result column (`AS`).
   - `SELECT` without `FROM`, for constants.
+  - One table: `WHERE col = literal` (or such a term inside `AND`) on the first column of an index reads only the matching rows through the index.
   - The aggregate functions `count`, `sum`, `total`, `avg`, `min`, `max` and
     `group_concat` with one argument (`group_concat` also with a separator),
     or `count(*)`, and without `GROUP BY`. `DISTINCT` is allowed before the
@@ -122,8 +123,7 @@ the feature, and changes nothing. The test
 for each line. The number is the issue that adds the feature.
 
 - Indexes: `WITHOUT ROWID`, a descending index column, `COLLATE` and
-  expressions in an index, and a partial index
-  ([#26](https://github.com/faberline/rsqlite/issues/26)).
+  expressions in an index, and a partial index.
 - `GROUP BY` and `HAVING`
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
 - The other functions, `CHECK`, `COLLATE` and a default that is an expression
@@ -157,7 +157,7 @@ The library can read an index B-tree (`IndexCursor`), insert a key in it
 `INSERT`, `DELETE` and `UPDATE` keep each index of `CREATE INDEX` correct, and
 the automatic index of each `UNIQUE` and `PRIMARY KEY` that is not the rowid
 (`sqlite_autoindex_<table>_<n>`). A table with an index that rsqlite cannot read (for example an index on an
-expression) is read-only. `SELECT` does not use an index yet.
+expression) is read-only. `SELECT` on one table uses an index for `WHERE col = literal` (and for such a term inside `AND`) when `col` is the first column of an index; other queries read the whole table.
 
 ## Known differences from SQLite 3.54.1
 
