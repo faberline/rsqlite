@@ -689,3 +689,14 @@ fn a_second_switch_to_the_same_mode_changes_nothing() {
     wal_pager.set_journal_mode(true).unwrap();
     assert_eq!(wal_db.bytes(), before);
 }
+
+#[test]
+fn a_journal_mode_switch_in_a_transaction_is_an_error() {
+    let (mut pager, db, _wal_file) = delete_pager(3);
+    pager.write_page(2, fill(9)).unwrap();
+    let err = pager.set_journal_mode(true).unwrap_err();
+    assert!(matches!(err, Error::Sql(_)), "{err}");
+    assert!(pager.in_transaction());
+    pager.rollback();
+    assert_eq!((db.bytes()[18], db.bytes()[19]), (1, 1));
+}

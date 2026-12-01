@@ -1212,6 +1212,10 @@ fn pragma_with_a_value() {
     assert_eq!(one("PRAGMA journal_mode(wal)"), with("journal_mode", "wal"));
     assert_eq!(one("PRAGMA user_version = 3"), with("user_version", "3"));
     assert_eq!(one("pragma JOURNAL_MODE=WAL;"), with("JOURNAL_MODE", "WAL"));
+    assert_eq!(
+        one("PRAGMA user_version = 1.5"),
+        with("user_version", "1.5")
+    );
 }
 
 #[test]

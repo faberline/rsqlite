@@ -310,3 +310,13 @@ fn other_modes_and_pragmas_are_unsupported() {
     assert!(error.starts_with("unsupported"), "{error}");
     assert!(error.contains("PRAGMA user_version"), "{error}");
 }
+
+#[test]
+fn an_unknown_mode_keeps_the_current_mode() {
+    let dir = TempDir::new("pragma-journal-unknown");
+    let db = dir.file("a.db");
+    assert_eq!(
+        rsqlite_rows(&db, "PRAGMA journal_mode = bogus"),
+        vec![vec![text("delete")]]
+    );
+}

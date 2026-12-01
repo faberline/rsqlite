@@ -421,10 +421,8 @@ impl Pager {
             return Err(Error::Unsupported(feature.into()));
         }
         if !wal {
-            let has_frames = match self.wal.as_mut() {
-                Some(file) => file.size()? > 0,
-                None => false,
-            };
+            let size = self.wal.as_mut().map(|file| file.size()).transpose()?;
+            let has_frames = size.unwrap_or(0) > 0;
             if has_frames {
                 self.rollback();
                 let feature = "leave WAL mode with frames in the WAL";
