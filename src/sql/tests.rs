@@ -102,6 +102,7 @@ fn a_select_with_every_clause() {
             joins: vec![],
         }),
         where_clause: Some(cmp(CompareOp::Eq, col("a"), int(1))),
+        group_by: Vec::new(),
         order_by: vec![term("a", true), term("b", false), term("c", false)],
         limit: Some(10),
         offset: 2,
@@ -778,6 +779,24 @@ fn aggregate_calls_parse() {
         )
     );
     assert_eq!(expr("count()"), aggregate(AggregateFunc::Count, None));
+}
+
+#[test]
+fn group_by_is_parsed() {
+    assert_eq!(
+        select("select a, b from t where a > 1 group by a, b + 1 order by a").group_by,
+        vec![
+            col("a"),
+            Expr::Binary(BinaryOp::Add, Box::new(col("b")), Box::new(int(1))),
+        ]
+    );
+    assert!(select("select 1").group_by.is_empty());
+    assert!(matches!(error("select a from t group a"), Error::Syntax(_)));
+}
+
+#[test]
+fn having_is_still_unsupported() {
+    assert_eq!(unsupported("SELECT a FROM t GROUP BY a HAVING a"), "HAVING");
 }
 
 #[test]
