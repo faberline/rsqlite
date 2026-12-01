@@ -246,7 +246,7 @@ fn each_unsupported_statement_says_so() {
         "REPLACE INTO plain VALUES (1, 2, 3)",
         "UPDATE OR IGNORE plain SET a = 1",
         "SAVEPOINT s",
-        "PRAGMA journal_mode = WAL",
+        "PRAGMA journal_mode = MEMORY",
         "PRAGMA user_version",
         "VACUUM INTO 'x.db'",
         "ATTACH 'x.db' AS x",

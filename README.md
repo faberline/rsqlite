@@ -30,6 +30,11 @@ What exists:
   reference version left. A journal that names a master journal is put back
   only when that master journal file exists. Tests stop a commit at each step
   and examine the file.
+- `PRAGMA journal_mode`. It reads the mode. `= wal` and `= delete` switch a
+  database file between the rollback journal and WAL mode. Leaving WAL mode is
+  refused while the `-wal` file has frames, because a checkpoint is not there
+  yet. The other modes (`truncate`, `persist`, `memory`, `off`) and the other
+  `PRAGMA` statements give the error "unsupported".
 - The library: `Database::open`, `Database::query`, `Database::execute`,
   `Database::query_with` and `Database::execute_with`.
   A file that does not exist opens as an empty database. The first commit
@@ -134,7 +139,7 @@ for each line. The number is the issue that adds the feature.
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
 - The other functions, `CHECK`, `COLLATE` and a default that is an expression
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
-- Writing to the write-ahead log, checkpoints and `PRAGMA`
+- Checkpoints, and the `PRAGMA` statements other than `journal_mode`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
 - `ALTER TABLE`, the schema name `temp` before a table name,
   `AUTOINCREMENT`, `CREATE TEMP TABLE` and `STRICT`

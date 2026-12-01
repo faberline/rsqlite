@@ -144,7 +144,7 @@ fn features_that_are_not_supported() {
         ),
         ("ROLLBACK TO x", "ROLLBACK TO a savepoint"),
         ("DROP VIEW t", "the statement DROP"),
-        ("pragma page_size", "the statement PRAGMA"),
+        ("analyze t", "the statement ANALYZE"),
         ("WITH x AS (SELECT 1) SELECT * FROM x", "the statement WITH"),
     ];
     for (sql, feature) in cases {

@@ -68,13 +68,12 @@ const RESERVED: [&str; 58] = [
 ];
 
 /// The statements that SQLite has and rsqlite does not.
-const OTHER_STATEMENTS: [&str; 12] = [
+const OTHER_STATEMENTS: [&str; 11] = [
     "ANALYZE",
     "ATTACH",
     "DETACH",
     "DROP",
     "EXPLAIN",
-    "PRAGMA",
     "REINDEX",
     "RELEASE",
     "REPLACE",
@@ -267,6 +266,9 @@ impl Parser<'_> {
             let _ = self.keyword("TRANSACTION");
             self.reject(&["TO"], "ROLLBACK TO a savepoint")?;
             return Ok(Statement::Rollback);
+        }
+        if self.keyword("PRAGMA") {
+            return self.pragma();
         }
         if self.keyword("VACUUM") {
             self.reject(&["INTO"], "VACUUM INTO")?;
