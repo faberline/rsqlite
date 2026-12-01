@@ -79,10 +79,12 @@ fn join(left: TablePage, right: TablePage, separator: i64) -> Option<TablePage> 
 }
 
 /// The child `at` of an interior page (`at == cells.len()` is `right_child`)
-/// lost a row and is small. Merge it with a neighbour. Returns `true` when the
-/// pages are merged: the merged content is in the left page, the right page
-/// is a free page, and the parent has no pointer to it. Returns `false`, and
-/// changes nothing, when the content does not fit in one page.
+/// lost a row and is small. Merge it with a neighbour: the pair of the child
+/// and its right neighbour first, then the pair of its left neighbour and the
+/// child. Returns `true` when a pair is merged: the merged content is in the
+/// left page of the pair, the right page of the pair is a free page, and the
+/// parent has no pointer to it. Returns `false`, and changes nothing, when
+/// neither pair fits in one page.
 fn merge_children(
     pager: &mut Pager,
     cells: &mut Vec<InteriorCell>,
@@ -90,31 +92,41 @@ fn merge_children(
     at: usize,
 ) -> Result<bool> {
     let (size, usable) = (pager.header().page_size as usize, pager.usable_size());
-    // The pair of children that are merged: `j` and `j + 1`.
-    let j = at.min(cells.len() - 1);
-    let left = cells[j].left_child;
-    let right = cells
-        .get(j + 1)
-        .map_or(*right_child, |cell| cell.left_child);
-    let (a, b) = (read(pager, left)?, read(pager, right)?);
-    let Some(merged) = join(a, b, cells[j].key) else {
-        let message = format!("the pages {left} and {right} are not of one kind");
-        return Err(Error::Corrupt(message));
-    };
-    let Some(bytes) = merged.encode(left, size, usable) else {
-        return Ok(false);
-    };
-    pager.write_page(left, bytes)?;
-    pager.free_page(right)?;
-    if j + 1 < cells.len() {
-        // The merged page is below the key of the next cell.
-        cells[j + 1].left_child = left;
-        cells.remove(j);
-    } else {
-        cells.remove(j);
-        *right_child = left;
+    // The pairs that can be merged: `j` and `j + 1`. The child is the left
+    // page of the pair `at` and the right page of the pair `at - 1`.
+    let mut pairs = Vec::new();
+    if at < cells.len() {
+        pairs.push(at);
     }
-    Ok(true)
+    if at > 0 {
+        pairs.push(at - 1);
+    }
+    for j in pairs {
+        let left = cells[j].left_child;
+        let right = cells
+            .get(j + 1)
+            .map_or(*right_child, |cell| cell.left_child);
+        let (a, b) = (read(pager, left)?, read(pager, right)?);
+        let Some(merged) = join(a, b, cells[j].key) else {
+            let message = format!("the pages {left} and {right} are not of one kind");
+            return Err(Error::Corrupt(message));
+        };
+        let Some(bytes) = merged.encode(left, size, usable) else {
+            continue;
+        };
+        pager.write_page(left, bytes)?;
+        pager.free_page(right)?;
+        if j + 1 < cells.len() {
+            // The merged page is below the key of the next cell.
+            cells[j + 1].left_child = left;
+            cells.remove(j);
+        } else {
+            cells.remove(j);
+            *right_child = left;
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// The root page `number` has two children. When their content fits in the
