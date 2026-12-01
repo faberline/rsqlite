@@ -1176,3 +1176,10 @@ fn temp_is_unsupported_for_now() {
 fn main_before_a_missing_name_is_a_syntax_error() {
     assert!(matches!(error("SELECT * FROM main."), Error::Syntax(_)));
 }
+
+#[test]
+fn vacuum_parses_with_or_without_a_semicolon() {
+    assert_eq!(one("VACUUM"), Statement::Vacuum);
+    assert_eq!(one("vacuum;"), Statement::Vacuum);
+    assert_eq!(one("VACUUM ;"), Statement::Vacuum);
+}
