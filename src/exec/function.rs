@@ -171,11 +171,10 @@ fn substr(args: &[Value]) -> Value {
     let start = cut_to_integer(&args[1]);
     let len = args.get(2).map(cut_to_integer);
     match &args[0] {
-        // The reference version gives NULL, not an empty blob.
-        Value::Blob(bytes) => match window(bytes, start, len) {
-            [] => Value::Null,
-            part => Value::Blob(part.to_vec()),
-        },
+        // The reference version gives NULL for an empty blob, and an empty
+        // blob for a window that has no bytes.
+        Value::Blob(bytes) if bytes.is_empty() => Value::Null,
+        Value::Blob(bytes) => Value::Blob(window(bytes, start, len).to_vec()),
         value => {
             let chars: Vec<char> = as_text(value).unwrap_or_default().chars().collect();
             Value::Text(window(&chars, start, len).iter().collect())
@@ -584,10 +583,18 @@ mod tests {
     }
 
     #[test]
-    fn substr_of_a_blob_with_no_bytes_is_null() {
+    fn substr_of_an_empty_blob_is_null_and_of_an_empty_window_is_an_empty_blob() {
         assert_eq!(
             call("substr", vec![Value::Blob(b"abc".to_vec()), int(5)]).unwrap(),
-            Value::Null
+            Value::Blob(vec![])
+        );
+        assert_eq!(
+            call(
+                "substr",
+                vec![Value::Blob(b"abc".to_vec()), int(-3), int(-3)]
+            )
+            .unwrap(),
+            Value::Blob(vec![])
         );
         assert_eq!(
             call("substr", vec![Value::Blob(vec![]), int(1), int(1)]).unwrap(),
