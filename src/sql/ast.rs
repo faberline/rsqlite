@@ -10,6 +10,7 @@ pub enum Statement {
     CreateIndex(CreateIndex),
     DropIndex(DropIndex),
     DropTable(DropTable),
+    AlterTable(AlterTable),
     Insert(Insert),
     Delete(Delete),
     Update(Update),
@@ -336,6 +337,22 @@ pub struct DropTable {
     pub name: String,
     /// The statement has `IF EXISTS`.
     pub if_exists: bool,
+}
+
+/// An `ALTER TABLE` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlterTable {
+    /// The name of the table.
+    pub table: String,
+    /// The change to the table.
+    pub action: AlterAction,
+}
+
+/// The change of an `ALTER TABLE` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AlterAction {
+    /// `RENAME TO new_name`: the new name of the table.
+    RenameTo(String),
 }
 
 #[cfg(test)]
