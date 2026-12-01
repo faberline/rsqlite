@@ -145,11 +145,12 @@ for each line. The number is the issue that adds the feature.
 A table that has a trigger, a `CHECK` constraint, a descending `PRIMARY KEY`
 or `UNIQUE`, `AUTOINCREMENT`, an `ON CONFLICT` clause, or a default that is an
 expression is read-only: `SELECT` reads it, and a change gives the
-error "unsupported". A database in WAL mode, a database with auto-vacuum, a
-database with UTF-16 text and a database with a WAL file that is not empty are
-read-only in the same way. `rsqlite` reads the newest committed version of
-each page from the WAL file, and a read never changes the WAL file. It does not
-write the WAL, run a checkpoint or use the `-shm` file.
+error "unsupported". A database with auto-vacuum, a database with UTF-16 text
+and a rollback-journal database with a WAL file that is not empty are
+read-only in the same way. In WAL mode a commit appends frames to the `-wal`
+file and does not change the database file. `rsqlite` reads the newest
+committed version of each page from the WAL file. It does not run a
+checkpoint, and it does not use the `-shm` file.
 
 The library can read an index B-tree (`IndexCursor`), insert a key in it
 (`insert_index_key`) and delete a key from it (`delete_index_key`).
@@ -170,6 +171,11 @@ These are the differences in the features that `rsqlite` has.
   open one database file with `rsqlite` and with another program at the same
   time. A second `rsqlite` user of the file gets the error "database is
   locked" when a write transaction is open.
+- **The `-shm` file.** `rsqlite` keeps the index of the WAL in memory and
+  builds it by a scan of the `-wal` file. It deletes the `<db>-shm` file at
+  each commit in WAL mode, so the reference version builds its own index again
+  at its next open. Do not open one database with `rsqlite` and with another
+  program at the same time (see "Locks").
 - **Page layout.** The pages of a file that `rsqlite` wrote are valid, and
   `PRAGMA integrity_check` of the reference version gives `ok`. They are not
   byte-for-byte the pages that the reference version writes for the same
