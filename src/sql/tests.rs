@@ -1176,3 +1176,25 @@ fn temp_is_unsupported_for_now() {
 fn main_before_a_missing_name_is_a_syntax_error() {
     assert!(matches!(error("SELECT * FROM main."), Error::Syntax(_)));
 }
+
+#[test]
+fn min_and_max_with_two_arguments_are_scalar_calls() {
+    let call = |name: &str, args: Vec<Expr>| Expr::Function {
+        name: name.into(),
+        args,
+    };
+    assert_eq!(expr("min(1, 2)"), call("min", vec![int(1), int(2)]));
+    assert_eq!(
+        expr("max(a, b, 3)"),
+        call("max", vec![col("a"), col("b"), int(3)])
+    );
+    // One argument stays an aggregate.
+    assert_eq!(
+        expr("min(a)"),
+        aggregate(AggregateFunc::Min, Some(column_a()))
+    );
+    assert_eq!(
+        error("SELECT min(DISTINCT a, b) FROM t"),
+        Error::Unsupported("the function min()".into())
+    );
+}

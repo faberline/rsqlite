@@ -1,10 +1,14 @@
 //! The scalar functions `typeof`, `length`, `abs`, `coalesce`, `ifnull`,
-//! `nullif`, `iif` and the text functions `upper`, `lower`, `substr`,
-//! `substring`, `trim`, `ltrim`, `rtrim`, `replace` and `instr`, with the
-//! rules of SQLite 3.54.1.
+//! `nullif`, `iif`, the text functions `upper`, `lower`, `substr`,
+//! `substring`, `trim`, `ltrim`, `rtrim`, `replace`, `instr`, `hex`, `quote`,
+//! `unicode`, `char`, and the functions `round`, `zeroblob`, and the scalar
+//! `min` and `max` with two or more arguments, with the rules of SQLite
+//! 3.54.1.
+
+use std::cmp::Ordering;
 
 use super::arith::to_number;
-use super::compare::{compare, number_to_text, truth, Conversion};
+use super::compare::{compare, compare_values, number_to_text, truth, Conversion};
 use crate::error::{Error, Result};
 use crate::sql::CompareOp;
 use crate::value::Value;
@@ -22,6 +26,10 @@ pub(crate) fn arity(name: &str) -> Option<(usize, Option<usize>)> {
         "trim" | "ltrim" | "rtrim" => (1, Some(2)),
         "replace" => (3, Some(3)),
         "instr" => (2, Some(2)),
+        "hex" | "quote" | "unicode" | "zeroblob" => (1, Some(1)),
+        "round" => (1, Some(2)),
+        "char" => (0, None),
+        "min" | "max" => (2, None),
         _ => return None,
     })
 }
@@ -64,6 +72,14 @@ pub(crate) fn call(name: &str, args: Vec<Value>) -> Result<Value> {
         "rtrim" => Ok(trim(&args, false, true)),
         "replace" => Ok(replace(&args)),
         "instr" => Ok(instr(&args)),
+        "hex" => Ok(hex(&args[0])),
+        "quote" => Ok(quote(&args[0])),
+        "round" => Ok(round(&args)),
+        "unicode" => Ok(unicode(&args[0])),
+        "char" => Ok(char_function(&args)),
+        "zeroblob" => zeroblob(&args[0]),
+        "min" => Ok(extreme(&args, false)),
+        "max" => Ok(extreme(&args, true)),
         _ => Err(Error::Sql(format!("no such function: {name}"))),
     }
 }
@@ -295,6 +311,224 @@ fn find_position<T: PartialEq>(hay: &[T], needle: &[T]) -> i64 {
         .map_or(0, |at| at as i64 + 1)
 }
 
+/// The upper-case hex of some bytes, two digits each.
+fn hex_upper(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02X}")).collect()
+}
+
+/// `hex(x)`: the hex of the bytes of the value. A number is hexed as its
+/// text form; NULL gives an empty text.
+fn hex(value: &Value) -> Value {
+    let bytes = match value {
+        Value::Null => Vec::new(),
+        Value::Blob(bytes) => bytes.clone(),
+        Value::Text(text) => text.as_bytes().to_vec(),
+        number => number_to_text(number).unwrap_or_default().into_bytes(),
+    };
+    Value::Text(hex_upper(&bytes))
+}
+
+/// `quote(x)`: the SQL text of the value. NULL is the word `NULL`, text is in
+/// single quotes, a blob is `X'..'`, and a real is written as `%!0.15g` does.
+fn quote(value: &Value) -> Value {
+    Value::Text(match value {
+        Value::Null => "NULL".into(),
+        Value::Integer(i) => i.to_string(),
+        Value::Real(r) => quote_real(*r),
+        Value::Text(text) => format!("'{}'", text.replace('\'', "''")),
+        Value::Blob(bytes) => format!("X'{}'", hex_upper(bytes)),
+    })
+}
+
+/// The text of a real for `quote`: fifteen significant digits, as `%!0.15g`
+/// writes them. When those do not read back as the same real, the text has
+/// eighteen digits in the exponent form instead (`3.00000000000000044e-01`).
+fn quote_real(real: f64) -> String {
+    if real.is_infinite() {
+        return if real < 0.0 { "-9.0e+999" } else { "9.0e+999" }.into();
+    }
+    let short = quote_real_fifteen(real);
+    if short.parse::<f64>() == Ok(real) {
+        short
+    } else {
+        quote_real_eighteen(real)
+    }
+}
+
+/// A real with fifteen significant digits, as `%!0.15g` writes it: the
+/// exponent form when the exponent is below -4 or 15 or more, and a decimal
+/// point always (`1.0`, `1.0e+15`).
+fn quote_real_fifteen(real: f64) -> String {
+    // As SQLite's printf: only a value below zero has a sign, so -0.0 is `0.0`.
+    let sign = if real < 0.0 { "-" } else { "" };
+    let magnitude = real.abs();
+    if magnitude == 0.0 {
+        return format!("{sign}0.0");
+    }
+    let scientific = format!("{magnitude:.14e}");
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .unwrap_or((scientific.as_str(), "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    if !(-4..15).contains(&exponent) {
+        let sign_of_exponent = if exponent < 0 { '-' } else { '+' };
+        return format!(
+            "{sign}{}e{sign_of_exponent}{:02}",
+            with_point(trim_zeros(mantissa)),
+            exponent.abs()
+        );
+    }
+    let decimals = (14 - exponent).max(0) as usize;
+    let fixed = format!("{:.*}", decimals, magnitude);
+    format!("{sign}{}", with_point(trim_zeros(&fixed)))
+}
+
+/// A real with eighteen significant digits in the exponent form, with the
+/// zeros after the point removed.
+fn quote_real_eighteen(real: f64) -> String {
+    let sign = if real < 0.0 { "-" } else { "" };
+    let scientific = format!("{:.17e}", real.abs());
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .unwrap_or((scientific.as_str(), "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let sign_of_exponent = if exponent < 0 { '-' } else { '+' };
+    format!(
+        "{sign}{}e{sign_of_exponent}{:02}",
+        with_point(trim_zeros(mantissa)),
+        exponent.abs()
+    )
+}
+
+/// Removes the zeros after a decimal point, and the point when no digit is left.
+fn trim_zeros(text: &str) -> &str {
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        text
+    }
+}
+
+/// The text with a decimal point: `1` becomes `1.0`.
+fn with_point(text: &str) -> String {
+    if text.contains('.') {
+        text.to_string()
+    } else {
+        format!("{text}.0")
+    }
+}
+
+/// `round(x)` and `round(x, n)`: `x` with `n` decimals (0 to 30), halves
+/// away from zero. The result is always a real. NULL in any argument gives NULL.
+fn round(args: &[Value]) -> Value {
+    if any_null(args) {
+        return Value::Null;
+    }
+    let x = to_real(to_number(&args[0]));
+    let places = args.get(1).map_or(0, cut_to_integer).clamp(0, 30);
+    if places == 0 && x.abs() < 9.2e18 {
+        // The integer path of SQLite: `x` plus one half, cut to an integer.
+        let rounded = (x.abs() + 0.5) as i64 as f64;
+        return Value::Real(if x < 0.0 { -rounded } else { rounded });
+    }
+    Value::Real(round_decimal(x, places as usize))
+}
+
+/// `x` rounded to `places` decimals, halves away from zero. The rounding reads
+/// the 26 significant decimal digits of `x`, as SQLite's printf does, so a real
+/// that is a little below a tie in binary (2.675) rounds down.
+fn round_decimal(x: f64, places: usize) -> f64 {
+    if x == 0.0 || !x.is_finite() {
+        return x;
+    }
+    let text = format!("{:.25e}", x.abs());
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((text.as_str(), "0"));
+    let exponent: i64 = exponent.parse().unwrap_or(0);
+    let digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();
+    // The number of digits at or above 10^-places.
+    let keep = exponent + 1 + places as i64;
+    if keep >= digits.len() as i64 {
+        return x;
+    }
+    if keep < 0 {
+        return if x < 0.0 { -0.0 } else { 0.0 };
+    }
+    let keep = keep as usize;
+    let mut kept: u128 = digits[..keep]
+        .iter()
+        .fold(0, |acc, digit| acc * 10 + u128::from(digit - b'0'));
+    if digits[keep] >= b'5' {
+        kept += 1;
+    }
+    let rounded: f64 = format!("{kept}e-{places}").parse().unwrap_or(0.0);
+    if x < 0.0 {
+        -rounded
+    } else {
+        rounded
+    }
+}
+
+/// `unicode(x)`: the code point of the first character of the text. NULL
+/// and the empty text give NULL.
+fn unicode(value: &Value) -> Value {
+    match as_text(value).and_then(|text| text.chars().next()) {
+        Some(c) => Value::Integer(i64::from(u32::from(c))),
+        None => Value::Null,
+    }
+}
+
+/// `char(n, ...)`: the text of one character for each number. A code point
+/// that is not a character (negative, above U+10FFFF or a surrogate) gives
+/// U+FFFD. No argument gives the empty text.
+fn char_function(args: &[Value]) -> Value {
+    Value::Text(
+        args.iter()
+            .map(|value| {
+                u32::try_from(cut_to_integer(value))
+                    .ok()
+                    .and_then(char::from_u32)
+                    .unwrap_or('\u{FFFD}')
+            })
+            .collect(),
+    )
+}
+
+/// The largest blob that `zeroblob` makes, as SQLite's default limit.
+const MAX_BLOB_BYTES: i64 = 1_000_000_000;
+
+/// `zeroblob(n)`: a blob of `n` zero bytes. A count below 0, or NULL, gives
+/// an empty blob. A count above the limit is an error.
+fn zeroblob(value: &Value) -> Result<Value> {
+    let count = cut_to_integer(value).max(0);
+    if count > MAX_BLOB_BYTES {
+        return Err(Error::Sql("string or blob too big".into()));
+    }
+    Ok(Value::Blob(vec![0; count as usize]))
+}
+
+/// `min(a, b, ...)` and `max(a, b, ...)`: the smallest or the largest value,
+/// by `compare_values`. NULL in any argument gives NULL. On a tie `min` keeps
+/// the later value and `max` the earlier one, as SQLite does (`1` and `1.0`
+/// are equal, so the type of the result depends on the order).
+fn extreme(args: &[Value], largest: bool) -> Value {
+    if any_null(args) {
+        return Value::Null;
+    }
+    let mut best = &args[0];
+    for value in &args[1..] {
+        let ordering = compare_values(value, best);
+        let replace = if largest {
+            ordering == Ordering::Greater
+        } else {
+            ordering != Ordering::Greater
+        };
+        if replace {
+            best = value;
+        }
+    }
+    best.clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,7 +664,10 @@ mod tests {
         assert_eq!(arity("coalesce"), Some((2, None)));
         assert_eq!(arity("ifnull"), Some((2, Some(2))));
         assert_eq!(arity("iif"), Some((2, None)));
-        assert_eq!(arity("hex"), None);
+        assert_eq!(arity("hex"), Some((1, Some(1))));
+        assert_eq!(arity("round"), Some((1, Some(2))));
+        assert_eq!(arity("char"), Some((0, None)));
+        assert_eq!(arity("min"), Some((2, None)));
         assert_eq!(arity("upper"), Some((1, Some(1))));
         assert_eq!(arity("substr"), Some((2, Some(3))));
         assert_eq!(arity("trim"), Some((1, Some(2))));
@@ -445,7 +682,7 @@ mod tests {
 
     #[test]
     fn an_unknown_name_is_an_error() {
-        assert!(call("hex", vec![text("a")]).is_err());
+        assert!(call("no_such_function", vec![text("a")]).is_err());
     }
 
     #[test]
@@ -638,5 +875,121 @@ mod tests {
         assert_eq!(cut_to_integer(&Value::Null), 0);
         assert_eq!(cut_to_integer(&Value::Real(-2.9)), -2);
         assert_eq!(cut_to_integer(&text("7x")), 7);
+    }
+
+    fn real(r: f64) -> Value {
+        Value::Real(r)
+    }
+
+    fn blob(bytes: &[u8]) -> Value {
+        Value::Blob(bytes.to_vec())
+    }
+
+    #[test]
+    fn hex_gives_upper_case_bytes() {
+        assert_eq!(
+            call("hex", vec![blob(&[0xff, 0x01])]).unwrap(),
+            text("FF01")
+        );
+        assert_eq!(call("hex", vec![text("é")]).unwrap(), text("C3A9"));
+        assert_eq!(call("hex", vec![int(12)]).unwrap(), text("3132"));
+        assert_eq!(call("hex", vec![Value::Null]).unwrap(), text(""));
+    }
+
+    #[test]
+    fn quote_wraps_each_class() {
+        assert_eq!(call("quote", vec![Value::Null]).unwrap(), text("NULL"));
+        assert_eq!(call("quote", vec![text("a'b")]).unwrap(), text("'a''b'"));
+        assert_eq!(call("quote", vec![blob(&[0xab])]).unwrap(), text("X'AB'"));
+        assert_eq!(call("quote", vec![int(5)]).unwrap(), text("5"));
+    }
+
+    #[test]
+    fn quote_of_a_real_uses_fifteen_digits_and_a_decimal_point() {
+        assert_eq!(call("quote", vec![real(1.0)]).unwrap(), text("1.0"));
+        assert_eq!(call("quote", vec![real(0.1)]).unwrap(), text("0.1"));
+        assert_eq!(call("quote", vec![real(-0.0)]).unwrap(), text("0.0"));
+        assert_eq!(call("quote", vec![real(-0.5)]).unwrap(), text("-0.5"));
+        assert_eq!(call("quote", vec![real(1e15)]).unwrap(), text("1.0e+15"));
+        assert_eq!(call("quote", vec![real(1e100)]).unwrap(), text("1.0e+100"));
+        // Fifteen digits do not read back: eighteen digits, exponent form.
+        assert_eq!(
+            call("quote", vec![real(0.1 + 0.2)]).unwrap(),
+            text("3.00000000000000044e-01")
+        );
+        assert_eq!(
+            call("quote", vec![real("123456789.123456789".parse().unwrap())]).unwrap(),
+            text("1.23456789123456791e+08")
+        );
+    }
+
+    #[test]
+    fn round_halves_go_away_from_zero() {
+        assert_eq!(call("round", vec![real(2.5)]).unwrap(), real(3.0));
+        assert_eq!(call("round", vec![real(-2.5)]).unwrap(), real(-3.0));
+        assert_eq!(call("round", vec![real(0.5)]).unwrap(), real(1.0));
+        assert_eq!(call("round", vec![Value::Null]).unwrap(), Value::Null);
+        assert_eq!(call("round", vec![int(5), int(-3)]).unwrap(), real(5.0));
+    }
+
+    #[test]
+    fn round_with_decimals_rounds_the_decimal_digits_of_the_value() {
+        // 2.675 is a little below the tie in binary, so the decimal rounds down.
+        assert_eq!(
+            call("round", vec![real(2.675), int(2)]).unwrap(),
+            real(2.67)
+        );
+        // An exact tie in binary rounds away from zero, not to even.
+        assert_eq!(
+            call("round", vec![real(0.125), int(2)]).unwrap(),
+            real(0.13)
+        );
+        assert_eq!(
+            call("round", vec![real(-0.125), int(2)]).unwrap(),
+            real(-0.13)
+        );
+        assert_eq!(call("round", vec![real(1e15), int(2)]).unwrap(), real(1e15));
+        assert_eq!(
+            call("round", vec![real(2.5), Value::Null]).unwrap(),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn unicode_gives_the_first_code_point() {
+        assert_eq!(call("unicode", vec![text("é")]).unwrap(), int(233));
+        assert_eq!(call("unicode", vec![text("")]).unwrap(), Value::Null);
+        assert_eq!(call("unicode", vec![Value::Null]).unwrap(), Value::Null);
+    }
+
+    #[test]
+    fn char_makes_text_and_bad_code_points_are_replacement_characters() {
+        assert_eq!(call("char", vec![int(65), int(233)]).unwrap(), text("Aé"));
+        assert_eq!(call("char", vec![int(0x110000)]).unwrap(), text("\u{FFFD}"));
+        assert_eq!(call("char", vec![int(-1)]).unwrap(), text("\u{FFFD}"));
+        assert_eq!(call("char", vec![]).unwrap(), text(""));
+    }
+
+    #[test]
+    fn zeroblob_makes_zero_bytes_and_a_negative_count_gives_none() {
+        assert_eq!(call("zeroblob", vec![int(3)]).unwrap(), blob(&[0, 0, 0]));
+        assert_eq!(call("zeroblob", vec![int(-1)]).unwrap(), blob(&[]));
+    }
+
+    #[test]
+    fn min_and_max_take_the_extreme_value() {
+        assert_eq!(call("min", vec![int(2), int(1), int(3)]).unwrap(), int(1));
+        assert_eq!(call("max", vec![int(2), int(1), int(3)]).unwrap(), int(3));
+        assert_eq!(call("min", vec![int(1), Value::Null]).unwrap(), Value::Null);
+        assert_eq!(call("max", vec![text("a"), int(5)]).unwrap(), text("a"));
+    }
+
+    #[test]
+    fn min_takes_the_last_equal_value_and_max_the_first() {
+        // SQLite: on a tie, min keeps the later argument, max keeps the earlier.
+        assert_eq!(call("min", vec![int(1), real(1.0)]).unwrap(), real(1.0));
+        assert_eq!(call("min", vec![real(1.0), int(1)]).unwrap(), int(1));
+        assert_eq!(call("max", vec![int(1), real(1.0)]).unwrap(), int(1));
+        assert_eq!(call("max", vec![real(1.0), int(1)]).unwrap(), real(1.0));
     }
 }
