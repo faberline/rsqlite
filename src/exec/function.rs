@@ -632,4 +632,11 @@ mod tests {
             Value::Null
         );
     }
+
+    #[test]
+    fn cut_to_integer_of_a_value_with_no_number_is_zero() {
+        assert_eq!(cut_to_integer(&Value::Null), 0);
+        assert_eq!(cut_to_integer(&Value::Real(-2.9)), -2);
+        assert_eq!(cut_to_integer(&text("7x")), 7);
+    }
 }
