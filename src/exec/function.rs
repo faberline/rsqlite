@@ -342,7 +342,7 @@ fn quote(value: &Value) -> Value {
 
 /// The text of a real for `quote`: fifteen significant digits, as `%!0.15g`
 /// writes them. When those do not read back as the same real, the text has
-/// eighteen digits in the exponent form instead (`3.00000000000000044e-01`).
+/// seventeen digits in the exponent form instead (`3.0000000000000004e-01`).
 fn quote_real(real: f64) -> String {
     if real.is_infinite() {
         return if real < 0.0 { "-9.0e+999" } else { "9.0e+999" }.into();
@@ -351,7 +351,7 @@ fn quote_real(real: f64) -> String {
     if short.parse::<f64>() == Ok(real) {
         short
     } else {
-        quote_real_eighteen(real)
+        quote_real_seventeen(real)
     }
 }
 
@@ -383,11 +383,11 @@ fn quote_real_fifteen(real: f64) -> String {
     format!("{sign}{}", with_point(trim_zeros(&fixed)))
 }
 
-/// A real with eighteen significant digits in the exponent form, with the
+/// A real with seventeen significant digits in the exponent form, with the
 /// zeros after the point removed.
-fn quote_real_eighteen(real: f64) -> String {
+fn quote_real_seventeen(real: f64) -> String {
     let sign = if real < 0.0 { "-" } else { "" };
-    let scientific = format!("{:.17e}", real.abs());
+    let scientific = format!("{:.16e}", real.abs());
     let (mantissa, exponent) = scientific
         .split_once('e')
         .unwrap_or((scientific.as_str(), "0"));
@@ -912,14 +912,14 @@ mod tests {
         assert_eq!(call("quote", vec![real(-0.5)]).unwrap(), text("-0.5"));
         assert_eq!(call("quote", vec![real(1e15)]).unwrap(), text("1.0e+15"));
         assert_eq!(call("quote", vec![real(1e100)]).unwrap(), text("1.0e+100"));
-        // Fifteen digits do not read back: eighteen digits, exponent form.
+        // Fifteen digits do not read back: seventeen digits, exponent form.
         assert_eq!(
             call("quote", vec![real(0.1 + 0.2)]).unwrap(),
-            text("3.00000000000000044e-01")
+            text("3.0000000000000004e-01")
         );
         assert_eq!(
             call("quote", vec![real("123456789.123456789".parse().unwrap())]).unwrap(),
-            text("1.23456789123456791e+08")
+            text("1.2345678912345679e+08")
         );
     }
 
