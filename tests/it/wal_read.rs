@@ -175,6 +175,13 @@ fn a_write_appends_frames_and_leaves_the_database_file() {
         rows(&mine, "SELECT a FROM t ORDER BY id"),
         vec![vec![Val::Text("kept".into())], vec![Val::Text("q".into())]]
     );
+    let check = dir.file("check.db");
+    std::fs::copy(&mine, &check).unwrap();
+    std::fs::copy(wal_of(&mine), wal_of(&check)).unwrap();
+    assert_eq!(
+        reference::query(&check, "PRAGMA integrity_check;").unwrap(),
+        vec![vec![Val::Text("ok".into())]]
+    );
 }
 
 #[test]

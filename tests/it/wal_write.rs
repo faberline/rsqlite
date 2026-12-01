@@ -66,14 +66,15 @@ fn each_statement_is_read_by_the_reference() {
          INSERT INTO t(a) VALUES ('one'), ('two'), ('three');",
     );
     let sql = "SELECT id, a FROM t ORDER BY id";
+    // The flag says whether table `u` exists after the statement.
     let statements = [
-        "INSERT INTO t(a) VALUES ('x')",
-        "UPDATE t SET a = 'u' WHERE id = 1",
-        "DELETE FROM t WHERE id = 2",
-        "CREATE TABLE u(b)",
-        "INSERT INTO u VALUES (1)",
+        ("INSERT INTO t(a) VALUES ('x')", false),
+        ("UPDATE t SET a = 'u' WHERE id = 1", false),
+        ("DELETE FROM t WHERE id = 2", false),
+        ("CREATE TABLE u(b)", true),
+        ("INSERT INTO u VALUES (1)", true),
     ];
-    for statement in statements {
+    for (statement, has_u) in statements {
         Database::open(&db).unwrap().query(statement).unwrap();
         let copy = copy_pair(&dir);
         assert_eq!(
@@ -81,6 +82,14 @@ fn each_statement_is_read_by_the_reference() {
             reference::query(&copy, &format!("{sql};")).unwrap(),
             "{statement}"
         );
+        if has_u {
+            let sql_u = "SELECT b FROM u ORDER BY rowid";
+            assert_eq!(
+                rsqlite_rows(&db, sql_u),
+                reference::query(&copy, &format!("{sql_u};")).unwrap(),
+                "{statement}"
+            );
+        }
         assert_eq!(
             reference::query(&copy, "PRAGMA integrity_check;").unwrap(),
             vec![vec![text("ok")]],
@@ -112,6 +121,16 @@ fn the_database_file_does_not_change_and_the_shm_file_goes() {
     let page_size = u64::from(u16::from_be_bytes([db_before[16], db_before[17]]));
     let wal_len = std::fs::metadata(wal_of(&db)).unwrap().len();
     assert_eq!((wal_len - 32) % (24 + page_size), 0);
+
+    let copy = copy_pair(&dir);
+    assert_eq!(
+        reference::query(&copy, "SELECT a FROM t ORDER BY id;").unwrap(),
+        vec![vec![text("kept")], vec![text("new")]]
+    );
+    assert_eq!(
+        reference::query(&copy, "PRAGMA integrity_check;").unwrap(),
+        vec![vec![text("ok")]]
+    );
 }
 
 #[test]
@@ -125,16 +144,20 @@ fn a_rollback_and_a_transaction() {
     let sql = "SELECT a FROM t ORDER BY id;";
     // One connection holds the transaction across the statements.
     let mut database = Database::open(&db).unwrap();
+    let wal_len = || std::fs::metadata(wal_of(&db)).map_or(0, |m| m.len());
+    let wal_at_start = wal_len();
     database.query("BEGIN").unwrap();
     database.query("INSERT INTO t(a) VALUES ('gone')").unwrap();
     database.query("ROLLBACK").unwrap();
+    // A rollback writes nothing to the WAL file.
+    assert_eq!(wal_len(), wal_at_start);
     let copy = copy_pair(&dir);
     assert_eq!(
         reference::query(&copy, sql).unwrap(),
         vec![vec![text("kept")]]
     );
     let frame = 24 + 4096;
-    let before = std::fs::metadata(wal_of(&db)).map_or(0, |m| m.len());
+    let before = wal_len();
 
     database.query("BEGIN").unwrap();
     database.query("INSERT INTO t(a) VALUES ('p')").unwrap();
@@ -148,6 +171,10 @@ fn a_rollback_and_a_transaction() {
     assert_eq!(
         reference::query(&copy, sql).unwrap(),
         vec![vec![text("kept")], vec![text("p")], vec![text("q")]]
+    );
+    assert_eq!(
+        reference::query(&copy, "PRAGMA integrity_check;").unwrap(),
+        vec![vec![text("ok")]]
     );
 }
 
@@ -196,6 +223,11 @@ fn rsqlite_reads_its_own_wal_after_a_reopen() {
     assert_eq!(
         rsqlite_rows(&db, sql),
         vec![vec![text("kept")], vec![text("mine")]]
+    );
+    let copy = copy_pair(&dir);
+    assert_eq!(
+        reference::query(&copy, "PRAGMA integrity_check;").unwrap(),
+        vec![vec![text("ok")]]
     );
 
     // The reference program writes after rsqlite, on the real files.
