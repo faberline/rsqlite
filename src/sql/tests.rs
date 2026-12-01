@@ -668,6 +668,13 @@ fn transaction_statements() {
 }
 
 #[test]
+fn vacuum_statement() {
+    for sql in ["VACUUM", "vacuum;", "VACUUM ;"] {
+        assert_eq!(one(sql), Statement::Vacuum, "{sql}");
+    }
+}
+
+#[test]
 fn several_statements() {
     let sql = " ; BEGIN;; SELECT 1 ; -- note\n COMMIT ; ";
     assert_eq!(parse(sql).unwrap().len(), 3);

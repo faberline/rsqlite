@@ -311,6 +311,8 @@ fn statements_that_are_not_supported() {
         unsupported("CREATE TABLE main.t(a)"),
         "a schema name before a table name"
     );
+    assert_eq!(unsupported("VACUUM INTO 'x.db'"), "VACUUM INTO");
+    assert_eq!(unsupported("VACUUM main"), "VACUUM with a schema name");
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::error::{Error, Result};
 use crate::exec::{
     number_to_text, run_create_index, run_create_table, run_delete, run_drop_index, run_drop_table,
-    run_insert, run_select, run_update, QueryResult,
+    run_insert, run_select, run_update, run_vacuum, QueryResult,
 };
 use crate::sql::{parse_statement_with, Statement};
 use crate::storage::{Pager, Storage};
@@ -53,8 +53,8 @@ impl Database {
     /// Run the statements in `sql` and give the rows of the last `SELECT`.
     ///
     /// The result has no columns and no rows when `sql` has no `SELECT`.
-    /// `CREATE TABLE`, `CREATE INDEX`, `DROP INDEX`, `INSERT`, `DELETE` and
-    /// `UPDATE` change the database.
+    /// `CREATE TABLE`, `CREATE INDEX`, `DROP INDEX`, `INSERT`, `DELETE`,
+    /// `UPDATE` and `VACUUM` change the database.
     /// When such a statement gives an error, it changes nothing, and the
     /// statements before it stay.
     ///
@@ -134,6 +134,12 @@ impl Database {
                 Statement::Insert(insert) => self.change(|pager| run_insert(pager, &insert))?,
                 Statement::Delete(delete) => self.change(|pager| run_delete(pager, &delete))?,
                 Statement::Update(update) => self.change(|pager| run_update(pager, &update))?,
+                Statement::Vacuum => {
+                    if self.explicit {
+                        return Err(Error::Sql("cannot VACUUM from within a transaction".into()));
+                    }
+                    self.change(run_vacuum)?
+                }
                 Statement::Begin => self.transaction(false, "cannot start a transaction within")?,
                 Statement::Commit => {
                     self.transaction(true, "cannot commit - no")?;

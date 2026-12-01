@@ -101,6 +101,9 @@ A statement text can have more than one statement, with `;` between them.
   are removed. `DROP TABLE` of a view, of `sqlite_schema` and of a name that
   starts with `sqlite_` gives the error of the reference version.
 - `UPDATE ... SET ... WHERE`. It can change the rowid.
+- `VACUUM`: each table and index gets new pages, in the order of the schema,
+  the free list is empty, and the file is cut to the pages in use. The schema
+  rows keep their rowids. `VACUUM` in a transaction is an error.
 - `BEGIN`, `COMMIT`, `END` and `ROLLBACK`. Without `BEGIN`, each statement is
   one transaction. A statement that gives an error in a transaction changes
   nothing, and the earlier statements of the transaction stay.
@@ -130,7 +133,6 @@ for each line. The number is the issue that adds the feature.
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - Writing to the write-ahead log, checkpoints and `PRAGMA`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
-- `VACUUM` ([#31](https://github.com/faberline/rsqlite/issues/31)).
 - `ALTER TABLE`, a schema name before a table name (`main.t`),
   `AUTOINCREMENT`, `CREATE TEMP TABLE` and `STRICT`
   ([#34](https://github.com/faberline/rsqlite/issues/34)).
@@ -139,8 +141,8 @@ for each line. The number is the issue that adds the feature.
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER`,
-  `CREATE VIRTUAL TABLE`, `RIGHT JOIN`, `FULL JOIN`, `NATURAL` joins and
-  `JOIN ... USING`.
+  `CREATE VIRTUAL TABLE`, `RIGHT JOIN`, `FULL JOIN`, `NATURAL` joins,
+  `JOIN ... USING`, `VACUUM INTO` and `VACUUM` with a schema name.
 
 A table that has a trigger, a `CHECK` constraint, a descending `PRIMARY KEY`
 or `UNIQUE`, `AUTOINCREMENT`, an `ON CONFLICT` clause, or a default that is an
@@ -184,8 +186,13 @@ These are the differences in the features that `rsqlite` has.
   them is small and their rows fit in one page. The page that is not needed
   goes to the list of free pages. Pages of an index are not merged yet
   ([#109](https://github.com/faberline/rsqlite/issues/109)). A file can still
-  be larger than the file that the reference version makes; a later `VACUUM`
-  (#107) will write a file with no free pages.
+  be larger than the file that the reference version makes; `VACUUM` writes a
+  file with no free pages.
+- **`VACUUM`.** It reads the whole database into memory, and the order of the
+  pages can differ from the reference version. It gives the error "unsupported"
+  for a database with auto-vacuum, for an index that rsqlite cannot rebuild (a
+  descending column, `COLLATE`, an expression), for a `WITHOUT ROWID` table and
+  for a virtual table. Such a database is not changed.
 - **Memory.** A transaction keeps its changed pages in memory until `COMMIT`.
 - **`LIMIT` and `OFFSET`.** One constant or one bound parameter works. A whole
   number works, also as a real or a text (`LIMIT 2.0`, `LIMIT '2'`). Another

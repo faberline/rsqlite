@@ -248,7 +248,7 @@ fn each_unsupported_statement_says_so() {
         "SAVEPOINT s",
         "PRAGMA journal_mode = WAL",
         "PRAGMA user_version",
-        "VACUUM",
+        "VACUUM INTO 'x.db'",
         "ATTACH 'x.db' AS x",
         "EXPLAIN SELECT 1",
         "WITH w AS (SELECT 1) SELECT * FROM w",
