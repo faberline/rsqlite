@@ -106,7 +106,7 @@ fn drop_table_errors() {
     assert_eq!(syntax("DROP TABLE"), "incomplete input");
     assert!(syntax("DROP TABLE IF t").starts_with("near \"t\""));
     assert_eq!(
-        unsupported("DROP TABLE main.t"),
+        unsupported("DROP TABLE temp.t"),
         "a schema name before a table name"
     );
     assert_eq!(unsupported("DROP VIEW v"), "the statement DROP");

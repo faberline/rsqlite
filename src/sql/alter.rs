@@ -14,7 +14,11 @@ impl Parser<'_> {
         let table = self.table_name()?;
         if self.keyword("RENAME") {
             if self.keyword("TO") {
-                let new_name = self.table_name()?;
+                // The reference rejects a schema name on the new name.
+                let new_name = self.name()?;
+                if self.at_symbol(".") {
+                    return Err(unsupported("a schema name before a table name"));
+                }
                 return Ok(AlterTable {
                     table,
                     action: AlterAction::RenameTo(new_name),

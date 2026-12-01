@@ -205,13 +205,33 @@ impl Parser<'_> {
         Ok(name)
     }
 
-    /// Take the name of a table. A schema name before it is not supported.
+    /// Take the name of a table. The schema name `main` may come before it
+    /// (not case sensitive) and is dropped. `temp` and `temporary` stay
+    /// unsupported, and any other schema name is an error.
     pub(super) fn table_name(&mut self) -> Result<String> {
+        self.schema_table_name(false)
+    }
+
+    /// Take the name of a table with its optional schema name. `creating`
+    /// is true for `CREATE TABLE`, which reports an unknown schema name as
+    /// `unknown database`; other statements report `no such table`.
+    pub(super) fn schema_table_name(&mut self, creating: bool) -> Result<String> {
         let name = self.name()?;
-        if self.at_symbol(".") {
-            return Err(unsupported("a schema name before a table name"));
+        if !self.symbol(".") {
+            return Ok(name);
         }
-        Ok(name)
+        match name.to_ascii_lowercase().as_str() {
+            "main" => self.name(),
+            "temp" | "temporary" => Err(unsupported("a schema name before a table name")),
+            _ => {
+                let table = self.name()?;
+                if creating {
+                    Err(Error::Sql(format!("unknown database {name}")))
+                } else {
+                    Err(Error::Sql(format!("no such table: {name}.{table}")))
+                }
+            }
+        }
     }
 
     fn statement(&mut self) -> Result<Statement> {
