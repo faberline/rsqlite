@@ -21,16 +21,7 @@ const OTHER_EXPRESSIONS: [&str; 4] = [
 ];
 /// Functions that are not supported yet. A call of one of them gives the
 /// error "unsupported", as the other calls did before the scalar functions.
-const LATER_FUNCTIONS: [&str; 16] = [
-    "upper",
-    "lower",
-    "substr",
-    "substring",
-    "trim",
-    "ltrim",
-    "rtrim",
-    "replace",
-    "instr",
+const LATER_FUNCTIONS: [&str; 7] = [
     "hex",
     "quote",
     "round",
