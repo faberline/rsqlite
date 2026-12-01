@@ -1,5 +1,7 @@
 //! The scalar functions `typeof`, `length`, `abs`, `coalesce`, `ifnull`,
-//! `nullif` and `iif`, with the rules of SQLite 3.54.1.
+//! `nullif`, `iif` and the text functions `upper`, `lower`, `substr`,
+//! `substring`, `trim`, `ltrim`, `rtrim`, `replace` and `instr`, with the
+//! rules of SQLite 3.54.1.
 
 use super::arith::to_number;
 use super::compare::{compare, number_to_text, truth, Conversion};
@@ -15,6 +17,11 @@ pub(crate) fn arity(name: &str) -> Option<(usize, Option<usize>)> {
         "ifnull" | "nullif" => (2, Some(2)),
         "coalesce" => (2, None),
         "iif" => (2, None),
+        "upper" | "lower" => (1, Some(1)),
+        "substr" | "substring" => (2, Some(3)),
+        "trim" | "ltrim" | "rtrim" => (1, Some(2)),
+        "replace" => (3, Some(3)),
+        "instr" => (2, Some(2)),
         _ => return None,
     })
 }
@@ -49,6 +56,14 @@ pub(crate) fn call(name: &str, args: Vec<Value>) -> Result<Value> {
             },
         ),
         "iif" => Ok(iif(&args)),
+        "upper" => Ok(case(&args[0], true)),
+        "lower" => Ok(case(&args[0], false)),
+        "substr" | "substring" => Ok(substr(&args)),
+        "trim" => Ok(trim(&args, true, true)),
+        "ltrim" => Ok(trim(&args, true, false)),
+        "rtrim" => Ok(trim(&args, false, true)),
+        "replace" => Ok(replace(&args)),
+        "instr" => Ok(instr(&args)),
         _ => Err(Error::Sql(format!("no such function: {name}"))),
     }
 }
@@ -119,6 +134,166 @@ fn to_real(number: Option<Value>) -> f64 {
         Some(Value::Real(r)) => r,
         _ => 0.0,
     }
+}
+
+/// The text of a value for the text functions. NULL gives `None`; a blob
+/// reads as its bytes as text; a number gives its text form.
+fn as_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::Text(text) => Some(text.clone()),
+        Value::Blob(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        number => number_to_text(number),
+    }
+}
+
+/// True when one argument is NULL. Most text functions then give NULL.
+fn any_null(args: &[Value]) -> bool {
+    args.contains(&Value::Null)
+}
+
+/// `upper` or `lower`. Only ASCII letters change case.
+fn case(value: &Value, upper: bool) -> Value {
+    match as_text(value) {
+        None => Value::Null,
+        Some(text) if upper => Value::Text(text.to_ascii_uppercase()),
+        Some(text) => Value::Text(text.to_ascii_lowercase()),
+    }
+}
+
+/// `substr(x, start[, len])`. Text counts characters; a blob counts bytes
+/// and gives a blob. A position or a length that is not an integer is cut
+/// toward zero.
+fn substr(args: &[Value]) -> Value {
+    if any_null(args) {
+        return Value::Null;
+    }
+    let start = cut_to_integer(&args[1]);
+    let len = args.get(2).map(cut_to_integer);
+    match &args[0] {
+        Value::Blob(bytes) => Value::Blob(window(bytes, start, len).to_vec()),
+        value => {
+            let chars: Vec<char> = as_text(value).unwrap_or_default().chars().collect();
+            Value::Text(window(&chars, start, len).iter().collect())
+        }
+    }
+}
+
+/// The integer of a position or a length: a real is cut toward zero, as
+/// `CAST(.. AS INTEGER)` does, and text gives its number at the start.
+fn cut_to_integer(value: &Value) -> i64 {
+    match to_number(value) {
+        Some(Value::Integer(i)) => i,
+        Some(Value::Real(r)) => r as i64,
+        _ => 0,
+    }
+}
+
+/// The part of `items` that `substr` gives. A positive `start` counts from
+/// 1, a negative one from the end, and 0 starts before the first item. A
+/// negative `len` takes its items before `start`. No `len` means to the end.
+fn window<T>(items: &[T], start: i64, len: Option<i64>) -> &[T] {
+    let n = items.len() as i64;
+    let mut count = len.unwrap_or(i64::MAX);
+    let negative = count < 0;
+    if negative {
+        count = count.saturating_neg();
+    }
+    let mut first = start;
+    if first < 0 {
+        first = first.saturating_add(n);
+        if first < 0 {
+            count = count.saturating_add(first).max(0);
+            first = 0;
+        }
+    } else if first > 0 {
+        first -= 1;
+    } else if count > 0 {
+        count -= 1;
+    }
+    if negative {
+        first = first.saturating_sub(count);
+        if first < 0 {
+            count = count.saturating_add(first).max(0);
+            first = 0;
+        }
+    }
+    if first > n {
+        return &[];
+    }
+    let count = count.clamp(0, n - first);
+    &items[first as usize..(first + count) as usize]
+}
+
+/// `trim`, `ltrim` and `rtrim`. With one argument only spaces are removed;
+/// with a second argument, each character of it is removed from the ends.
+fn trim(args: &[Value], left: bool, right: bool) -> Value {
+    if any_null(args) {
+        return Value::Null;
+    }
+    let text = as_text(&args[0]).unwrap_or_default();
+    let set = args
+        .get(1)
+        .map_or(" ".to_string(), |chars| as_text(chars).unwrap_or_default());
+    let mut rest = text.as_str();
+    if left {
+        rest = rest.trim_start_matches(|c: char| set.contains(c));
+    }
+    if right {
+        rest = rest.trim_end_matches(|c: char| set.contains(c));
+    }
+    Value::Text(rest.to_string())
+}
+
+/// `replace(x, from, to)`. Every match of `from` becomes `to`, from left to
+/// right. An empty `from` returns `x` as it is, except that a blob gives
+/// text; the reference version checks `to` for NULL only when `from` is not
+/// empty.
+fn replace(args: &[Value]) -> Value {
+    let Some(text) = as_text(&args[0]) else {
+        return Value::Null;
+    };
+    let Some(from) = as_text(&args[1]) else {
+        return Value::Null;
+    };
+    if from.is_empty() {
+        return match &args[0] {
+            Value::Blob(_) => Value::Text(text),
+            _ => args[0].clone(),
+        };
+    }
+    let Some(to) = as_text(&args[2]) else {
+        return Value::Null;
+    };
+    Value::Text(text.replace(&from, &to))
+}
+
+/// `instr(x, y)`: the 1-based position of the first `y` in `x`, 0 when there
+/// is none. Two blobs count bytes; otherwise the count is in characters.
+fn instr(args: &[Value]) -> Value {
+    if any_null(args) {
+        return Value::Null;
+    }
+    let position = match (&args[0], &args[1]) {
+        (Value::Blob(x), Value::Blob(y)) => find_position(x, y),
+        _ => {
+            let x: Vec<char> = as_text(&args[0]).unwrap_or_default().chars().collect();
+            let y: Vec<char> = as_text(&args[1]).unwrap_or_default().chars().collect();
+            find_position(&x, &y)
+        }
+    };
+    Value::Integer(position)
+}
+
+/// The 1-based position of the first `needle` in `hay`, 0 when none. An
+/// empty needle is at position 1.
+fn find_position<T: PartialEq>(hay: &[T], needle: &[T]) -> i64 {
+    if needle.is_empty() {
+        return 1;
+    }
+    hay.windows(needle.len())
+        .position(|window| window == needle)
+        .map_or(0, |at| at as i64 + 1)
 }
 
 #[cfg(test)]
@@ -256,7 +431,12 @@ mod tests {
         assert_eq!(arity("coalesce"), Some((2, None)));
         assert_eq!(arity("ifnull"), Some((2, Some(2))));
         assert_eq!(arity("iif"), Some((2, None)));
-        assert_eq!(arity("upper"), None);
+        assert_eq!(arity("hex"), None);
+        assert_eq!(arity("upper"), Some((1, Some(1))));
+        assert_eq!(arity("substr"), Some((2, Some(3))));
+        assert_eq!(arity("trim"), Some((1, Some(2))));
+        assert_eq!(arity("replace"), Some((3, Some(3))));
+        assert_eq!(arity("instr"), Some((2, Some(2))));
     }
 
     #[test]
@@ -266,6 +446,171 @@ mod tests {
 
     #[test]
     fn an_unknown_name_is_an_error() {
-        assert!(call("upper", vec![text("a")]).is_err());
+        assert!(call("hex", vec![text("a")]).is_err());
+    }
+
+    #[test]
+    fn upper_and_lower_change_only_ascii_letters() {
+        assert_eq!(call("upper", vec![text("abcé")]).unwrap(), text("ABCé"));
+        assert_eq!(call("lower", vec![text("ABCÉ")]).unwrap(), text("abcÉ"));
+        assert_eq!(call("upper", vec![Value::Null]).unwrap(), Value::Null);
+        assert_eq!(call("upper", vec![int(12)]).unwrap(), text("12"));
+        assert_eq!(
+            call("upper", vec![Value::Blob(b"ab".to_vec())]).unwrap(),
+            text("AB")
+        );
+    }
+
+    #[test]
+    fn substr_follows_the_reference_for_the_known_values() {
+        let sub = |s: &str, start: i64, len: Option<i64>| {
+            let mut args = vec![text(s), int(start)];
+            args.extend(len.map(int));
+            call("substr", args).unwrap()
+        };
+        assert_eq!(sub("abc", 0, None), text("abc"));
+        assert_eq!(sub("abc", 0, Some(2)), text("a"));
+        assert_eq!(sub("abc", 1, Some(2)), text("ab"));
+        assert_eq!(sub("abc", 2, None), text("bc"));
+        assert_eq!(sub("abc", -1, None), text("c"));
+        assert_eq!(sub("abc", -2, Some(1)), text("b"));
+        assert_eq!(sub("abc", -5, Some(3)), text("a"));
+        assert_eq!(sub("abc", 2, Some(-1)), text("a"));
+        assert_eq!(sub("abc", 3, Some(-2)), text("ab"));
+        assert_eq!(sub("abc", 1, Some(0)), text(""));
+        assert_eq!(sub("abc", 100, None), text(""));
+        assert_eq!(sub("日本語", 2, Some(1)), text("本"));
+        assert_eq!(
+            call("substr", vec![Value::Blob(b"abc".to_vec()), int(2)]).unwrap(),
+            Value::Blob(b"bc".to_vec())
+        );
+        assert_eq!(
+            call("substr", vec![Value::Null, int(1)]).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            call("substr", vec![text("abc"), Value::Null]).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            call("substr", vec![text("abc"), int(1), Value::Null]).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            call("substr", vec![text("abc"), Value::Real(2.9)]).unwrap(),
+            text("bc")
+        );
+        assert_eq!(
+            call("substr", vec![int(12345), int(2), int(3)]).unwrap(),
+            text("234")
+        );
+    }
+
+    #[test]
+    fn trim_ltrim_and_rtrim_remove_spaces_or_the_given_characters() {
+        assert_eq!(call("trim", vec![text("  abc  ")]).unwrap(), text("abc"));
+        assert_eq!(call("ltrim", vec![text("  abc  ")]).unwrap(), text("abc  "));
+        assert_eq!(call("rtrim", vec![text("  abc  ")]).unwrap(), text("  abc"));
+        assert_eq!(call("trim", vec![text("\tabc")]).unwrap(), text("\tabc"));
+        assert_eq!(
+            call("trim", vec![text("aXbXc"), text("ac")]).unwrap(),
+            text("XbX")
+        );
+        assert_eq!(
+            call("trim", vec![text("日本語日"), text("日")]).unwrap(),
+            text("本語")
+        );
+        assert_eq!(
+            call("trim", vec![text("abc"), text("")]).unwrap(),
+            text("abc")
+        );
+        assert_eq!(call("trim", vec![Value::Null]).unwrap(), Value::Null);
+        assert_eq!(
+            call("trim", vec![text("a"), Value::Null]).unwrap(),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn replace_changes_each_match_and_an_empty_from_changes_nothing() {
+        assert_eq!(
+            call("replace", vec![text("aXbXc"), text("X"), text("--")]).unwrap(),
+            text("a--b--c")
+        );
+        assert_eq!(
+            call("replace", vec![text("aaa"), text("aa"), text("b")]).unwrap(),
+            text("ba")
+        );
+        assert_eq!(
+            call("replace", vec![text("abc"), text(""), text("z")]).unwrap(),
+            text("abc")
+        );
+        assert_eq!(
+            call("replace", vec![int(12345), text("3"), text("x")]).unwrap(),
+            text("12x45")
+        );
+        assert_eq!(
+            call("replace", vec![Value::Null, text("a"), text("b")]).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            call("replace", vec![text("a"), Value::Null, text("b")]).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            call("replace", vec![text("a"), text("a"), Value::Null]).unwrap(),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn replace_with_an_empty_from_gives_x_as_the_reference_does() {
+        assert_eq!(
+            call("replace", vec![int(12345), text(""), text("x")]).unwrap(),
+            int(12345)
+        );
+        assert_eq!(
+            call("replace", vec![text("abc"), text(""), Value::Null]).unwrap(),
+            text("abc")
+        );
+        assert_eq!(
+            call(
+                "replace",
+                vec![Value::Blob(b"abc".to_vec()), text(""), text("z")]
+            )
+            .unwrap(),
+            text("abc")
+        );
+    }
+
+    #[test]
+    fn instr_gives_a_character_or_a_byte_position() {
+        assert_eq!(
+            call("instr", vec![text("abcb"), text("b")]).unwrap(),
+            int(2)
+        );
+        assert_eq!(call("instr", vec![text("abc"), text("z")]).unwrap(), int(0));
+        assert_eq!(call("instr", vec![text("abc"), text("")]).unwrap(), int(1));
+        assert_eq!(
+            call("instr", vec![text("日本語"), text("語")]).unwrap(),
+            int(3)
+        );
+        assert_eq!(
+            call(
+                "instr",
+                vec![Value::Blob(b"abc".to_vec()), Value::Blob(b"c".to_vec())]
+            )
+            .unwrap(),
+            int(3)
+        );
+        assert_eq!(call("instr", vec![int(12345), int(34)]).unwrap(), int(3));
+        assert_eq!(
+            call("instr", vec![Value::Null, text("a")]).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            call("instr", vec![text("a"), Value::Null]).unwrap(),
+            Value::Null
+        );
     }
 }
