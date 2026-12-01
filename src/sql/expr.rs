@@ -9,6 +9,7 @@ use super::ast::{affinity_of, Affinity, AggregateFunc, BinaryOp, CompareOp, Expr
 use super::parser::{unsupported, Parser};
 use super::token::Token;
 use crate::error::{Error, Result};
+use crate::exec::function;
 use crate::value::Value;
 
 const OPERATOR_WORDS: [&str; 3] = ["REGEXP", "MATCH", "COLLATE"];
@@ -17,6 +18,17 @@ const OTHER_EXPRESSIONS: [&str; 4] = [
     "CURRENT_TIME",
     "CURRENT_DATE",
     "CURRENT_TIMESTAMP",
+];
+/// Functions that are not supported yet. A call of one of them gives the
+/// error "unsupported", as the other calls did before the scalar functions.
+const LATER_FUNCTIONS: [&str; 7] = [
+    "hex",
+    "quote",
+    "round",
+    "unicode",
+    "char",
+    "zeroblob",
+    "group_concat",
 ];
 
 fn compare(op: CompareOp, left: Expr, right: Expr) -> Expr {
@@ -470,11 +482,18 @@ impl Parser<'_> {
                 .get(self.at + 1)
                 .is_some_and(|t| t.token == Token::Symbol("("))
         {
-            let name = self.token_text(self.at);
-            if let Some(func) = aggregate_func(name) {
+            let name = self.token_text(self.at).to_string();
+            if let Some(func) = aggregate_func(&name) {
                 return self.aggregate_call(func);
             }
-            return Err(unsupported(&format!("the function {name}()")));
+            let lower = name.to_ascii_lowercase();
+            if LATER_FUNCTIONS.contains(&lower.as_str()) {
+                return Err(unsupported(&format!("the function {name}()")));
+            }
+            let Some((least, most)) = function::arity(&lower) else {
+                return Err(Error::Sql(format!("no such function: {name}")));
+            };
+            return self.function_call(name, least, most);
         }
         let first = self.name()?;
         if !self.symbol(".") {
@@ -490,6 +509,26 @@ impl Parser<'_> {
             table: Some(first),
             name: self.name()?,
         })
+    }
+
+    /// `name(args)` of a scalar function. The arguments are expressions,
+    /// separated by commas. The count must be in the range of `arity`.
+    fn function_call(&mut self, name: String, least: usize, most: Option<usize>) -> Result<Expr> {
+        self.advance(2);
+        let mut args = Vec::new();
+        if !self.symbol(")") {
+            loop {
+                args.push(self.expr()?);
+                if self.symbol(")") {
+                    break;
+                }
+                self.expect_symbol(",")?;
+            }
+        }
+        if args.len() < least || most.is_some_and(|most| args.len() > most) {
+            return Err(wrong_arguments(&name));
+        }
+        Ok(Expr::Function { name, args })
     }
 
     /// `CAST(value AS type)`. The type name is one or more words, with an

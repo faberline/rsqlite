@@ -10,6 +10,7 @@ pub enum Statement {
     CreateIndex(CreateIndex),
     DropIndex(DropIndex),
     DropTable(DropTable),
+    AlterTable(AlterTable),
     Insert(Insert),
     Delete(Delete),
     Update(Update),
@@ -71,6 +72,11 @@ pub enum Expr {
         base: Option<Box<Expr>>,
         branches: Vec<(Expr, Expr)>,
         otherwise: Option<Box<Expr>>,
+    },
+    /// `name(args)` of a scalar function. `name` is as the SQL writes it.
+    Function {
+        name: String,
+        args: Vec<Expr>,
     },
 }
 
@@ -288,6 +294,8 @@ pub struct CreateTable {
     pub columns: Vec<ColumnDef>,
     /// The column that is another name of the rowid: `INTEGER PRIMARY KEY`.
     pub rowid_alias: Option<usize>,
+    /// The automatic indexes of the table, in order: the positions in `columns` of the key columns of each `UNIQUE` and each `PRIMARY KEY` that is not the rowid alias. A key that repeats the columns of an earlier key is not in the list.
+    pub unique_keys: Vec<Vec<usize>>,
     /// The features of the table that stop a read and a write.
     pub read_limits: Vec<String>,
     /// The features of the table that stop a write.
@@ -329,6 +337,22 @@ pub struct DropTable {
     pub name: String,
     /// The statement has `IF EXISTS`.
     pub if_exists: bool,
+}
+
+/// An `ALTER TABLE` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlterTable {
+    /// The name of the table.
+    pub table: String,
+    /// The change to the table.
+    pub action: AlterAction,
+}
+
+/// The change of an `ALTER TABLE` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AlterAction {
+    /// `RENAME TO new_name`: the new name of the table.
+    RenameTo(String),
 }
 
 #[cfg(test)]

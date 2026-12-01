@@ -1052,3 +1052,63 @@ fn cast_errors() {
         }
     );
 }
+
+#[test]
+fn function_calls_parse() {
+    let lit = |i| Expr::Literal(Value::Integer(i));
+    let call = |name: &str, args: Vec<Expr>| Expr::Function {
+        name: name.into(),
+        args,
+    };
+    assert_eq!(expr("abs(1)"), call("abs", vec![lit(1)]));
+    assert_eq!(
+        expr("coalesce(1, 2)"),
+        call("coalesce", vec![lit(1), lit(2)])
+    );
+    assert_eq!(
+        expr("abs(abs(1))"),
+        call("abs", vec![call("abs", vec![lit(1)])])
+    );
+    assert_eq!(expr("ABS(1)"), call("ABS", vec![lit(1)]));
+    assert_eq!(
+        expr("abs(a + 1)"),
+        call(
+            "abs",
+            vec![Expr::Binary(
+                BinaryOp::Add,
+                Box::new(col("a")),
+                Box::new(int(1))
+            )]
+        )
+    );
+}
+
+#[test]
+fn function_call_errors() {
+    let message = |sql: &str| match error(sql) {
+        Error::Sql(message) => message,
+        other => panic!("{sql}: {other:?}"),
+    };
+    assert_eq!(
+        message("SELECT abs()"),
+        "wrong number of arguments to function abs()"
+    );
+    assert_eq!(
+        message("SELECT ABS()"),
+        "wrong number of arguments to function ABS()"
+    );
+    assert_eq!(
+        message("SELECT abs(1, 2)"),
+        "wrong number of arguments to function abs()"
+    );
+    assert_eq!(
+        message("SELECT ifnull(1)"),
+        "wrong number of arguments to function ifnull()"
+    );
+    assert_eq!(
+        message("SELECT coalesce(1)"),
+        "wrong number of arguments to function coalesce()"
+    );
+    assert_eq!(message("SELECT foo(1)"), "no such function: foo");
+    assert_eq!(message("SELECT Foo(1)"), "no such function: Foo");
+}

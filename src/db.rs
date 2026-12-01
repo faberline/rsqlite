@@ -45,6 +45,11 @@ impl Database {
         })
     }
 
+    /// The number of page reads so far. A test uses the difference of two values to measure a query.
+    pub fn pages_read(&self) -> u64 {
+        self.pager.pages_read()
+    }
+
     /// Run the statements in `sql` and give the rows of the last `SELECT`.
     ///
     /// The result has no columns and no rows when `sql` has no `SELECT`.
@@ -123,6 +128,9 @@ impl Database {
                 }
                 Statement::DropIndex(drop) => self.change(|pager| run_drop_index(pager, &drop))?,
                 Statement::DropTable(drop) => self.change(|pager| run_drop_table(pager, &drop))?,
+                Statement::AlterTable(_) => {
+                    return Err(Error::Unsupported("ALTER TABLE RENAME TO".into()))
+                }
                 Statement::Insert(insert) => self.change(|pager| run_insert(pager, &insert))?,
                 Statement::Delete(delete) => self.change(|pager| run_delete(pager, &delete))?,
                 Statement::Update(update) => self.change(|pager| run_update(pager, &update))?,

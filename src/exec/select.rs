@@ -1,9 +1,11 @@
-//! `SELECT`: nested loops over the tables of `FROM` (a full scan of each),
+//! `SELECT`: nested loops over the tables of `FROM` (a full scan of each,
+//! or for an equality on an indexed column of one table, a lookup by index),
 //! then a sort and a limit.
 
 use super::aggregate::Accumulator;
 use super::compare::{compare_values, truth};
 use super::expr::{bind, bind_with, column_name, eval, AggregateSpec, Bound, Row};
+use super::lookup::index_rows;
 use super::table::Table;
 use crate::btree::TableCursor;
 use crate::error::{Error, Result};
@@ -31,7 +33,7 @@ enum SortKey {
 }
 
 /// The rows of one table: the rowid and the values of each row.
-type Rows = Vec<(i64, Vec<Value>)>;
+pub(super) type Rows = Vec<(i64, Vec<Value>)>;
 
 /// `1st`, `2nd`, `3rd`, `4th`, as SQLite writes a position.
 fn ordinal(n: usize) -> String {
@@ -367,6 +369,12 @@ fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
                 .collect(),
             otherwise: otherwise.as_deref().map(sub),
         },
+        Bound::Function(name, args) => Bound::Function(
+            name.clone(),
+            args.iter()
+                .map(|arg| substitute(arg, results, has_row))
+                .collect(),
+        ),
         Bound::Literal(_) | Bound::Column(_) | Bound::Rowid(_) => bound.clone(),
     }
 }
@@ -480,10 +488,17 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
         kept.push((sort_values, output));
         Ok(())
     };
-    let sources: Vec<Rows> = tables
-        .iter()
-        .map(|table| read_rows(pager, table))
-        .collect::<Result<_>>()?;
+    // One table with no join: an equality on an indexed column reads only its rows.
+    let sources: Vec<Rows> = match tables {
+        [table] => match index_rows(pager, table, select.where_clause.as_ref())? {
+            Some(rows) => vec![rows],
+            None => vec![read_rows(pager, table)?],
+        },
+        _ => tables
+            .iter()
+            .map(|table| read_rows(pager, table))
+            .collect::<Result<_>>()?,
+    };
     let widths: Vec<usize> = tables.iter().map(|table| table.columns.len()).collect();
     for_each_combination(&sources, &widths, &links, &mut keep)?;
     // An aggregate query gives exactly one row, with no sort.
@@ -1007,6 +1022,15 @@ mod tests {
         assert_eq!(
             db.query("SELECT count(count(*)) FROM t").unwrap_err(),
             Error::Sql("misuse of aggregate function count()".into())
+        );
+    }
+
+    #[test]
+    fn substitute_replaces_the_aggregates_inside_a_function_call() {
+        let call = Bound::Function("abs".into(), vec![Bound::Aggregate(0)]);
+        assert_eq!(
+            substitute(&call, &[Value::Integer(-5)], true),
+            Bound::Function("abs".into(), vec![Bound::Literal(Value::Integer(-5))])
         );
     }
 }

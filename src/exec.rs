@@ -8,9 +8,11 @@ mod compare;
 mod create;
 mod drop;
 mod expr;
+pub(crate) mod function;
 mod index;
 mod insert;
 mod keys;
+mod lookup;
 mod pattern;
 mod select;
 mod table;
@@ -29,3 +31,5 @@ pub use select::QueryResult;
 mod tests_drop;
 #[cfg(test)]
 mod tests_index;
+#[cfg(test)]
+mod tests_lookup;

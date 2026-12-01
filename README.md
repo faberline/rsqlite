@@ -51,6 +51,7 @@ A statement text can have more than one statement, with `;` between them.
   - Result columns: `*`, column names, constants, expressions with the operators below, the rowid names `rowid`,
     `_rowid_` and `oid`, and another name for a result column (`AS`).
   - `SELECT` without `FROM`, for constants.
+  - One table: `WHERE col = literal` (or such a term inside `AND`) on the first column of an index reads only the matching rows through the index.
   - The aggregate functions `count`, `sum`, `total`, `avg`, `min`, `max` and
     `group_concat` with one argument (`group_concat` also with a separator),
     or `count(*)`, and without `GROUP BY`. `DISTINCT` is allowed before the
@@ -78,6 +79,10 @@ A statement text can have more than one statement, with `;` between them.
     length in brackets is read and ignored. The results are the results of the
     reference version, also for NULL, text with a number at its start, blobs
     and a big real.
+  - The scalar functions `typeof`, `length`, `abs`, `coalesce`, `ifnull`,
+    `nullif`, `iif`, `upper`, `lower`, `substr`, `substring`, `trim`, `ltrim`,
+    `rtrim`, `replace` and `instr`, in every expression, with the results of
+    the reference version. A function name is not case sensitive.
   - Operators in result columns, `WHERE`, `ORDER BY`, `UPDATE ... SET` and
     `INSERT ... VALUES`: `+`, `-`, `*`, `/`, `%`, `||`, `&`, `|`, `<<`, `>>`,
     and the prefix signs `-`, `+` and `~`, in the order and with the results
@@ -86,7 +91,8 @@ A statement text can have more than one statement, with `;` between them.
   - `LIMIT n`, `LIMIT n OFFSET m` and `LIMIT m, n`.
   - The tables `sqlite_schema` and `sqlite_master`.
 - `CREATE TABLE`, with `IF NOT EXISTS`: column types, `NOT NULL`, constant
-  defaults, an `INTEGER PRIMARY KEY` column and a `REFERENCES` clause.
+  defaults, an `INTEGER PRIMARY KEY` column, `UNIQUE` and `PRIMARY KEY`
+  constraints, and a `REFERENCES` clause.
 - `INSERT INTO ... VALUES` with one or more rows, a column list, and
   `DEFAULT VALUES`. A row without a rowid gets the next rowid.
 - `DELETE FROM ... WHERE`.
@@ -116,13 +122,11 @@ the feature, and changes nothing. The test
 `each_unsupported_statement_says_so` in `tests/it/mvp.rs` has one statement
 for each line. The number is the issue that adds the feature.
 
-- Indexes: a primary key that is not `INTEGER PRIMARY KEY`, `WITHOUT ROWID`,
-  a descending index column, `COLLATE` and expressions in an index, a partial
-  index, and a `UNIQUE` constraint in `CREATE TABLE`
-  ([#26](https://github.com/faberline/rsqlite/issues/26)).
+- Indexes: `WITHOUT ROWID`, a descending index column, `COLLATE` and
+  expressions in an index, and a partial index.
 - `GROUP BY` and `HAVING`
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
-- All functions, `CHECK`, `COLLATE` and a default that is an expression
+- The other functions, `CHECK`, `COLLATE` and a default that is an expression
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - Writing to the write-ahead log, checkpoints and `PRAGMA`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
@@ -138,8 +142,8 @@ for each line. The number is the issue that adds the feature.
   `CREATE VIRTUAL TABLE`, `RIGHT JOIN`, `FULL JOIN`, `NATURAL` joins and
   `JOIN ... USING`.
 
-A table that has a trigger, a `UNIQUE` or `CHECK` constraint, a primary key
-that is not `INTEGER PRIMARY KEY`, `AUTOINCREMENT`, or a default that is an
+A table that has a trigger, a `CHECK` constraint, a descending `PRIMARY KEY`
+or `UNIQUE`, `AUTOINCREMENT`, an `ON CONFLICT` clause, or a default that is an
 expression is read-only: `SELECT` reads it, and a change gives the
 error "unsupported". A database in WAL mode, a database with auto-vacuum, a
 database with UTF-16 text and a database with a WAL file that is not empty are
@@ -150,9 +154,10 @@ write the WAL, run a checkpoint or use the `-shm` file.
 The library can read an index B-tree (`IndexCursor`), insert a key in it
 (`insert_index_key`) and delete a key from it (`delete_index_key`).
 `CREATE INDEX` and `DROP INDEX` make and remove an index B-tree.
-`INSERT`, `DELETE` and `UPDATE` keep each index of `CREATE INDEX` correct. A
-table with an index that rsqlite cannot read (for example an index on an
-expression) is read-only. `SELECT` does not use an index yet.
+`INSERT`, `DELETE` and `UPDATE` keep each index of `CREATE INDEX` correct, and
+the automatic index of each `UNIQUE` and `PRIMARY KEY` that is not the rowid
+(`sqlite_autoindex_<table>_<n>`). A table with an index that rsqlite cannot read (for example an index on an
+expression) is read-only. `SELECT` on one table uses an index for `WHERE col = literal` (and for such a term inside `AND`) when `col` is the first column of an index; other queries read the whole table.
 
 ## Known differences from SQLite 3.54.1
 
