@@ -86,8 +86,10 @@ A statement text can have more than one statement, with `;` between them.
     and a big real.
   - The scalar functions `typeof`, `length`, `abs`, `coalesce`, `ifnull`,
     `nullif`, `iif`, `upper`, `lower`, `substr`, `substring`, `trim`, `ltrim`,
-    `rtrim`, `replace` and `instr`, in every expression, with the results of
-    the reference version. A function name is not case sensitive.
+    `rtrim`, `replace`, `instr`, `hex`, `quote`, `round`, `unicode`, `char` and
+    `zeroblob`, and `min` and `max` with two or more arguments (one argument
+    is the aggregate), in every expression, with the results of the reference
+    version. A function name is not case sensitive.
   - Operators in result columns, `WHERE`, `ORDER BY`, `UPDATE ... SET` and
     `INSERT ... VALUES`: `+`, `-`, `*`, `/`, `%`, `||`, `&`, `|`, `<<`, `>>`,
     and the prefix signs `-`, `+` and `~`, in the order and with the results

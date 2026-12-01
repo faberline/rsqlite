@@ -1084,6 +1084,30 @@ fn function_calls_parse() {
 }
 
 #[test]
+fn min_and_max_with_many_arguments_are_scalar_calls() {
+    let lit = |i| Expr::Literal(Value::Integer(i));
+    let call = |name: &str, args: Vec<Expr>| Expr::Function {
+        name: name.into(),
+        args,
+    };
+    assert_eq!(expr("min(1, 2)"), call("min", vec![lit(1), lit(2)]));
+    assert_eq!(
+        expr("max(a, b, c)"),
+        call("max", vec![col("a"), col("b"), col("c")])
+    );
+    // One argument stays an aggregate.
+    assert_eq!(
+        expr("min(a)"),
+        Expr::Aggregate {
+            func: AggregateFunc::Min,
+            arg: Some(Box::new(col("a"))),
+            distinct: false,
+            separator: None,
+        }
+    );
+}
+
+#[test]
 fn function_call_errors() {
     let message = |sql: &str| match error(sql) {
         Error::Sql(message) => message,
