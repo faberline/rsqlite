@@ -47,6 +47,8 @@ pub struct Pager {
     failed: bool,
     /// Tells whether the master journal that a journal names exists.
     master_exists: fn(&str) -> bool,
+    /// The number of calls of `read_page` that passed the page number check.
+    pages_read: u64,
 }
 
 /// A master journal is taken as there: a storage has no file names.
@@ -134,6 +136,7 @@ impl Pager {
             saved: None,
             failed: false,
             master_exists,
+            pages_read: 0,
         };
         pager.load(false)?;
         Ok(pager)
@@ -230,6 +233,11 @@ impl Pager {
         self.page_count
     }
 
+    /// The number of page reads so far. A test uses the difference of two values to measure a query.
+    pub fn pages_read(&self) -> u64 {
+        self.pages_read
+    }
+
     /// The bytes of a page that hold content.
     pub fn usable_size(&self) -> usize {
         self.header.usable_size() as usize
@@ -256,6 +264,7 @@ impl Pager {
     /// The bytes of page `number`. The first page has the number 1.
     pub fn read_page(&mut self, number: u32) -> Result<Vec<u8>> {
         self.check_page_number(number)?;
+        self.pages_read += 1;
         if let Some(page) = self.dirty.get(&number) {
             return Ok(page.clone());
         }

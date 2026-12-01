@@ -123,6 +123,42 @@ impl IndexCursor {
         Ok(None)
     }
 
+    /// Put the cursor before the first entry whose key is not less than
+    /// `probe`. The next `next_entry` call gives that entry.
+    pub fn seek(
+        &mut self,
+        pager: &mut Pager,
+        probe: &[Value],
+        affinities: &[Affinity],
+    ) -> Result<()> {
+        self.started = true;
+        self.stack.clear();
+        let mut number = self.root;
+        loop {
+            self.push(pager, number)?;
+            let frame = self.stack.last_mut().expect("the frame was pushed");
+            match &frame.page {
+                IndexPage::Leaf(cells) => {
+                    frame.next = first_not_less(pager, cells, probe, affinities)?;
+                    return Ok(());
+                }
+                IndexPage::Interior { cells, right_child } => {
+                    let n = cells.len();
+                    let i = first_not_less(pager, cells, probe, affinities)?;
+                    if i < n {
+                        // Steps `2 * i` and `2 * i + 1` are the left child of
+                        // cell `i` and cell `i`; the child is entered now.
+                        frame.next = 2 * i + 1;
+                        number = cells[i].left_child;
+                    } else {
+                        frame.next = 2 * n + 1;
+                        number = *right_child;
+                    }
+                }
+            }
+        }
+    }
+
     fn push(&mut self, pager: &mut Pager, number: u32) -> Result<()> {
         if self.stack.len() >= MAX_DEPTH {
             return Err(Error::Corrupt(format!(
@@ -135,6 +171,23 @@ impl IndexCursor {
         self.stack.push(Frame { page, next: 0 });
         Ok(())
     }
+}
+
+/// The index of the first cell whose key is not less than `probe`, or the
+/// number of cells when every key is less.
+fn first_not_less(
+    pager: &mut Pager,
+    cells: &[IndexCell],
+    probe: &[Value],
+    affinities: &[Affinity],
+) -> Result<usize> {
+    for (i, cell) in cells.iter().enumerate() {
+        let (key, _) = read_entry(pager, cell)?;
+        if compare_index_keys(&key, probe, affinities) != Ordering::Less {
+            return Ok(i);
+        }
+    }
+    Ok(cells.len())
 }
 
 /// Compare a stored index key with a probe. The affinity of a column converts
@@ -508,5 +561,115 @@ mod tests {
             ),
             Ordering::Greater
         );
+    }
+
+    /// The key of the first entry that `seek` gives for `probe`.
+    fn first_key_from(
+        pager: &mut Pager,
+        root: u32,
+        probe: &[Value],
+        affinities: &[Affinity],
+    ) -> Result<Option<Value>> {
+        let mut cursor = IndexCursor::new(root);
+        cursor.seek(pager, probe, affinities)?;
+        Ok(cursor
+            .next_entry(pager)?
+            .map(|(values, _)| values[0].clone()))
+    }
+
+    #[test]
+    fn seek_finds_the_first_entry_not_less() {
+        // The tree of `a_tree_of_three_levels_is_read_in_order`.
+        let mut pager = pager(vec![
+            encode(
+                IndexPage::Interior {
+                    cells: vec![with_child(entry(10, 1000), 3)],
+                    right_child: 4,
+                },
+                2,
+            ),
+            encode(
+                IndexPage::Interior {
+                    cells: vec![with_child(entry(4, 400), 5)],
+                    right_child: 6,
+                },
+                3,
+            ),
+            encode(
+                IndexPage::Interior {
+                    cells: vec![with_child(entry(16, 1600), 7)],
+                    right_child: 8,
+                },
+                4,
+            ),
+            encode(IndexPage::Leaf(vec![entry(1, 100), entry(2, 200)]), 5),
+            encode(IndexPage::Leaf(vec![entry(5, 500), entry(6, 600)]), 6),
+            encode(IndexPage::Leaf(vec![entry(11, 1100), entry(12, 1200)]), 7),
+            encode(IndexPage::Leaf(vec![entry(17, 1700), entry(18, 1800)]), 8),
+        ]);
+        let cases = [
+            (0, Some(1)),
+            (1, Some(1)),
+            (3, Some(4)),
+            (4, Some(4)),
+            (10, Some(10)),
+            (13, Some(16)),
+            (18, Some(18)),
+            (19, None),
+        ];
+        for (probe, want) in cases {
+            let got = first_key_from(&mut pager, 2, &[Value::Integer(probe)], &[]).unwrap();
+            assert_eq!(got, want.map(Value::Integer), "probe {probe}");
+        }
+        // After a seek the entries continue in key order.
+        let mut cursor = IndexCursor::new(2);
+        cursor.seek(&mut pager, &[Value::Integer(3)], &[]).unwrap();
+        let mut keys = Vec::new();
+        while let Some((values, _)) = cursor.next_entry(&mut pager).unwrap() {
+            keys.push(values[0].clone());
+        }
+        let want: Vec<Value> = [4, 5, 6, 10, 11, 12, 16, 17, 18]
+            .into_iter()
+            .map(Value::Integer)
+            .collect();
+        assert_eq!(keys, want);
+    }
+
+    #[test]
+    fn seek_uses_the_affinity() {
+        let mut pager = pager(vec![encode(
+            IndexPage::Leaf(vec![entry(4, 400), entry(5, 500), entry(6, 600)]),
+            2,
+        )]);
+        let got = first_key_from(
+            &mut pager,
+            2,
+            &[Value::Text("5".into())],
+            &[Affinity::Integer],
+        )
+        .unwrap();
+        assert_eq!(got, Some(Value::Integer(5)));
+    }
+
+    #[test]
+    fn seek_in_a_cycle_is_corrupt() {
+        let mut pager = pager(vec![
+            encode(
+                IndexPage::Interior {
+                    cells: vec![with_child(entry(4, 1), 3)],
+                    right_child: 3,
+                },
+                2,
+            ),
+            encode(
+                IndexPage::Interior {
+                    cells: vec![with_child(entry(4, 2), 2)],
+                    right_child: 2,
+                },
+                3,
+            ),
+        ]);
+        let err = first_key_from(&mut pager, 2, &[Value::Integer(0)], &[]).unwrap_err();
+        assert!(err.to_string().contains("a cycle of pages"), "{err}");
     }
 }
