@@ -32,9 +32,16 @@ What exists:
   and examine the file.
 - `PRAGMA journal_mode`. It reads the mode. `= wal` and `= delete` switch a
   database file between the rollback journal and WAL mode. Leaving WAL mode is
-  refused while the `-wal` file has frames, because a checkpoint is not there
-  yet. The other modes (`truncate`, `persist`, `memory`, `off`) and the other
+  refused while the `-wal` file has frames; `PRAGMA wal_checkpoint` empties it.
+  The other modes (`truncate`, `persist`, `memory`, `off`) and the other
   `PRAGMA` statements give the error "unsupported".
+- `PRAGMA wal_checkpoint`, with no mode, with a mode in parentheses (`PASSIVE`,
+  `FULL`, `RESTART` or `TRUNCATE`) or after `=`. Every mode runs the same full checkpoint: it
+  copies the newest committed version of each page from the `-wal` file to the
+  database file, then cuts the `-wal` file to 0 bytes. The result is one row
+  with `busy`, `log` and `checkpointed`. Outside WAL mode the row is `0, -1, -1`.
+  A commit in WAL mode that leaves 1000 or more frames in the `-wal` file runs
+  the same checkpoint.
 - The library: `Database::open`, `Database::query`, `Database::execute`,
   `Database::query_with` and `Database::execute_with`.
   A file that does not exist opens as an empty database. The first commit
@@ -147,7 +154,7 @@ for each line. The number is the issue that adds the feature.
 - The other functions, `COLLATE` and a default that is `CURRENT_TIME`,
   `CURRENT_DATE` or `CURRENT_TIMESTAMP`
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
-- Checkpoints, and the `PRAGMA` statements other than `journal_mode`
+- The `PRAGMA` statements other than `journal_mode` and `wal_checkpoint`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
 - `ALTER TABLE`, the schema name `temp` before a table name,
   `AUTOINCREMENT`, `CREATE TEMP TABLE` and `STRICT`
@@ -167,8 +174,9 @@ error "unsupported". A database with auto-vacuum, a database with UTF-16 text
 and a rollback-journal database with a WAL file that is not empty are
 read-only in the same way. In WAL mode a commit appends frames to the `-wal`
 file and does not change the database file. `rsqlite` reads the newest
-committed version of each page from the WAL file. It does not run a
-checkpoint, and it does not use the `-shm` file.
+committed version of each page from the WAL file. A checkpoint copies the
+committed pages to the database file, as described in `PRAGMA wal_checkpoint`
+above. `rsqlite` does not use the `-shm` file.
 
 The library can read an index B-tree (`IndexCursor`), insert a key in it
 (`insert_index_key`) and delete a key from it (`delete_index_key`).

@@ -26,7 +26,7 @@ pub(crate) use create::run_create_table;
 pub(crate) use drop::run_drop_table;
 pub(crate) use index::{run_create_index, run_drop_index};
 pub(crate) use insert::run_insert;
-pub(crate) use pragma::{journal_mode_is_wal, read_journal_mode, set_journal_mode};
+pub(crate) use pragma::{journal_mode_is_wal, read_journal_mode, set_journal_mode, wal_checkpoint};
 pub(crate) use select::run_select;
 pub use select::QueryResult;
 pub(crate) use vacuum::run_vacuum;

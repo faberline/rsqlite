@@ -4,7 +4,7 @@
 use super::file::{FileStorage, MemStorage, Storage};
 use super::journal::{roll_back, write_journal};
 use super::savepoint::Undo;
-use super::wal::{append_commit, WalIndex};
+use super::wal::{append_commit, checkpoint, WalIndex};
 use crate::error::{Error, Result};
 use crate::format::{Header, TextEncoding, HEADER_SIZE, REFERENCE_VERSION_NUMBER};
 use std::collections::BTreeMap;
@@ -14,6 +14,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The page size of a database that rsqlite makes.
 const NEW_PAGE_SIZE: u32 = 4096;
+/// The number of WAL frames at which a commit runs a checkpoint (the default of the reference).
+const AUTO_CHECKPOINT_FRAMES: u32 = 1000;
 
 /// Access to the pages of one database.
 ///
@@ -468,6 +470,7 @@ impl Pager {
         let wal_mode = self.wal_mode() && !self.journal_commit;
         let result = if wal_mode {
             self.write_wal(page_count)
+                .and_then(|()| self.auto_checkpoint())
         } else {
             self.write_out()
         };
@@ -520,6 +523,64 @@ impl Pager {
             }
         }
         Ok(())
+    }
+
+    /// After a WAL commit: run a checkpoint when the WAL has the frames of
+    /// the automatic checkpoint. The caller holds the storage lock.
+    fn auto_checkpoint(&mut self) -> Result<()> {
+        if self.wal_index.frame_count(self.header.page_size) >= AUTO_CHECKPOINT_FRAMES {
+            self.checkpoint_wal()?;
+        }
+        Ok(())
+    }
+
+    /// Copy the newest committed page of the WAL to the database file and
+    /// reset the WAL. The caller holds the storage lock. Returns the frame
+    /// count of the WAL before the reset.
+    fn checkpoint_wal(&mut self) -> Result<u32> {
+        let wal = self
+            .wal
+            .as_mut()
+            .expect("a checkpoint in WAL mode has a WAL");
+        let frames = checkpoint(
+            wal.as_mut(),
+            self.storage.as_mut(),
+            &self.wal_index,
+            self.header.page_size,
+        )?;
+        self.wal_index = WalIndex::empty();
+        self.disk_pages = self.page_count;
+        Ok(frames)
+    }
+
+    /// Run a checkpoint: copy the committed pages of the WAL to the database
+    /// file and reset the WAL. Returns the frame count that was copied, or
+    /// `None` when the database is not in WAL mode. The result is an error in
+    /// a transaction.
+    pub fn checkpoint(&mut self) -> Result<Option<u32>> {
+        if self.saved.is_some() {
+            return if self.wal_mode() {
+                Err(Error::Unsupported("a checkpoint in a transaction".into()))
+            } else {
+                Ok(None)
+            };
+        }
+        self.refresh()?;
+        if !self.wal_mode() {
+            return Ok(None);
+        }
+        self.storage.lock()?;
+        let result = self.checkpoint_wal();
+        self.storage.unlock();
+        self.failed = result.is_err();
+        result.map(Some)
+    }
+
+    /// The number of frames in the WAL, or `None` when the database is not in
+    /// WAL mode. Call [`Pager::refresh`] first.
+    pub fn wal_frames(&self) -> Option<u32> {
+        self.wal_mode()
+            .then(|| self.wal_index.frame_count(self.header.page_size))
     }
 
     /// Write the journal, then the changed pages, then remove the journal.
