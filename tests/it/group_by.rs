@@ -1,4 +1,4 @@
-//! `GROUP BY` in a `SELECT`, compared with the reference program. The queries
+//! `GROUP BY` and `HAVING` in a `SELECT`, compared with the reference program. The queries
 //! change no file, so the integrity check reads the file that the reference
 //! program made.
 
@@ -169,7 +169,97 @@ fn errors_are_the_same() {
         "SELECT a, count(*) FROM empty GROUP BY 2",
         "SELECT count(*) + 1 FROM empty GROUP BY 1",
         "SELECT CASE WHEN 0 THEN 1 ELSE count(*) END FROM empty GROUP BY 1",
+        "SELECT a FROM empty HAVING a",
+        "SELECT a FROM empty GROUP BY a HAVING nope",
     ] {
         same_error(&db, sql);
     }
+}
+
+#[test]
+fn having() {
+    let dir = TempDir::new("group-by-having");
+    let db = kinds_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT t, count(*) FROM kinds GROUP BY t HAVING count(*) > 2",
+            "SELECT t FROM kinds GROUP BY t HAVING sum(i) IS NULL",
+            "SELECT t, count(*) FROM kinds GROUP BY t HAVING t IS NOT NULL AND count(*) = 1",
+            "SELECT t FROM kinds GROUP BY t HAVING max(i) > 1",
+            "SELECT t FROM kinds GROUP BY t HAVING count(*) > 1 ORDER BY count(*) DESC, t",
+            "SELECT i, count(*) FROM kinds GROUP BY i HAVING i + 0 > 1",
+        ],
+    );
+    integrity_is_ok(&db);
+}
+
+#[test]
+fn having_with_an_alias() {
+    let dir = TempDir::new("group-by-having-alias");
+    let db = kinds_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT t, count(*) AS c FROM kinds GROUP BY t HAVING c > 1",
+            "SELECT t AS k, count(*) FROM kinds GROUP BY k HAVING k IS NOT NULL",
+            "SELECT i AS t, count(*) AS c FROM kinds GROUP BY t HAVING c > 1 AND t IS NOT NULL",
+            "SELECT count(*) AS c FROM kinds HAVING c > 1",
+        ],
+    );
+}
+
+#[test]
+fn having_with_min_or_max_only_in_having() {
+    let dir = TempDir::new("group-by-having-minmax");
+    let db = kinds_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT t, id FROM kinds GROUP BY t HAVING min(id) > 3",
+            "SELECT t, id FROM kinds GROUP BY t HAVING max(id) > 3",
+            "SELECT t, i FROM kinds GROUP BY t HAVING max(i) IS NOT NULL",
+        ],
+    );
+}
+
+#[test]
+fn having_without_group_by() {
+    let dir = TempDir::new("group-by-having-whole");
+    let db = kinds_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT count(*) FROM kinds HAVING count(*) > 1",
+            "SELECT count(*) FROM kinds HAVING count(*) > 100",
+            "SELECT sum(i) FROM kinds HAVING 1",
+            "SELECT count(*) FROM empty HAVING count(*) = 0",
+            "SELECT count(*) FROM empty HAVING count(*) > 0",
+        ],
+    );
+    integrity_is_ok(&db);
+}
+
+#[test]
+fn having_keeps_no_group() {
+    let dir = TempDir::new("group-by-having-none");
+    let db = kinds_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT t FROM kinds GROUP BY t HAVING 0",
+            "SELECT t FROM kinds GROUP BY t HAVING NULL",
+            "SELECT a FROM empty GROUP BY a HAVING count(*) > 0",
+        ],
+    );
+}
+
+#[test]
+fn having_names_of_the_columns() {
+    let dir = TempDir::new("group-by-having-names");
+    let db = kinds_db(&dir);
+    same_names(
+        &db,
+        "SELECT t, count(*) AS c FROM kinds GROUP BY t HAVING c > 1",
+    );
 }
