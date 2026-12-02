@@ -8,6 +8,7 @@ mod arith;
 mod btree;
 mod cast;
 mod change;
+mod check_default;
 mod cli;
 mod delete_merge;
 mod differential;

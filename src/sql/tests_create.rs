@@ -38,6 +38,7 @@ fn a_plain_table() {
         ],
         rowid_alias: Some(0),
         unique_keys: Vec::new(),
+        checks: Vec::new(),
         read_limits: Vec::new(),
         write_limits: Vec::new(),
         sql: "CREATE TABLE T1 (id INTEGER PRIMARY KEY, name text not null, \"a b\", n DOUBLE PRECISION, v VARCHAR(10), d DECIMAL(10, 2))".into(),
@@ -73,11 +74,14 @@ fn default_values() {
     assert_eq!(table.write_limits, Vec::<String>::new());
 
     let table = create("CREATE TABLE t(a DEFAULT (1 + (2)), b DEFAULT CURRENT_TIMESTAMP, c)");
-    assert_eq!(table.columns[0].default, ColumnDefault::Expression);
+    assert!(matches!(
+        table.columns[0].default,
+        ColumnDefault::Computed(_)
+    ));
     assert_eq!(table.columns[1].default, ColumnDefault::Expression);
     assert_eq!(
         table.write_limits,
-        vec!["a default value that is an expression"; 2]
+        vec!["a default value that is an expression"]
     );
 }
 
@@ -203,6 +207,37 @@ fn a_key_names_a_missing_column() {
 }
 
 #[test]
+fn check_constraints_are_kept() {
+    let table = create(
+        "CREATE TABLE t(a CHECK (a > 0), b CONSTRAINT bpos CHECK(b >= 0), c, CHECK ( a < c ), CONSTRAINT both CHECK (a <> b))",
+    );
+    assert_eq!(table.checks.len(), 4);
+    let names: Vec<Option<&str>> = table.checks.iter().map(|c| c.name.as_deref()).collect();
+    assert_eq!(names, [None, Some("bpos"), None, Some("both")]);
+    let texts: Vec<&str> = table.checks.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(texts, ["a > 0", "b >= 0", "a < c", "a <> b"]);
+    assert_eq!(table.write_limits, Vec::<String>::new());
+}
+
+#[test]
+fn a_check_that_does_not_parse_stays_a_limit() {
+    let table = create("CREATE TABLE t(a CHECK (a MATCH 1))");
+    assert_eq!(table.checks, Vec::new());
+    assert_eq!(table.write_limits, ["a CHECK constraint"]);
+}
+
+#[test]
+fn a_default_expression_that_does_not_parse_stays_a_limit() {
+    let table = create("CREATE TABLE t(a DEFAULT (1 MATCH 2), b DEFAULT (?))");
+    assert_eq!(table.columns[0].default, ColumnDefault::Expression);
+    assert_eq!(table.columns[1].default, ColumnDefault::Expression);
+    assert_eq!(
+        table.write_limits,
+        vec!["a default value that is an expression"; 2]
+    );
+}
+
+#[test]
 fn constraints_that_limit_the_table() {
     let table = create(
         "CREATE TABLE t(
@@ -231,15 +266,14 @@ fn constraints_that_limit_the_table() {
             "a STRICT table"
         ]
     );
+    assert_eq!(table.checks.len(), 2);
     assert_eq!(
         table.write_limits,
         [
             "an ON CONFLICT clause",
-            "a CHECK constraint",
             "an ON CONFLICT clause",
             "an ON CONFLICT clause",
             "an ON CONFLICT clause",
-            "a CHECK constraint",
             "an ON CONFLICT clause"
         ]
     );
