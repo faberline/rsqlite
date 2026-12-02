@@ -252,8 +252,22 @@ pub enum Affinity {
 pub enum ColumnDefault {
     /// A constant. A column without `DEFAULT` has the constant NULL.
     Value(Value),
-    /// An expression. rsqlite does not calculate it.
+    /// `CURRENT_TIME`, `CURRENT_DATE` or `CURRENT_TIMESTAMP`, or a bracket
+    /// expression that rsqlite cannot parse. rsqlite does not calculate it.
     Expression,
+    /// A constant expression in brackets, for example `(1 + 2)`. rsqlite
+    /// calculates it for each new row.
+    Computed(Expr),
+}
+
+/// A `CHECK` constraint of a table or of a column.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Check {
+    /// The name from `CONSTRAINT <name>`.
+    pub name: Option<String>,
+    pub expr: Expr,
+    /// The source text between the brackets, with the spaces at its ends removed.
+    pub text: String,
 }
 
 /// One column of `CREATE TABLE`.
@@ -302,6 +316,8 @@ pub struct CreateTable {
     pub rowid_alias: Option<usize>,
     /// The automatic indexes of the table, in order: the positions in `columns` of the key columns of each `UNIQUE` and each `PRIMARY KEY` that is not the rowid alias. A key that repeats the columns of an earlier key is not in the list.
     pub unique_keys: Vec<Vec<usize>>,
+    /// The `CHECK` constraints of the table and of its columns, in the order of the statement.
+    pub checks: Vec<Check>,
     /// The features of the table that stop a read and a write.
     pub read_limits: Vec<String>,
     /// The features of the table that stop a write.

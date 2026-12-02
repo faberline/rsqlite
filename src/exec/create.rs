@@ -1,10 +1,12 @@
 //! `CREATE TABLE`: a new table B-tree and its row in the schema table.
 
+use super::expr::bind;
+use super::table::{columns_of, Table};
 use crate::btree::{insert_row, max_rowid, IndexPage, TablePage};
 use crate::error::{Error, Result};
 use crate::format::encode_record;
 use crate::schema::{read_schema, ObjectKind, SCHEMA_ROOT_PAGE};
-use crate::sql::CreateTable;
+use crate::sql::{ColumnDefault, CreateTable};
 use crate::storage::Pager;
 use crate::value::Value;
 
@@ -38,6 +40,32 @@ pub(crate) fn run_create_table(pager: &mut Pager, create: &CreateTable) -> Resul
             let message = format!("duplicate column name: {}", column.name);
             return Err(Error::Sql(message));
         }
+    }
+    // A default that is an expression may use no column, as in SQLite.
+    for column in &create.columns {
+        if let ColumnDefault::Computed(expr) = &column.default {
+            bind(expr, &[]).map_err(|_| {
+                Error::Sql(format!(
+                    "default value of column [{}] is not constant",
+                    column.name
+                ))
+            })?;
+        }
+    }
+    // A `CHECK` names only columns of the new table and has no aggregate, as
+    // in SQLite. Binding it now refuses a bad one before any page is written:
+    // a schema row that does not bind makes the whole database unreadable.
+    let shape = Table {
+        name: name.clone(),
+        root_page: 0,
+        columns: columns_of(create),
+        rowid_alias: create.rowid_alias,
+        indexes: Vec::new(),
+        checks: Vec::new(),
+        write_error: None,
+    };
+    for check in &create.checks {
+        bind(&check.expr, std::slice::from_ref(&shape))?;
     }
     // rsqlite cannot keep these parts correct in an INSERT, so it does not
     // make a table that has them.
