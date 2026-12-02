@@ -196,6 +196,7 @@ impl Database {
     /// `PRAGMA wal_checkpoint`, with an optional mode. Every mode runs the same
     /// full checkpoint.
     fn wal_checkpoint(&mut self, value: Option<&str>) -> Result<QueryResult> {
+        let mut truncate = false;
         if let Some(value) = value {
             let mode = value.to_ascii_lowercase();
             if !matches!(mode.as_str(), "passive" | "full" | "restart" | "truncate") {
@@ -203,8 +204,9 @@ impl Database {
                     "PRAGMA wal_checkpoint = {value}"
                 )));
             }
+            truncate = mode == "truncate";
         }
-        wal_checkpoint(&mut self.pager)
+        wal_checkpoint(&mut self.pager, truncate)
     }
 
     /// `BEGIN` needs `explicit` = `false`, and `COMMIT` and `ROLLBACK` need

@@ -36,6 +36,9 @@ pub struct Pager {
     wal: Option<Box<dyn Storage>>,
     /// The newest committed frame of each page in `wal`.
     wal_index: WalIndex,
+    /// The frame count of the last checkpoint, kept while the WAL is empty
+    /// (the reference reports it again until a TRUNCATE checkpoint).
+    checkpointed: u32,
     /// The `-shm` file of the database. A WAL commit deletes it, because
     /// rsqlite does not keep it correct.
     shm: Option<PathBuf>,
@@ -135,6 +138,7 @@ impl Pager {
             disk_pages: 0,
             wal,
             wal_index: WalIndex::empty(),
+            checkpointed: 0,
             shm: None,
             dirty: BTreeMap::new(),
             statement: None,
@@ -536,7 +540,8 @@ impl Pager {
 
     /// Copy the newest committed page of the WAL to the database file and
     /// reset the WAL. The caller holds the storage lock. Returns the frame
-    /// count of the WAL before the reset.
+    /// count of the WAL before the reset; an empty WAL gives the count of the
+    /// last checkpoint, until the next commit.
     fn checkpoint_wal(&mut self) -> Result<u32> {
         let wal = self
             .wal
@@ -548,6 +553,12 @@ impl Pager {
             &self.wal_index,
             self.header.page_size,
         )?;
+        let frames = if frames == 0 {
+            self.checkpointed
+        } else {
+            frames
+        };
+        self.checkpointed = frames;
         self.wal_index = WalIndex::empty();
         self.disk_pages = self.page_count;
         Ok(frames)
@@ -558,6 +569,16 @@ impl Pager {
     /// `None` when the database is not in WAL mode. The result is an error in
     /// a transaction.
     pub fn checkpoint(&mut self) -> Result<Option<u32>> {
+        self.run_checkpoint(false)
+    }
+
+    /// Like [`Pager::checkpoint`], and the TRUNCATE mode also forgets the
+    /// count of the last checkpoint.
+    pub fn checkpoint_truncate(&mut self) -> Result<Option<u32>> {
+        self.run_checkpoint(true)
+    }
+
+    fn run_checkpoint(&mut self, truncate: bool) -> Result<Option<u32>> {
         if self.saved.is_some() {
             return if self.wal_mode() {
                 Err(Error::Unsupported("a checkpoint in a transaction".into()))
@@ -573,6 +594,9 @@ impl Pager {
         let result = self.checkpoint_wal();
         self.storage.unlock();
         self.failed = result.is_err();
+        if truncate && result.is_ok() {
+            self.checkpointed = 0;
+        }
         result.map(Some)
     }
 

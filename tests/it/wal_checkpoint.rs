@@ -50,6 +50,16 @@ fn rsqlite_rows(db: &Path, sql: &str) -> Vec<Vec<Val>> {
         .collect()
 }
 
+/// The rows of `sql` on an open connection, as harness values.
+fn rows_of(database: &mut Database, sql: &str) -> Vec<Vec<Val>> {
+    let result = database.query(sql).unwrap();
+    result
+        .rows
+        .iter()
+        .map(|row| row.iter().map(reference::to_val).collect())
+        .collect()
+}
+
 fn text(value: &str) -> Val {
     Val::Text(value.to_string())
 }
@@ -95,21 +105,27 @@ fn wal_checkpoint_rows() {
         .unwrap()
         .query("INSERT INTO t(a) VALUES ('x')")
         .unwrap();
+    // The reference keeps the frames after a PASSIVE checkpoint, so the second
+    // call on the same connection gives the same count.
     let copy = copy_pair(&dir);
-    let reference_row = reference::query(&copy, "PRAGMA wal_checkpoint;").unwrap();
-    let Val::Int(n) = reference_row[0][1] else {
-        panic!("the reference gives no frame count: {reference_row:?}");
+    let reference_rows =
+        reference::query(&copy, "PRAGMA wal_checkpoint;\nPRAGMA wal_checkpoint;").unwrap();
+    let Val::Int(n) = reference_rows[0][1] else {
+        panic!("the reference gives no frame count: {reference_rows:?}");
     };
     assert!(n >= 2, "{n}");
+    let want = vec![vec![Val::Int(0), Val::Int(n), Val::Int(n)]; 2];
+    assert_eq!(reference_rows, want);
+
+    let mut database = Database::open(&db).unwrap();
     assert_eq!(
-        reference_row,
+        rows_of(&mut database, "PRAGMA wal_checkpoint"),
         vec![vec![Val::Int(0), Val::Int(n), Val::Int(n)]]
     );
-
-    let first = rsqlite_rows(&db, "PRAGMA wal_checkpoint");
-    assert_eq!(first, vec![vec![Val::Int(0), Val::Int(n), Val::Int(n)]]);
-    let second = rsqlite_rows(&db, "PRAGMA wal_checkpoint");
-    assert_eq!(second, vec![vec![Val::Int(0), Val::Int(0), Val::Int(0)]]);
+    assert_eq!(
+        rows_of(&mut database, "PRAGMA wal_checkpoint"),
+        vec![vec![Val::Int(0), Val::Int(n), Val::Int(n)]]
+    );
 }
 
 #[test]
@@ -127,10 +143,12 @@ fn wal_checkpoint_modes() {
             .unwrap()
             .query("INSERT INTO t(a) VALUES ('m')")
             .unwrap();
+        // The copy holds the same WAL as rsqlite left it, so the reference
+        // checkpoints the same frames.
+        let copy = copy_pair(&dir);
         let sql = format!("PRAGMA wal_checkpoint{mode}");
-        let rows = rsqlite_rows(&db, &sql);
-        assert_eq!(rows.len(), 1, "{sql}");
-        assert_eq!(rows[0][0], Val::Int(0), "{sql}");
+        let want = reference::query(&copy, &format!("{sql};")).unwrap();
+        assert_eq!(rsqlite_rows(&db, &sql), want, "{sql}");
     }
     let err = Database::open(&db)
         .unwrap()
@@ -247,11 +265,17 @@ fn wal_checkpoint_without_the_reference() {
         panic!("no frame count");
     };
     assert!(n >= 2, "{n}");
-    assert_eq!(rows(&mut database, "PRAGMA wal_checkpoint"), row(0, 0, 0));
+    // The same connection repeats the count until a commit or TRUNCATE.
+    assert_eq!(rows(&mut database, "PRAGMA wal_checkpoint"), row(0, n, n));
     assert_eq!(
         rows(&mut database, "PRAGMA wal_checkpoint(passive)"),
+        row(0, n, n)
+    );
+    assert_eq!(
+        rows(&mut database, "PRAGMA wal_checkpoint(truncate)"),
         row(0, 0, 0)
     );
+    assert_eq!(rows(&mut database, "PRAGMA wal_checkpoint"), row(0, 0, 0));
     let err = database.query("PRAGMA wal_checkpoint(BOGUS)").unwrap_err();
     assert!(err.to_string().starts_with("unsupported"), "{err}");
     drop(database);

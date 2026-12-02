@@ -809,3 +809,16 @@ fn checkpoint_in_a_transaction_of_delete_mode_does_nothing() {
     pager.rollback();
     assert_eq!(db.bytes().len() as u64, 3 * PAGE as u64);
 }
+
+#[test]
+fn an_empty_wal_repeats_the_count_of_the_last_checkpoint() {
+    let (mut pager, _db, wal_file) = wal_pager(3);
+    pager.write_page(2, fill(1)).unwrap();
+    pager.commit().unwrap();
+    assert_eq!(pager.checkpoint().unwrap(), Some(2));
+    assert_eq!(pager.wal_frames(), Some(0));
+    assert_eq!(pager.checkpoint().unwrap(), Some(2));
+    assert_eq!(pager.checkpoint_truncate().unwrap(), Some(2));
+    assert_eq!(pager.checkpoint().unwrap(), Some(0));
+    assert_eq!(wal_file.bytes().len(), 0);
+}
