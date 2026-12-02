@@ -15,6 +15,7 @@ mod differential;
 mod distinct;
 mod drop;
 mod function;
+mod group_by;
 mod harness;
 mod index;
 mod join;
