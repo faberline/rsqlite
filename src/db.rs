@@ -4,9 +4,9 @@ use std::path::Path;
 
 use crate::error::{Error, Result};
 use crate::exec::{
-    journal_mode_is_wal, number_to_text, read_journal_mode, run_alter_table, run_create_index,
-    run_create_table, run_delete, run_drop_index, run_drop_table, run_insert, run_select,
-    run_update, run_vacuum, set_journal_mode, wal_checkpoint, QueryResult,
+    journal_mode_is_wal, number_to_text, read_journal_mode, run_alter_table, run_compound,
+    run_create_index, run_create_table, run_delete, run_drop_index, run_drop_table, run_insert,
+    run_select, run_update, run_vacuum, set_journal_mode, wal_checkpoint, QueryResult,
 };
 use crate::sql::{parse_statement_with, Statement};
 use crate::storage::{Pager, Storage};
@@ -122,6 +122,7 @@ impl Database {
             from = next;
             match statement {
                 Statement::Select(select) => each(run_select(&mut self.pager, &select)?),
+                Statement::Compound(compound) => each(run_compound(&mut self.pager, &compound)?),
                 Statement::CreateTable(create) => {
                     self.change(|pager| run_create_table(pager, &create))?
                 }

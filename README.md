@@ -108,6 +108,10 @@ A statement text can have more than one statement, with `;` between them.
     of the reference version.
   - `ORDER BY` with one or more terms, `ASC` and `DESC`, and a column number.
   - `LIMIT n`, `LIMIT n OFFSET m` and `LIMIT m, n`.
+  - A compound `SELECT`: `UNION`, `UNION ALL`, `INTERSECT` and `EXCEPT`, left to
+    right, with one `ORDER BY` (a column position or a column name of the first
+    `SELECT`) and one `LIMIT` for the whole result. Without `ORDER BY`, the row
+    order of `UNION`, `INTERSECT` and `EXCEPT` can differ from the reference.
   - The tables `sqlite_schema` and `sqlite_master`.
 - `CREATE TABLE`, with `IF NOT EXISTS`: column types, `NOT NULL`, constant
   defaults, an `INTEGER PRIMARY KEY` column, `UNIQUE` and `PRIMARY KEY`
@@ -169,7 +173,7 @@ for each line. The number is the issue that adds the feature.
 - `ALTER TABLE ... ADD COLUMN`, `DROP COLUMN` and `RENAME COLUMN`, the schema
   name `temp` before a table name, `AUTOINCREMENT`, `CREATE TEMP TABLE` and
   `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
-- Subqueries, `UNION` and the other compound operators, `WITH`, views,
+- Subqueries, `WITH`, views,
   `CREATE TABLE ... AS SELECT` and `INSERT ... SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
