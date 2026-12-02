@@ -109,6 +109,5 @@ fn drop_table_errors() {
         unsupported("DROP TABLE temp.t"),
         "a schema name before a table name"
     );
-    assert_eq!(unsupported("DROP VIEW v"), "the statement DROP");
     assert_eq!(unsupported("DROP TRIGGER g"), "the statement DROP");
 }

@@ -8,6 +8,7 @@ mod index;
 mod parser;
 mod statements;
 mod token;
+mod view;
 
 #[cfg(test)]
 mod tests;
@@ -22,7 +23,8 @@ mod tests_index;
 
 pub use ast::{
     Affinity, AggregateFunc, AlterAction, AlterTable, BinaryOp, Check, ColumnDef, ColumnDefault,
-    CompareOp, CreateIndex, CreateTable, Delete, DropIndex, DropTable, Expr, FromClause, Insert,
-    Join, JoinKind, OrderTerm, PatternOp, ResultColumn, Select, Statement, TableRef, Update,
+    CompareOp, CreateIndex, CreateTable, CreateView, Delete, DropIndex, DropTable, DropView, Expr,
+    FromClause, Insert, Join, JoinKind, OrderTerm, PatternOp, ResultColumn, Select, Statement,
+    TableRef, Update,
 };
 pub use parser::{parse, parse_statement, parse_statement_with};

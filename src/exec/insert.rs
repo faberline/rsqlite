@@ -94,7 +94,7 @@ pub(super) fn check_constraints(table: &Table, rowid: i64, values: &[Value]) -> 
 
 /// Run an `INSERT`.
 pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<()> {
-    let table = Table::find(&read_schema(pager)?, &insert.table)?;
+    let table = Table::find_for_change(&read_schema(pager)?, &insert.table)?;
     table.check_writable()?;
     let targets = targets(&table, insert)?;
     check_counts(&table, insert, targets.len())?;

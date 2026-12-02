@@ -24,7 +24,7 @@ const CONSTRAINT_WORDS: [&str; 10] = [
     "GENERATED",
 ];
 const TABLE_CONSTRAINT_WORDS: [&str; 5] = ["CONSTRAINT", "PRIMARY", "UNIQUE", "CHECK", "FOREIGN"];
-const OTHER_OBJECTS: [&str; 5] = ["VIEW", "TRIGGER", "VIRTUAL", "TEMP", "TEMPORARY"];
+const OTHER_OBJECTS: [&str; 4] = ["TRIGGER", "VIRTUAL", "TEMP", "TEMPORARY"];
 const NOT_ROWID: &str = "a PRIMARY KEY that is not the rowid";
 
 /// Add the key of an automatic index, unless the table has the same key.

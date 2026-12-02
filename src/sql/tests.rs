@@ -1267,3 +1267,62 @@ fn pragma_syntax_errors() {
     assert!(parse("PRAGMA journal_mode =").is_err());
     assert!(parse("PRAGMA journal_mode(wal").is_err());
 }
+
+#[test]
+fn a_create_view_is_parsed() {
+    let Statement::CreateView(create) =
+        one("CREATE VIEW IF NOT EXISTS v(a, b) AS SELECT x, y FROM t WHERE x > 1 ORDER BY y")
+    else {
+        panic!("not a CREATE VIEW")
+    };
+    assert_eq!(create.name, "v");
+    assert!(create.if_not_exists);
+    assert_eq!(create.columns, ["a", "b"]);
+    assert!(create.select.from.is_some());
+    assert_eq!(create.select.order_by.len(), 1);
+    // The text as SQLite keeps it: no `IF NOT EXISTS`, no `;`.
+    assert_eq!(
+        create.sql,
+        "CREATE VIEW v(a, b) AS SELECT x, y FROM t WHERE x > 1 ORDER BY y"
+    );
+}
+
+#[test]
+fn a_view_without_a_column_list() {
+    let Statement::CreateView(create) = one("CREATE VIEW w AS SELECT 1") else {
+        panic!("not a CREATE VIEW")
+    };
+    assert!(create.columns.is_empty());
+    assert_eq!(create.sql, "CREATE VIEW w AS SELECT 1");
+}
+
+#[test]
+fn drop_view_is_parsed() {
+    assert_eq!(
+        one("DROP VIEW IF EXISTS v"),
+        Statement::DropView(DropView {
+            name: "v".into(),
+            if_exists: true
+        })
+    );
+    assert_eq!(
+        one("DROP VIEW v"),
+        Statement::DropView(DropView {
+            name: "v".into(),
+            if_exists: false
+        })
+    );
+}
+
+#[test]
+fn a_view_that_is_not_complete_is_an_error() {
+    assert!(parse("CREATE VIEW v").is_err());
+    assert!(parse("CREATE VIEW v AS").is_err());
+    assert!(parse("CREATE VIEW v() AS SELECT 1").is_err());
+}
+
+#[test]
+fn a_temporary_view_is_unsupported() {
+    let error = parse("CREATE TEMP VIEW v AS SELECT 1").unwrap_err();
+    assert!(matches!(error, Error::Unsupported(_)), "{error:?}");
+}

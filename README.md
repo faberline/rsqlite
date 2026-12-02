@@ -124,6 +124,14 @@ A statement text can have more than one statement, with `;` between them.
   the free list, and the schema rows of the table, its indexes and its triggers
   are removed. `DROP TABLE` of a view, of `sqlite_schema` and of a name that
   starts with `sqlite_` gives the error of the reference version.
+- `CREATE VIEW [IF NOT EXISTS] name [(columns)] AS SELECT ...` and
+  `DROP VIEW [IF EXISTS] name`. The schema row of the view is the row of the
+  reference version. A `SELECT` reads a view as a table, also a view over a
+  view: the `SELECT` of the view runs each time that it is read. `INSERT`,
+  `UPDATE` and `DELETE` of a view give the error "cannot modify <name> because
+  it is a view". A view column has no type affinity in rsqlite, so a
+  comparison of a view column uses only the storage class of the value.
+  `CREATE TEMP VIEW` is not supported.
 - `VACUUM`: each table and index gets new pages in the order of the schema,
   the free list is empty, and the file is cut to the pages in use. The rows
   and the schema rows stay the same. `VACUUM` in a transaction gives the error
@@ -164,7 +172,7 @@ for each line. The number is the issue that adds the feature.
 - `ALTER TABLE`, the schema name `temp` before a table name,
   `AUTOINCREMENT`, `CREATE TEMP TABLE` and `STRICT`
   ([#34](https://github.com/faberline/rsqlite/issues/34)).
-- Subqueries, `UNION` and the other compound operators, `WITH`, views,
+- Subqueries, `UNION` and the other compound operators, `WITH`,
   `CREATE TABLE ... AS SELECT` and `INSERT ... SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,

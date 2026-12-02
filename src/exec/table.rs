@@ -138,6 +138,43 @@ fn readable_index(table: &Table, root_page: u32, sql: &str) -> Option<TableIndex
 
 impl Table {
     /// Find the table `name` in the rows of the schema table.
+    /// A view as a table that a query reads. It has no B-tree: a query runs
+    /// the `SELECT` of the view and reads its rows.
+    pub(crate) fn view(name: &str, columns: &[String]) -> Table {
+        Table {
+            name: name.to_string(),
+            root_page: 0,
+            columns: columns
+                .iter()
+                .map(|column| Column {
+                    name: column.clone(),
+                    affinity: Affinity::Blob,
+                    default: Some(Value::Null),
+                    default_expr: None,
+                    not_null: false,
+                })
+                .collect(),
+            rowid_alias: None,
+            indexes: Vec::new(),
+            checks: Vec::new(),
+            write_error: Some(Error::Sql(format!(
+                "cannot modify {name} because it is a view"
+            ))),
+        }
+    }
+
+    /// The table that a change of `name` writes. A view is an error.
+    pub(crate) fn find_for_change(entries: &[SchemaEntry], name: &str) -> Result<Table> {
+        let view = entries
+            .iter()
+            .find(|entry| entry.kind == ObjectKind::View && entry.name.eq_ignore_ascii_case(name));
+        if let Some(entry) = view {
+            let message = format!("cannot modify {} because it is a view", entry.name);
+            return Err(Error::Sql(message));
+        }
+        Table::find(entries, name)
+    }
+
     pub(crate) fn find(entries: &[SchemaEntry], name: &str) -> Result<Table> {
         let is = |other: &str| name.eq_ignore_ascii_case(other);
         if is("sqlite_schema") || is("sqlite_master") {

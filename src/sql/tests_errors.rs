@@ -140,7 +140,6 @@ fn features_that_are_not_supported() {
             "UPDATE OR with a conflict action",
         ),
         ("ROLLBACK TO x", "ROLLBACK TO a savepoint"),
-        ("DROP VIEW t", "the statement DROP"),
         ("analyze t", "the statement ANALYZE"),
         ("WITH x AS (SELECT 1) SELECT * FROM x", "the statement WITH"),
     ];
@@ -292,10 +291,6 @@ fn syntax_errors_of_create_table() {
 
 #[test]
 fn statements_that_are_not_supported() {
-    assert_eq!(
-        unsupported("create view v AS SELECT 1"),
-        "the statement CREATE VIEW"
-    );
     assert_eq!(
         unsupported("CREATE TEMP TABLE t(a)"),
         "the statement CREATE TEMP"

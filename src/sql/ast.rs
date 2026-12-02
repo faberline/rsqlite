@@ -6,6 +6,8 @@ use crate::value::Value;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Statement {
     Select(Select),
+    CreateView(CreateView),
+    DropView(DropView),
     CreateTable(CreateTable),
     CreateIndex(CreateIndex),
     DropIndex(DropIndex),
@@ -351,6 +353,26 @@ pub struct DropIndex {
     /// The name of the index.
     pub name: String,
     /// The statement has `IF EXISTS`.
+    pub if_exists: bool,
+}
+
+/// `CREATE VIEW`. `columns` is the optional list of column names (empty when
+/// the SQL gives none). `sql` is the statement as SQLite keeps it in the
+/// schema table: `CREATE VIEW ` and then the text from the name to the last
+/// token, without `IF NOT EXISTS`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreateView {
+    pub name: String,
+    pub if_not_exists: bool,
+    pub columns: Vec<String>,
+    pub select: Select,
+    pub sql: String,
+}
+
+/// `DROP VIEW`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DropView {
+    pub name: String,
     pub if_exists: bool,
 }
 
