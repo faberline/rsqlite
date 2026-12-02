@@ -88,3 +88,40 @@ fn a_view_that_names_itself_is_circular_in_the_rows() {
     let error = view_rows(&mut pager, &entry, &mut stack).unwrap_err();
     assert_eq!(error.to_string(), "view v is circularly defined");
 }
+
+#[test]
+fn drop_view_removes_the_row_and_its_absence_is_handled() {
+    let mut db = database("CREATE TABLE t(a); CREATE VIEW v AS SELECT a FROM t;");
+    db.query("DROP VIEW v").unwrap();
+    db.query("DROP VIEW IF EXISTS v").unwrap();
+    assert_eq!(sql_error(&mut db, "DROP VIEW v"), "no such view: v");
+}
+
+#[test]
+fn a_view_with_a_column_list_names_and_reads_its_rows() {
+    let mut db = database("CREATE TABLE t(a, b); INSERT INTO t VALUES (1, 'x'), (2, 'y');");
+    db.query("CREATE VIEW k(first, second) AS SELECT a, b FROM t")
+        .unwrap();
+    let result = db
+        .query("SELECT second, first FROM k ORDER BY first")
+        .unwrap();
+    assert_eq!(result.columns, ["second", "first"]);
+    assert_eq!(result.rows.len(), 2);
+    assert_eq!(
+        sql_error(
+            &mut db,
+            "CREATE VIEW bad(a) AS SELECT a, b FROM t; SELECT * FROM bad"
+        ),
+        "expected 1 columns for 'bad' but got 2"
+    );
+}
+
+#[test]
+fn a_view_without_a_column_list_takes_the_names_of_its_select() {
+    let mut db = database("CREATE TABLE t(a); CREATE VIEW v AS SELECT a AS x FROM t;");
+    assert_eq!(
+        sql_error(&mut db, "CREATE VIEW v AS SELECT 1"),
+        "view v already exists"
+    );
+    assert_eq!(db.query("SELECT x FROM v").unwrap().columns, ["x"]);
+}
