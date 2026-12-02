@@ -166,6 +166,8 @@ fn errors_are_the_same() {
         "SELECT a FROM empty GROUP BY nope",
         "SELECT a FROM empty GROUP BY count(*)",
         "SELECT a FROM empty GROUP BY 0",
+        "SELECT a, count(*) FROM empty GROUP BY 2",
+        "SELECT count(*) + 1 FROM empty GROUP BY 1",
     ] {
         same_error(&db, sql);
     }

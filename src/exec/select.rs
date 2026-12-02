@@ -228,7 +228,14 @@ fn group_key(
     match term {
         Expr::Literal(Value::Integer(k)) if k.unsigned_abs() <= i32::MAX as u64 => {
             match usize::try_from(*k) {
-                Ok(k) if (1..=count).contains(&k) => Ok(results[k - 1].clone()),
+                Ok(k) if (1..=count).contains(&k) => {
+                    // SQLite refuses an aggregate in a position term too.
+                    let bound = &results[k - 1];
+                    if has_aggregate(bound) {
+                        return Err(Error::Sql(AGGREGATE_IN_GROUP_BY.into()));
+                    }
+                    Ok(bound.clone())
+                }
                 _ => Err(Error::Sql(format!(
                     "{} GROUP BY term out of range - should be between 1 and {count}",
                     ordinal(position + 1)
@@ -240,11 +247,44 @@ fn group_key(
             let mut aggregates = Some(Vec::new());
             let bound = bind_with(&expr, tables, &mut aggregates)?;
             if aggregates.is_some_and(|specs| !specs.is_empty()) {
-                let message = "aggregate functions are not allowed in the GROUP BY clause";
-                return Err(Error::Sql(message.into()));
+                return Err(Error::Sql(AGGREGATE_IN_GROUP_BY.into()));
             }
             Ok(bound)
         }
+    }
+}
+
+/// The error of an aggregate call inside a `GROUP BY` term.
+const AGGREGATE_IN_GROUP_BY: &str = "aggregate functions are not allowed in the GROUP BY clause";
+
+/// True when `bound` calls an aggregate anywhere in its tree.
+fn has_aggregate(bound: &Bound) -> bool {
+    match bound {
+        Bound::Aggregate(_) => true,
+        Bound::Not(inner) | Bound::Negate(inner) | Bound::BitNot(inner) | Bound::Cast(_, inner) => {
+            has_aggregate(inner)
+        }
+        Bound::Compare(_, _, left, right)
+        | Bound::And(left, right)
+        | Bound::Or(left, right)
+        | Bound::Binary(_, left, right) => has_aggregate(left) || has_aggregate(right),
+        Bound::Pattern { value, pattern, .. } => has_aggregate(value) || has_aggregate(pattern),
+        Bound::InList(_, _, value, items) => {
+            has_aggregate(value) || items.iter().any(has_aggregate)
+        }
+        Bound::Case {
+            base,
+            branches,
+            otherwise,
+        } => {
+            base.as_deref().is_some_and(has_aggregate)
+                || branches
+                    .iter()
+                    .any(|(_, when, then)| has_aggregate(when) || has_aggregate(then))
+                || otherwise.as_deref().is_some_and(has_aggregate)
+        }
+        Bound::Function(_, args) => args.iter().any(has_aggregate),
+        Bound::Literal(_) | Bound::Column(_) | Bound::Rowid(_) => false,
     }
 }
 
@@ -1254,6 +1294,34 @@ mod tests {
             db.query("SELECT a FROM g GROUP BY count(*)").unwrap_err(),
             Error::Sql("aggregate functions are not allowed in the GROUP BY clause".into())
         );
+        // A position term that names a result column with an aggregate in it,
+        // one for each kind of expression.
+        for sql in [
+            "SELECT a, count(*) FROM g GROUP BY 2",
+            "SELECT count(*) + 1 FROM g GROUP BY 1",
+            "SELECT count(*) FROM g GROUP BY 1",
+            "SELECT NOT count(*) FROM g GROUP BY 1",
+            "SELECT -count(*) FROM g GROUP BY 1",
+            "SELECT ~count(*) FROM g GROUP BY 1",
+            "SELECT CAST(count(*) AS TEXT) FROM g GROUP BY 1",
+            "SELECT count(*) = 1 FROM g GROUP BY 1",
+            "SELECT count(*) AND 1 FROM g GROUP BY 1",
+            "SELECT count(*) OR 1 FROM g GROUP BY 1",
+            "SELECT count(*) LIKE 'x' FROM g GROUP BY 1",
+            "SELECT count(*) IN (1, 2) FROM g GROUP BY 1",
+            "SELECT CASE count(*) WHEN 1 THEN 1 ELSE 0 END FROM g GROUP BY 1",
+            "SELECT CASE WHEN 1 THEN count(*) END FROM g GROUP BY 1",
+            "SELECT abs(count(*)) FROM g GROUP BY 1",
+        ] {
+            assert_eq!(
+                db.query(sql).unwrap_err(),
+                Error::Sql("aggregate functions are not allowed in the GROUP BY clause".into()),
+                "{sql}"
+            );
+        }
+        // A position term without an aggregate is still accepted.
+        assert!(db.query("SELECT a FROM g GROUP BY 1").is_ok());
+        assert!(db.query("SELECT 1 FROM g GROUP BY 1").is_ok());
     }
 
     #[test]
