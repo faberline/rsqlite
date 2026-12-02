@@ -382,15 +382,12 @@ struct Group {
     /// of its extreme value, as the reference does.
     extreme: Option<usize>,
     /// The rowids and the values of that row. Without a `min` or `max` call
-    /// it is the first row of a group with `GROUP BY`, and the last row of
-    /// an aggregate query without `GROUP BY`.
+    /// it is the first row of the group.
     row: Option<(Vec<Option<i64>>, Vec<Value>)>,
-    /// The group has `GROUP BY`, so its bare columns read the first row.
-    first: bool,
 }
 
 impl Group {
-    fn new(specs: &[AggregateSpec], first: bool) -> Group {
+    fn new(specs: &[AggregateSpec]) -> Group {
         let extremes: Vec<usize> = specs
             .iter()
             .enumerate()
@@ -404,7 +401,6 @@ impl Group {
                 .collect(),
             extreme: extremes.last().copied(),
             row: None,
-            first,
         }
     }
 
@@ -423,10 +419,7 @@ impl Group {
                 extreme_moved = moved;
             }
         }
-        let update = match self.extreme {
-            Some(_) => extreme_moved,
-            None => !self.first,
-        };
+        let update = self.extreme.is_some() && extreme_moved;
         if update || self.row.is_none() {
             self.row = Some((row.rowids.to_vec(), row.values.to_vec()));
         }
@@ -637,7 +630,7 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
             match groups.binary_search_by(|(other, _)| cmp_keys(other, &key)) {
                 Ok(index) => groups[index].1.add(&specs, row)?,
                 Err(index) => {
-                    let mut group = Group::new(&specs, !select.group_by.is_empty());
+                    let mut group = Group::new(&specs);
                     group.add(&specs, row)?;
                     groups.insert(index, (key, group));
                 }
@@ -675,7 +668,7 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
         // Without `GROUP BY`, an aggregate query has one group even with no
         // row. With `GROUP BY`, no row gives no group.
         if select.group_by.is_empty() && groups.is_empty() {
-            groups.push((Vec::new(), Group::new(&specs, false)));
+            groups.push((Vec::new(), Group::new(&specs)));
         }
         for (_, group) in groups {
             kept.push(group.finish(&exprs, &keys)?);
@@ -1124,14 +1117,14 @@ mod tests {
             rows(&mut db, "SELECT b, max(a) FROM t"),
             vec![vec![Value::Text("z".into()), Value::Integer(3)]]
         );
-        // Without `min` or `max`, a bare column reads the last row.
+        // Without `min` or `max`, a bare column reads the first row.
         assert_eq!(
             rows(&mut db, "SELECT b, count(*) FROM t"),
-            vec![vec![Value::Text("z".into()), Value::Integer(3)]]
+            vec![vec![Value::Text("x".into()), Value::Integer(3)]]
         );
         assert_eq!(
             rows(&mut db, "SELECT rowid, count(*) FROM t"),
-            vec![vec![Value::Integer(3), Value::Integer(3)]]
+            vec![vec![Value::Integer(1), Value::Integer(3)]]
         );
         // `min` and `max` both in the list: the last row decides the bare column.
         assert_eq!(
@@ -1335,7 +1328,7 @@ mod tests {
     }
 
     #[test]
-    fn a_group_by_bare_column_reads_the_first_row() {
+    fn a_bare_column_reads_the_first_row() {
         let mut db = database("CREATE TABLE m(b, k); INSERT INTO m VALUES ('x', 1), ('y', 1);");
         assert_eq!(
             rows(&mut db, "SELECT b, count(*) FROM m GROUP BY k"),
@@ -1343,7 +1336,7 @@ mod tests {
         );
         assert_eq!(
             rows(&mut db, "SELECT b, count(*) FROM m"),
-            vec![vec![Value::Text("y".into()), Value::Integer(2)]]
+            vec![vec![Value::Text("x".into()), Value::Integer(2)]]
         );
     }
 

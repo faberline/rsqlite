@@ -1,10 +1,13 @@
 //! The scalar functions `typeof`, `length`, `abs`, `coalesce`, `ifnull`,
-//! `nullif`, `iif` and the text functions `upper`, `lower`, `substr`,
-//! `substring`, `trim`, `ltrim`, `rtrim`, `replace` and `instr`, with the
-//! rules of SQLite 3.54.1.
+//! `nullif`, `iif`, the text functions `upper`, `lower`, `substr`,
+//! `substring`, `trim`, `ltrim`, `rtrim`, `replace` and `instr`, and the
+//! functions `hex`, `quote`, `round`, `unicode`, `char`, `zeroblob`, and the
+//! scalar `min` and `max`, with the rules of SQLite 3.54.1.
+
+use std::cmp::Ordering;
 
 use super::arith::to_number;
-use super::compare::{compare, number_to_text, truth, Conversion};
+use super::compare::{compare, compare_values, number_to_text, truth, Conversion};
 use crate::error::{Error, Result};
 use crate::sql::CompareOp;
 use crate::value::Value;
@@ -14,6 +17,10 @@ use crate::value::Value;
 pub(crate) fn arity(name: &str) -> Option<(usize, Option<usize>)> {
     Some(match name {
         "typeof" | "length" | "abs" => (1, Some(1)),
+        "hex" | "quote" | "unicode" | "zeroblob" => (1, Some(1)),
+        "round" => (1, Some(2)),
+        "char" => (0, None),
+        "min" | "max" => (2, None),
         "ifnull" | "nullif" => (2, Some(2)),
         "coalesce" => (2, None),
         "iif" => (2, None),
@@ -64,8 +71,168 @@ pub(crate) fn call(name: &str, args: Vec<Value>) -> Result<Value> {
         "rtrim" => Ok(trim(&args, false, true)),
         "replace" => Ok(replace(&args)),
         "instr" => Ok(instr(&args)),
+        "hex" => Ok(hex(&args[0])),
+        "quote" => Ok(quote(&args[0])),
+        "round" => Ok(round(&args)),
+        "unicode" => Ok(unicode(&args[0])),
+        "char" => Ok(char_function(&args)),
+        "zeroblob" => zeroblob(&args[0]),
+        "min" => Ok(extreme(&args, false)),
+        "max" => Ok(extreme(&args, true)),
         _ => Err(Error::Sql(format!("no such function: {name}"))),
     }
+}
+
+/// The bytes of a value as upper-case hex. Text and blobs give their bytes;
+/// a number gives the bytes of its text form. NULL gives an empty text.
+fn hex(value: &Value) -> Value {
+    let bytes: Vec<u8> = match value {
+        Value::Null => return Value::Text(String::new()),
+        Value::Blob(bytes) => bytes.clone(),
+        Value::Text(text) => text.as_bytes().to_vec(),
+        number => number_to_text(number).unwrap_or_default().into_bytes(),
+    };
+    Value::Text(bytes.iter().map(|byte| format!("{byte:02X}")).collect())
+}
+
+/// The SQL text of a value: NULL is `NULL`, a number its text, text is in
+/// single quotes with each quote doubled, and a blob is `X'..'` in hex.
+fn quote(value: &Value) -> Value {
+    Value::Text(match value {
+        Value::Null => "NULL".to_string(),
+        Value::Integer(_) | Value::Real(_) => number_to_text(value).unwrap_or_default(),
+        Value::Text(text) => format!("'{}'", text.replace('\'', "''")),
+        Value::Blob(bytes) => format!(
+            "X'{}'",
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02X}"))
+                .collect::<String>()
+        ),
+    })
+}
+
+/// `round(x)` and `round(x, n)`: a real with `n` decimals (0 when there is
+/// no `n`; `n` is kept between 0 and 30). NULL in any argument gives NULL.
+fn round(args: &[Value]) -> Value {
+    if any_null(args) {
+        return Value::Null;
+    }
+    let x = to_real(to_number(&args[0]));
+    let places = args.get(1).map_or(0, cut_to_integer).clamp(0, 30);
+    if x.abs() > 4_503_599_627_370_496.0 {
+        return Value::Real(x);
+    }
+    if places == 0 {
+        // The reference version rounds whole numbers with this sum, and
+        // not with the decimal digits below.
+        return Value::Real(if x < 0.0 {
+            -((-x + 0.5).floor())
+        } else {
+            (x + 0.5).floor()
+        });
+    }
+    Value::Real(round_places(x, places as usize))
+}
+
+/// `x` rounded to `places` decimals, halves away from zero. The rounding
+/// works on the exact binary value of `x`, so 2.675 is below the half.
+fn round_places(x: f64, places: usize) -> f64 {
+    // A double has a finite decimal expansion of at most 1074 digits after
+    // the point, so this text is exact.
+    let exact = format!("{:.1100}", x.abs());
+    let (whole, fraction) = exact.split_once('.').unwrap_or((exact.as_str(), ""));
+    let mut digits: Vec<u8> = whole.bytes().chain(fraction.bytes().take(places)).collect();
+    let half_up = fraction.as_bytes().get(places).is_some_and(|&d| d >= b'5');
+    if half_up {
+        let mut at = digits.len();
+        loop {
+            if at == 0 {
+                digits.insert(0, b'1');
+                break;
+            }
+            at -= 1;
+            if digits[at] == b'9' {
+                digits[at] = b'0';
+            } else {
+                digits[at] += 1;
+                break;
+            }
+        }
+    }
+    let split = digits.len() - places;
+    let text = format!(
+        "{}.{}",
+        String::from_utf8_lossy(&digits[..split]),
+        String::from_utf8_lossy(&digits[split..])
+    );
+    let rounded: f64 = text.parse().unwrap_or(0.0);
+    if x < 0.0 {
+        -rounded
+    } else {
+        rounded
+    }
+}
+
+/// `unicode(x)`: the code point of the first character of the text. NULL
+/// and the empty text give NULL.
+fn unicode(value: &Value) -> Value {
+    match as_text(value).and_then(|text| text.chars().next()) {
+        Some(c) => Value::Integer(c as i64),
+        None => Value::Null,
+    }
+}
+
+/// `char(n1, n2, ...)`: the text of one character for each number. A value
+/// that is not a code point gives U+FFFD. No argument gives the empty text.
+fn char_function(args: &[Value]) -> Value {
+    Value::Text(
+        args.iter()
+            .map(|arg| {
+                u32::try_from(cut_to_integer(arg))
+                    .ok()
+                    .and_then(char::from_u32)
+                    .unwrap_or('\u{FFFD}')
+            })
+            .collect(),
+    )
+}
+
+/// The largest blob that `zeroblob` makes. A bigger one is an error, as in
+/// the reference version, so that a query does not allocate without limit.
+const LARGEST_ZEROBLOB: i64 = 1_000_000_000;
+
+/// `zeroblob(n)`: a blob of `n` zero bytes; `n` below 0 gives an empty blob.
+fn zeroblob(value: &Value) -> Result<Value> {
+    let count = cut_to_integer(value);
+    if count > LARGEST_ZEROBLOB {
+        return Err(Error::Sql("string or blob too big".into()));
+    }
+    Ok(Value::Blob(vec![0; count.max(0) as usize]))
+}
+
+/// `min(a, b, ...)` or `max(a, b, ...)`, the scalar forms. NULL in any
+/// argument gives NULL. Otherwise the least or the greatest value by the
+/// order of comparisons. As in the reference version, `min` takes the last
+/// of equal values and `max` the first.
+fn extreme(args: &[Value], largest: bool) -> Value {
+    if any_null(args) {
+        return Value::Null;
+    }
+    // The parser and `arity` give two or more arguments.
+    let mut best = &args[0];
+    for candidate in &args[1..] {
+        let ordering = compare_values(candidate, best);
+        let replace = if largest {
+            ordering == Ordering::Greater
+        } else {
+            ordering != Ordering::Greater
+        };
+        if replace {
+            best = candidate;
+        }
+    }
+    best.clone()
 }
 
 /// `iif(c1, v1, c2, v2, ..., else)`: the value of the first pair whose
@@ -425,12 +592,150 @@ mod tests {
     }
 
     #[test]
+    fn hex_gives_upper_case_bytes() {
+        assert_eq!(
+            call("hex", vec![Value::Blob(vec![0xff, 0x01])]).unwrap(),
+            text("FF01")
+        );
+        assert_eq!(call("hex", vec![text("é")]).unwrap(), text("C3A9"));
+        assert_eq!(call("hex", vec![int(12)]).unwrap(), text("3132"));
+        assert_eq!(call("hex", vec![Value::Null]).unwrap(), text(""));
+    }
+
+    #[test]
+    fn quote_wraps_each_class() {
+        assert_eq!(call("quote", vec![Value::Null]).unwrap(), text("NULL"));
+        assert_eq!(call("quote", vec![text("a'b")]).unwrap(), text("'a''b'"));
+        assert_eq!(
+            call("quote", vec![Value::Blob(vec![0xab])]).unwrap(),
+            text("X'AB'")
+        );
+        assert_eq!(call("quote", vec![int(5)]).unwrap(), text("5"));
+        assert_eq!(call("quote", vec![Value::Real(1.0)]).unwrap(), text("1.0"));
+        assert_eq!(call("quote", vec![Value::Real(-0.0)]).unwrap(), text("0.0"));
+    }
+
+    #[test]
+    fn round_halves_go_away_from_zero() {
+        assert_eq!(
+            call("round", vec![Value::Real(2.5)]).unwrap(),
+            Value::Real(3.0)
+        );
+        assert_eq!(
+            call("round", vec![Value::Real(-2.5)]).unwrap(),
+            Value::Real(-3.0)
+        );
+        assert_eq!(
+            call("round", vec![Value::Real(0.5)]).unwrap(),
+            Value::Real(1.0)
+        );
+        assert_eq!(
+            call("round", vec![Value::Real(-0.5)]).unwrap(),
+            Value::Real(-1.0)
+        );
+        // The reference version gives 2.67: the binary value of 2.675 is
+        // below the half.
+        assert_eq!(
+            call("round", vec![Value::Real(2.675), int(2)]).unwrap(),
+            Value::Real(2.67)
+        );
+        assert_eq!(call("round", vec![Value::Null]).unwrap(), Value::Null);
+        assert_eq!(
+            call("round", vec![int(5), int(-3)]).unwrap(),
+            Value::Real(5.0)
+        );
+    }
+
+    #[test]
+    fn round_carries_into_a_new_digit_and_keeps_a_big_real() {
+        assert_eq!(
+            call("round", vec![Value::Real(9.999), int(2)]).unwrap(),
+            Value::Real(10.0)
+        );
+        assert_eq!(
+            call("round", vec![Value::Real(-9.999), int(2)]).unwrap(),
+            Value::Real(-10.0)
+        );
+        assert_eq!(
+            call("round", vec![Value::Real(1e300), int(2)]).unwrap(),
+            Value::Real(1e300)
+        );
+    }
+
+    #[test]
+    fn zeroblob_above_the_limit_is_an_error() {
+        assert_eq!(
+            call("zeroblob", vec![int(1_000_000_001)])
+                .unwrap_err()
+                .to_string(),
+            "string or blob too big"
+        );
+    }
+
+    #[test]
+    fn unicode_gives_the_first_code_point() {
+        assert_eq!(call("unicode", vec![text("é")]).unwrap(), int(233));
+        assert_eq!(call("unicode", vec![text("")]).unwrap(), Value::Null);
+        assert_eq!(call("unicode", vec![Value::Null]).unwrap(), Value::Null);
+    }
+
+    #[test]
+    fn char_makes_text_from_code_points() {
+        assert_eq!(call("char", vec![int(65), int(233)]).unwrap(), text("Aé"));
+        assert_eq!(call("char", vec![int(0x110000)]).unwrap(), text("\u{FFFD}"));
+        assert_eq!(call("char", vec![int(-1)]).unwrap(), text("\u{FFFD}"));
+        assert_eq!(call("char", vec![]).unwrap(), text(""));
+    }
+
+    #[test]
+    fn zeroblob_makes_zero_bytes() {
+        assert_eq!(
+            call("zeroblob", vec![int(3)]).unwrap(),
+            Value::Blob(vec![0, 0, 0])
+        );
+        assert_eq!(
+            call("zeroblob", vec![int(-1)]).unwrap(),
+            Value::Blob(vec![])
+        );
+        // The reference version gives an empty blob for NULL.
+        assert_eq!(
+            call("zeroblob", vec![Value::Null]).unwrap(),
+            Value::Blob(vec![])
+        );
+    }
+
+    #[test]
+    fn min_and_max_take_the_extreme_value() {
+        assert_eq!(call("min", vec![int(2), int(1), int(3)]).unwrap(), int(1));
+        assert_eq!(call("max", vec![int(2), int(1), int(3)]).unwrap(), int(3));
+        assert_eq!(call("min", vec![int(1), Value::Null]).unwrap(), Value::Null);
+        assert_eq!(call("max", vec![text("a"), int(5)]).unwrap(), text("a"));
+    }
+
+    #[test]
+    fn min_takes_the_last_equal_value_and_max_the_first() {
+        // SQLite's minmaxFunc: min replaces the best on an equal value.
+        assert_eq!(
+            call("min", vec![int(1), Value::Real(1.0)]).unwrap(),
+            Value::Real(1.0)
+        );
+        assert_eq!(call("max", vec![int(1), Value::Real(1.0)]).unwrap(), int(1));
+    }
+
+    #[test]
     fn arity_gives_the_argument_counts() {
         assert_eq!(arity("abs"), Some((1, Some(1))));
         assert_eq!(arity("coalesce"), Some((2, None)));
         assert_eq!(arity("ifnull"), Some((2, Some(2))));
         assert_eq!(arity("iif"), Some((2, None)));
-        assert_eq!(arity("hex"), None);
+        assert_eq!(arity("hex"), Some((1, Some(1))));
+        assert_eq!(arity("quote"), Some((1, Some(1))));
+        assert_eq!(arity("round"), Some((1, Some(2))));
+        assert_eq!(arity("unicode"), Some((1, Some(1))));
+        assert_eq!(arity("char"), Some((0, None)));
+        assert_eq!(arity("zeroblob"), Some((1, Some(1))));
+        assert_eq!(arity("min"), Some((2, None)));
+        assert_eq!(arity("max"), Some((2, None)));
         assert_eq!(arity("upper"), Some((1, Some(1))));
         assert_eq!(arity("substr"), Some((2, Some(3))));
         assert_eq!(arity("trim"), Some((1, Some(2))));
@@ -445,7 +750,7 @@ mod tests {
 
     #[test]
     fn an_unknown_name_is_an_error() {
-        assert!(call("hex", vec![text("a")]).is_err());
+        assert!(call("nosuch", vec![text("a")]).is_err());
     }
 
     #[test]

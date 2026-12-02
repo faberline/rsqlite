@@ -86,8 +86,10 @@ A statement text can have more than one statement, with `;` between them.
     and a big real.
   - The scalar functions `typeof`, `length`, `abs`, `coalesce`, `ifnull`,
     `nullif`, `iif`, `upper`, `lower`, `substr`, `substring`, `trim`, `ltrim`,
-    `rtrim`, `replace` and `instr`, in every expression, with the results of
-    the reference version. A function name is not case sensitive.
+    `rtrim`, `replace`, `instr`, `hex`, `quote`, `round`, `unicode`, `char` and
+    `zeroblob`, and `min` and `max` with two or more arguments (one argument
+    is the aggregate), in every expression, with the results of the reference
+    version. A function name is not case sensitive.
   - Operators in result columns, `WHERE`, `ORDER BY`, `UPDATE ... SET` and
     `INSERT ... VALUES`: `+`, `-`, `*`, `/`, `%`, `||`, `&`, `|`, `<<`, `>>`,
     and the prefix signs `-`, `+` and `~`, in the order and with the results
@@ -105,6 +107,10 @@ A statement text can have more than one statement, with `;` between them.
   the free list, and the schema rows of the table, its indexes and its triggers
   are removed. `DROP TABLE` of a view, of `sqlite_schema` and of a name that
   starts with `sqlite_` gives the error of the reference version.
+- `VACUUM`: each table and index gets new pages in the order of the schema,
+  the free list is empty, and the file is cut to the pages in use. The rows
+  and the schema rows stay the same. `VACUUM` in a transaction gives the error
+  of the reference version. See "Known differences" for the limits.
 - `UPDATE ... SET ... WHERE`. It can change the rowid.
 - `BEGIN`, `COMMIT`, `END` and `ROLLBACK`. Without `BEGIN`, each statement is
   one transaction. A statement that gives an error in a transaction changes
@@ -116,6 +122,8 @@ A statement text can have more than one statement, with `;` between them.
   `Database::execute_with`. The numbers start at 1 in each statement. A
   parameter with no value is NULL. A parameter in `CREATE TABLE` is not
   supported.
+- A table name may start with the schema name `main` (not case sensitive).
+  Another schema name gives an error.
 - Error messages for a table or column that does not exist, a syntax error,
   a `NOT NULL` or rowid conflict, and a wrong use of a transaction are the
   messages of the reference version.
@@ -135,8 +143,7 @@ for each line. The number is the issue that adds the feature.
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - Writing to the write-ahead log, checkpoints and `PRAGMA`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
-- `VACUUM` ([#31](https://github.com/faberline/rsqlite/issues/31)).
-- `ALTER TABLE`, a schema name before a table name (`main.t`),
+- `ALTER TABLE`, the schema name `temp` before a table name,
   `AUTOINCREMENT`, `CREATE TEMP TABLE` and `STRICT`
   ([#34](https://github.com/faberline/rsqlite/issues/34)).
 - Subqueries, `UNION` and the other compound operators, `WITH`, views,
@@ -144,8 +151,8 @@ for each line. The number is the issue that adds the feature.
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER`,
-  `CREATE VIRTUAL TABLE`, `RIGHT JOIN`, `FULL JOIN`, `NATURAL` joins and
-  `JOIN ... USING`.
+  `CREATE VIRTUAL TABLE`, `RIGHT JOIN`, `FULL JOIN`, `NATURAL` joins,
+  `JOIN ... USING`, `VACUUM INTO` and `VACUUM` with a schema name.
 
 A table that has a trigger, a `CHECK` constraint, a descending `PRIMARY KEY`
 or `UNIQUE`, `AUTOINCREMENT`, an `ON CONFLICT` clause, or a default that is an
@@ -185,11 +192,19 @@ These are the differences in the features that `rsqlite` has.
   `PRAGMA integrity_check` of the reference version gives `ok`. They are not
   byte-for-byte the pages that the reference version writes for the same
   statements.
-- **File size.** `DELETE` does not merge pages that have few rows. A page
-  that loses all its rows goes to the list of free pages. The file can be
-  larger than the file that the reference version makes
-  ([#31](https://github.com/faberline/rsqlite/issues/31)).
+- **File size.** A `DELETE` merges two neighbour pages of a table when one of
+  them is small and their rows fit in one page. The page that is not needed
+  goes to the list of free pages. Pages of an index are not merged yet
+  ([#109](https://github.com/faberline/rsqlite/issues/109)). A file can still
+  be larger than the file that the reference version makes; `VACUUM` writes a
+  file with no free pages.
 - **Memory.** A transaction keeps its changed pages in memory until `COMMIT`.
+- **`VACUUM`.** It reads the whole database into memory. It gives the error
+  "unsupported" for a database with auto-vacuum (the file stays as it is), for
+  an index that rsqlite cannot rebuild (a descending column, `COLLATE` or an
+  expression), for a `WITHOUT ROWID` table and for a virtual table. The file
+  has no free pages, but the order of its pages can differ from the reference
+  version.
 - **`LIMIT` and `OFFSET`.** One constant or one bound parameter works. A whole
   number works, also as a real or a text (`LIMIT 2.0`, `LIMIT '2'`). Another
   value gives "datatype mismatch", as in the reference. An expression, for

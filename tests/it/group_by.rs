@@ -126,6 +126,21 @@ fn bare_columns_and_distinct() {
 }
 
 #[test]
+fn a_bare_column_without_group_by_reads_the_first_row() {
+    let dir = TempDir::new("group-by-bare-first");
+    let db = kinds_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT t, count(*) FROM kinds",
+            "SELECT id, count(*) FROM kinds",
+            "SELECT t, sum(i) FROM kinds",
+            "SELECT t, count(*) FROM kinds WHERE id > 3",
+        ],
+    );
+}
+
+#[test]
 fn a_join_with_group_by() {
     let dir = TempDir::new("group-by-join");
     let db = kinds_db(&dir);

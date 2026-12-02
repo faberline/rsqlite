@@ -106,14 +106,11 @@ fn features_that_are_not_supported() {
         ),
         ("SELECT * FROM a JOIN b USING (a)", "JOIN ... USING"),
         ("SELECT * FROM (SELECT 1)", "a subquery in FROM"),
-        ("SELECT * FROM main.t", "a schema name before a table name"),
+        ("SELECT * FROM temp.t", "a schema name before a table name"),
         ("SELECT a FROM t HAVING a", "HAVING"),
         ("SELECT a FROM t GROUP BY a HAVING a", "HAVING"),
         ("SELECT a FROM t WINDOW w AS ()", "a window definition"),
         ("SELECT 1 UNION SELECT 2", "a compound SELECT"),
-        ("SELECT hex(a) FROM t", "the function hex()"),
-        ("SELECT min(a, b) FROM t", "the function min()"),
-        ("SELECT max(a, b) FROM t", "the function max()"),
         ("SELECT a FROM t WHERE a IN (SELECT 1)", "a subquery"),
         ("SELECT (SELECT 1)", "a subquery"),
         ("SELECT a FROM t WHERE a REGEXP 'x'", "the operator REGEXP"),
@@ -308,7 +305,7 @@ fn statements_that_are_not_supported() {
         "CREATE TABLE with AS SELECT"
     );
     assert_eq!(
-        unsupported("CREATE TABLE main.t(a)"),
+        unsupported("CREATE TABLE temp.t(a)"),
         "a schema name before a table name"
     );
 }
@@ -367,5 +364,17 @@ fn a_text_limit_is_a_datatype_mismatch() {
     assert_eq!(
         unsupported("SELECT a FROM t LIMIT 1 + 1"),
         "a LIMIT or OFFSET that is not an integer constant"
+    );
+}
+
+#[test]
+fn vacuum_into_and_a_schema_name_are_unsupported() {
+    assert_eq!(
+        parse("VACUUM INTO 'x.db'").unwrap_err(),
+        Error::Unsupported("VACUUM INTO".into())
+    );
+    assert_eq!(
+        parse("VACUUM main").unwrap_err(),
+        Error::Unsupported("VACUUM with a schema name".into())
     );
 }

@@ -1103,6 +1103,30 @@ fn function_calls_parse() {
 }
 
 #[test]
+fn min_and_max_with_many_arguments_are_scalar_calls() {
+    let lit = |i| Expr::Literal(Value::Integer(i));
+    let call = |name: &str, args: Vec<Expr>| Expr::Function {
+        name: name.into(),
+        args,
+    };
+    assert_eq!(expr("min(1, 2)"), call("min", vec![lit(1), lit(2)]));
+    assert_eq!(
+        expr("max(a, b, c)"),
+        call("max", vec![col("a"), col("b"), col("c")])
+    );
+    // One argument stays an aggregate.
+    assert_eq!(
+        expr("min(a)"),
+        Expr::Aggregate {
+            func: AggregateFunc::Min,
+            arg: Some(Box::new(col("a"))),
+            distinct: false,
+            separator: None,
+        }
+    );
+}
+
+#[test]
 fn function_call_errors() {
     let message = |sql: &str| match error(sql) {
         Error::Sql(message) => message,
@@ -1130,4 +1154,75 @@ fn function_call_errors() {
     );
     assert_eq!(message("SELECT foo(1)"), "no such function: foo");
     assert_eq!(message("SELECT Foo(1)"), "no such function: Foo");
+}
+
+#[test]
+fn a_table_name_can_start_with_main() {
+    let pairs = [
+        ("SELECT a FROM main.t", "SELECT a FROM t"),
+        ("SELECT a FROM MAIN.t", "SELECT a FROM t"),
+        ("SELECT a FROM \"main\".t", "SELECT a FROM t"),
+        ("INSERT INTO main.t VALUES (1)", "INSERT INTO t VALUES (1)"),
+        ("UPDATE main.t SET a = 1", "UPDATE t SET a = 1"),
+        ("DELETE FROM main.t", "DELETE FROM t"),
+        ("CREATE TABLE main.t(a)", "CREATE TABLE t(a)"),
+        ("DROP TABLE main.t", "DROP TABLE t"),
+    ];
+    for (with_main, plain) in pairs {
+        assert_eq!(
+            parse(with_main).unwrap(),
+            parse(plain).unwrap(),
+            "{with_main}"
+        );
+    }
+    // The index keeps its own SQL text, which the reference refuses anyway;
+    // the table of the index is `t`.
+    match one("CREATE INDEX i ON main.t(a)") {
+        Statement::CreateIndex(index) => assert_eq!(index.table, "t"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_unknown_schema_name_is_an_error() {
+    assert_eq!(
+        error("SELECT * FROM nosuch.t").to_string(),
+        "no such table: nosuch.t"
+    );
+    assert_eq!(
+        error("INSERT INTO x.t VALUES (1)").to_string(),
+        "no such table: x.t"
+    );
+    assert_eq!(
+        error("DROP TABLE \"a b\".t").to_string(),
+        "no such table: a b.t"
+    );
+    assert_eq!(
+        error("CREATE TABLE nosuch.u(a)").to_string(),
+        "unknown database nosuch"
+    );
+}
+
+#[test]
+fn temp_is_unsupported_for_now() {
+    assert_eq!(
+        unsupported("SELECT * FROM temp.t"),
+        "a schema name before a table name"
+    );
+    assert_eq!(
+        unsupported("SELECT * FROM TEMPORARY.t"),
+        "a schema name before a table name"
+    );
+}
+
+#[test]
+fn main_before_a_missing_name_is_a_syntax_error() {
+    assert!(matches!(error("SELECT * FROM main."), Error::Syntax(_)));
+}
+
+#[test]
+fn vacuum_parses_with_or_without_a_semicolon() {
+    assert_eq!(one("VACUUM"), Statement::Vacuum);
+    assert_eq!(one("vacuum;"), Statement::Vacuum);
+    assert_eq!(one("VACUUM ;"), Statement::Vacuum);
 }
