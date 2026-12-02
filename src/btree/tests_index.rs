@@ -688,11 +688,8 @@ fn a_big_delete_in_key_order_merges_index_pages() {
     }
     let want: Vec<Vec<Value>> = (1..=150).map(|i| wide(i * 10)).collect();
     assert_eq!(keys(&mut pager, 2), want);
-    assert!(
-        in_use(&pager) * 7 < before,
-        "{} of {before}",
-        in_use(&pager)
-    );
+    let after = in_use(&pager);
+    assert!(after * 7 < before, "{after} of {before}");
 }
 
 #[test]
@@ -711,11 +708,8 @@ fn a_big_delete_in_a_scattered_order_merges_index_pages() {
     }
     let want: Vec<Vec<Value>> = (1..=150).map(|i| wide(i * 10)).collect();
     assert_eq!(keys(&mut pager, 2), want);
-    assert!(
-        in_use(&pager) * 7 < before,
-        "{} of {before}",
-        in_use(&pager)
-    );
+    let after = in_use(&pager);
+    assert!(after * 7 < before, "{after} of {before}");
 }
 
 #[test]
