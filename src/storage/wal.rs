@@ -131,6 +131,54 @@ impl WalIndex {
     pub(super) fn db_size(&self) -> u32 {
         self.db_size
     }
+
+    /// The number of committed frames of the WAL file.
+    pub(super) fn frame_count(&self, page_size: u32) -> u32 {
+        match self.tail {
+            None => 0,
+            Some(tail) => {
+                let frame_size = FRAME_HEADER_SIZE + u64::from(page_size);
+                ((tail.end - HEADER_SIZE) / frame_size) as u32
+            }
+        }
+    }
+
+    /// The pairs (page number, byte offset of the page content in the WAL
+    /// file) of the newest committed frame of each page, sorted by page number.
+    pub(super) fn pages(&self) -> Vec<(u32, u64)> {
+        let mut pages: Vec<(u32, u64)> = self.frames.iter().map(|(p, o)| (*p, *o)).collect();
+        pages.sort_by_key(|(page, _)| *page);
+        pages
+    }
+}
+
+/// Copy the newest committed version of each page from the WAL to the
+/// database file, then reset the WAL to 0 bytes. The database file gets the
+/// size of the last commit and is synced before the WAL is reset. Returns the
+/// frame count of the WAL before the reset. An index with no commit writes
+/// nothing and returns 0.
+pub(super) fn checkpoint(
+    wal: &mut dyn Storage,
+    database: &mut dyn Storage,
+    index: &WalIndex,
+    page_size: u32,
+) -> Result<u32> {
+    if index.db_size() == 0 {
+        wal.set_size(0)?;
+        wal.sync()?;
+        return Ok(0);
+    }
+    let frames = index.frame_count(page_size);
+    let mut content = vec![0u8; page_size as usize];
+    for (page, offset) in index.pages() {
+        wal.read_at(offset, &mut content)?;
+        database.write_at(u64::from(page - 1) * u64::from(page_size), &content)?;
+    }
+    database.set_size(u64::from(index.db_size()) * u64::from(page_size))?;
+    database.sync()?;
+    wal.set_size(0)?;
+    wal.sync()?;
+    Ok(frames)
 }
 
 /// Append one commit to a WAL file: a frame for each page of `pages`, the

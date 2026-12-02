@@ -6,7 +6,7 @@ use crate::error::{Error, Result};
 use crate::exec::{
     journal_mode_is_wal, number_to_text, read_journal_mode, run_create_index, run_create_table,
     run_delete, run_drop_index, run_drop_table, run_insert, run_select, run_update, run_vacuum,
-    set_journal_mode, QueryResult,
+    set_journal_mode, wal_checkpoint, QueryResult,
 };
 use crate::sql::{parse_statement_with, Statement};
 use crate::storage::{Pager, Storage};
@@ -157,9 +157,12 @@ impl Database {
         Ok(())
     }
 
-    /// `PRAGMA journal_mode`, read or set to `wal` or `delete`. The other
-    /// pragmas and the other modes are unsupported.
+    /// `PRAGMA journal_mode`, read or set to `wal` or `delete`, and
+    /// `PRAGMA wal_checkpoint`. The other pragmas and the other modes are unsupported.
     fn pragma(&mut self, name: &str, value: Option<&str>) -> Result<QueryResult> {
+        if name.eq_ignore_ascii_case("wal_checkpoint") {
+            return self.wal_checkpoint(value);
+        }
         if !name.eq_ignore_ascii_case("journal_mode") {
             return Err(Error::Unsupported(format!("PRAGMA {name}")));
         }
@@ -188,6 +191,22 @@ impl Database {
         }
         set_journal_mode(&mut self.pager, wal)?;
         Ok(read_journal_mode(&self.pager))
+    }
+
+    /// `PRAGMA wal_checkpoint`, with an optional mode. Every mode runs the same
+    /// full checkpoint.
+    fn wal_checkpoint(&mut self, value: Option<&str>) -> Result<QueryResult> {
+        let mut truncate = false;
+        if let Some(value) = value {
+            let mode = value.to_ascii_lowercase();
+            if !matches!(mode.as_str(), "passive" | "full" | "restart" | "truncate") {
+                return Err(Error::Unsupported(format!(
+                    "PRAGMA wal_checkpoint = {value}"
+                )));
+            }
+            truncate = mode == "truncate";
+        }
+        wal_checkpoint(&mut self.pager, truncate)
     }
 
     /// `BEGIN` needs `explicit` = `false`, and `COMMIT` and `ROLLBACK` need

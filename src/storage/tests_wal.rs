@@ -3,7 +3,7 @@
 
 use super::file::{MemStorage, Storage};
 use super::pager::Pager;
-use super::wal::{append_commit, checksum, WalIndex};
+use super::wal::{append_commit, checkpoint, checksum, WalIndex};
 use crate::error::{Error, Result};
 use crate::format::{Header, HEADER_SIZE};
 
@@ -699,4 +699,126 @@ fn a_journal_mode_switch_in_a_transaction_is_an_error() {
     assert!(pager.in_transaction());
     pager.rollback();
     assert_eq!((db.bytes()[18], db.bytes()[19]), (1, 1));
+}
+
+/// The bytes of page `number` of the database file `db`.
+fn db_page(db: &MemStorage, number: u32) -> Vec<u8> {
+    let bytes = db.bytes();
+    let start = (number as usize - 1) * PAGE as usize;
+    bytes[start..start + PAGE as usize].to_vec()
+}
+
+#[test]
+fn checkpoint_copies_the_newest_page_versions() {
+    let (mut pager, db, wal_file) = wal_pager(3);
+    assert_eq!(pager.wal_frames(), Some(0));
+    pager.write_page(2, fill(1)).unwrap();
+    pager.commit().unwrap();
+    pager.write_page(2, fill(2)).unwrap();
+    pager.commit().unwrap();
+    assert_eq!(pager.wal_frames(), Some(4));
+    assert_eq!(pager.checkpoint().unwrap(), Some(4));
+    assert_eq!(db_page(&db, 2), fill(2));
+    assert_eq!(db.bytes().len() as u64, 3 * PAGE as u64);
+    assert_eq!(wal_file.bytes().len(), 0);
+    assert_eq!(pager.wal_frames(), Some(0));
+    assert_eq!(pager.read_page(2).unwrap(), fill(2));
+}
+
+#[test]
+fn a_commit_after_a_checkpoint_starts_a_new_wal() {
+    let (mut pager, db, wal_file) = wal_pager(3);
+    pager.write_page(2, fill(1)).unwrap();
+    pager.commit().unwrap();
+    pager.checkpoint().unwrap();
+    pager.write_page(3, fill(5)).unwrap();
+    pager.commit().unwrap();
+    assert_eq!(wal_file.bytes().len() as u64, WAL_HEADER + 2 * FRAME);
+    let mut reopened = reopen(&db, &wal_file);
+    assert_eq!(reopened.read_page(3).unwrap(), fill(5));
+    assert_eq!(reopened.read_page(2).unwrap(), fill(1));
+}
+
+#[test]
+fn checkpoint_in_delete_mode_does_nothing() {
+    let (mut pager, db, wal_file) = delete_pager(3);
+    let before = db.bytes();
+    assert_eq!(pager.wal_frames(), None);
+    assert_eq!(pager.checkpoint().unwrap(), None);
+    assert_eq!(db.bytes(), before);
+    assert_eq!(wal_file.bytes().len(), 0);
+}
+
+#[test]
+fn checkpoint_ignores_frames_that_are_not_committed() {
+    let (mut pager, db, wal_file) = wal_pager(3);
+    pager.write_page(2, fill(9)).unwrap();
+    pager.commit().unwrap();
+    // A frame after the last commit frame, with db_pages 0: it is not a commit.
+    let mut wal_storage = wal_file.clone();
+    let index = WalIndex::scan(&mut wal_storage, PAGE).unwrap();
+    append_commit(&mut wal_storage, &index, PAGE, &[(3, fill(7))], 0, 1).unwrap();
+    assert!(wal_file.bytes().len() as u64 > WAL_HEADER + 2 * FRAME);
+    assert_eq!(pager.checkpoint().unwrap(), Some(2));
+    assert_ne!(db_page(&db, 3), fill(7));
+    assert_eq!(db_page(&db, 2), fill(9));
+    assert_eq!(wal_file.bytes().len(), 0);
+}
+
+#[test]
+fn checkpoint_in_a_transaction_is_unsupported() {
+    let (mut pager, _db, _wal_file) = wal_pager(3);
+    pager.begin().unwrap();
+    assert!(matches!(pager.checkpoint(), Err(Error::Unsupported(_))));
+    pager.rollback();
+}
+
+#[test]
+fn checkpoint_of_an_index_without_commits_writes_nothing() {
+    let bytes = wal(false, &[frame(2, 0, 1)]);
+    let index = scan(bytes.clone());
+    let mut wal_file = MemStorage::new(bytes);
+    let mut db = MemStorage::new(database(3));
+    let before = db.bytes();
+    assert_eq!(checkpoint(&mut wal_file, &mut db, &index, PAGE).unwrap(), 0);
+    assert_eq!(db.bytes(), before);
+    assert_eq!(wal_file.bytes().len(), 0);
+}
+
+#[test]
+fn the_wal_resets_at_1000_frames() {
+    let (mut pager, db, wal_file) = wal_pager(3);
+    // Each commit appends two frames: page 1 and page 2.
+    for round in 0..600u32 {
+        pager.write_page(2, fill((round % 256) as u8)).unwrap();
+        pager.commit().unwrap();
+        assert!(pager.wal_frames().unwrap() < 1000, "round {round}");
+    }
+    assert!((wal_file.bytes().len() as u64) < WAL_HEADER + 1000 * FRAME);
+    assert_eq!(pager.read_page(2).unwrap(), fill((599 % 256) as u8));
+    let mut reopened = reopen(&db, &wal_file);
+    assert_eq!(reopened.read_page(2).unwrap(), fill((599 % 256) as u8));
+    assert_eq!(reopened.page_count(), 3);
+}
+
+#[test]
+fn checkpoint_in_a_transaction_of_delete_mode_does_nothing() {
+    let (mut pager, db, _wal_file) = delete_pager(3);
+    pager.begin().unwrap();
+    assert_eq!(pager.checkpoint().unwrap(), None);
+    pager.rollback();
+    assert_eq!(db.bytes().len() as u64, 3 * PAGE as u64);
+}
+
+#[test]
+fn an_empty_wal_repeats_the_count_of_the_last_checkpoint() {
+    let (mut pager, _db, wal_file) = wal_pager(3);
+    pager.write_page(2, fill(1)).unwrap();
+    pager.commit().unwrap();
+    assert_eq!(pager.checkpoint().unwrap(), Some(2));
+    assert_eq!(pager.wal_frames(), Some(0));
+    assert_eq!(pager.checkpoint().unwrap(), Some(2));
+    assert_eq!(pager.checkpoint_truncate().unwrap(), Some(2));
+    assert_eq!(pager.checkpoint().unwrap(), Some(0));
+    assert_eq!(wal_file.bytes().len(), 0);
 }
