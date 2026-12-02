@@ -209,6 +209,8 @@ pub struct Select {
     /// The tables of `FROM`. `None` for a `SELECT` without `FROM`.
     pub from: Option<FromClause>,
     pub where_clause: Option<Expr>,
+    /// The terms of `GROUP BY`. Empty when the SQL gives none.
+    pub group_by: Vec<Expr>,
     pub order_by: Vec<OrderTerm>,
     /// The value of `LIMIT`. A negative value means no limit.
     pub limit: Option<i64>,
