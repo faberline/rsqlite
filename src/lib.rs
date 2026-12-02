@@ -30,8 +30,8 @@ pub use format::{
 pub use schema::{find_table, read_schema, ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
 pub use sql::{
     parse, parse_statement, Affinity, AggregateFunc, AlterAction, AlterTable, BinaryOp, Check,
-    ColumnDef, ColumnDefault, CompareOp, CreateTable, Delete, Expr, FromClause, Insert, Join,
-    JoinKind, OrderTerm, ResultColumn, Select, Statement, TableRef, Update,
+    ColumnDef, ColumnDefault, CompareOp, Compound, CreateTable, Delete, Expr, FromClause, Insert,
+    Join, JoinKind, OrderTerm, ResultColumn, Select, SetOp, Statement, TableRef, Update,
 };
 pub use storage::{FileStorage, MemStorage, Pager, Storage};
 pub use value::Value;

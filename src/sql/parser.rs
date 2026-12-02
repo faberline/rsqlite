@@ -234,7 +234,7 @@ impl Parser<'_> {
 
     fn statement(&mut self) -> Result<Statement> {
         if self.keyword("SELECT") {
-            return self.select().map(Statement::Select);
+            return self.select_statement();
         }
         if self.keyword("CREATE") {
             self.params = None;
