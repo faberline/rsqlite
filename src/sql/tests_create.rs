@@ -227,6 +227,17 @@ fn a_check_that_does_not_parse_stays_a_limit() {
 }
 
 #[test]
+fn a_default_expression_that_does_not_parse_stays_a_limit() {
+    let table = create("CREATE TABLE t(a DEFAULT (1 MATCH 2), b DEFAULT (?))");
+    assert_eq!(table.columns[0].default, ColumnDefault::Expression);
+    assert_eq!(table.columns[1].default, ColumnDefault::Expression);
+    assert_eq!(
+        table.write_limits,
+        vec!["a default value that is an expression"; 2]
+    );
+}
+
+#[test]
 fn constraints_that_limit_the_table() {
     let table = create(
         "CREATE TABLE t(
