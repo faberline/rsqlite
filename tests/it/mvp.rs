@@ -233,7 +233,6 @@ fn each_unsupported_statement_says_so() {
         "CREATE TABLE n(a) STRICT",
         "CREATE TABLE n(a UNIQUE ON CONFLICT IGNORE)",
         "CREATE TABLE n(a PRIMARY KEY DESC)",
-        "CREATE TABLE n(a INTEGER PRIMARY KEY AUTOINCREMENT)",
         "CREATE TABLE n(a COLLATE NOCASE)",
         "ALTER TABLE plain ADD COLUMN x",
         "INSERT INTO plain SELECT 1, 2, 3",

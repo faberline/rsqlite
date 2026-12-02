@@ -6,6 +6,7 @@ mod aggregate_distinct;
 mod alter;
 mod alter_local;
 mod arith;
+mod autoincrement;
 mod btree;
 mod cast;
 mod change;

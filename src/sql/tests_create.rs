@@ -37,6 +37,7 @@ fn a_plain_table() {
             column("d", "DECIMAL"),
         ],
         rowid_alias: Some(0),
+        autoincrement: false,
         unique_keys: Vec::new(),
         checks: Vec::new(),
         read_limits: Vec::new(),
@@ -144,14 +145,35 @@ fn the_rowid_alias() {
     );
     assert_eq!(
         alias("CREATE TABLE t(a INTEGER PRIMARY KEY ON CONFLICT REPLACE AUTOINCREMENT)"),
-        (
-            Some(0),
-            vec![
-                "an ON CONFLICT clause".to_string(),
-                "AUTOINCREMENT".to_string()
-            ]
-        )
+        (Some(0), vec!["an ON CONFLICT clause".to_string()])
     );
+}
+
+#[test]
+fn autoincrement_on_an_integer_primary_key() {
+    let table = create("CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT, b)");
+    assert!(table.autoincrement);
+    assert_eq!(table.rowid_alias, Some(0));
+    assert_eq!(table.write_limits, Vec::<String>::new());
+    assert!(!create("CREATE TABLE t(a INTEGER PRIMARY KEY, b)").autoincrement);
+}
+
+#[test]
+fn autoincrement_needs_an_integer_primary_key() {
+    for sql in [
+        "CREATE TABLE t(a INT PRIMARY KEY AUTOINCREMENT)",
+        "CREATE TABLE t(a TEXT PRIMARY KEY AUTOINCREMENT)",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY DESC AUTOINCREMENT)",
+    ] {
+        let err = parse(sql).err().unwrap();
+        assert_eq!(
+            err,
+            crate::error::Error::Sql(
+                "AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY".into()
+            ),
+            "{sql}"
+        );
+    }
 }
 
 #[test]

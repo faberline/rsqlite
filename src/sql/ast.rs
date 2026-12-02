@@ -320,6 +320,8 @@ pub struct CreateTable {
     pub columns: Vec<ColumnDef>,
     /// The column that is another name of the rowid: `INTEGER PRIMARY KEY`.
     pub rowid_alias: Option<usize>,
+    /// The table has an INTEGER PRIMARY KEY AUTOINCREMENT column.
+    pub autoincrement: bool,
     /// The automatic indexes of the table, in order: the positions in `columns` of the key columns of each `UNIQUE` and each `PRIMARY KEY` that is not the rowid alias. A key that repeats the columns of an earlier key is not in the list.
     pub unique_keys: Vec<Vec<usize>>,
     /// The `CHECK` constraints of the table and of its columns, in the order of the statement.
