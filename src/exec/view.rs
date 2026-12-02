@@ -75,14 +75,14 @@ pub(crate) fn run_drop_view(pager: &mut Pager, drop: &DropView) -> Result<()> {
 /// The error of a query that reads a missing table of a view. The reference
 /// program names that table with its schema: `main.<name>`.
 fn named_for_reference(error: Error) -> Error {
-    if let Error::Sql(message) = &error {
-        if let Some(table) = message.strip_prefix("no such table: ") {
-            if !table.contains('.') {
-                return Error::Sql(format!("no such table: main.{table}"));
-            }
-        }
+    let message = error.to_string();
+    match message
+        .strip_prefix("no such table: ")
+        .filter(|t| !t.contains('.'))
+    {
+        Some(table) => Error::Sql(format!("no such table: main.{table}")),
+        None => error,
     }
-    error
 }
 
 /// The columns and rows of a view, for a query that reads it. `stack` holds
