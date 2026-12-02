@@ -124,6 +124,11 @@ A statement text can have more than one statement, with `;` between them.
   the free list, and the schema rows of the table, its indexes and its triggers
   are removed. `DROP TABLE` of a view, of `sqlite_schema` and of a name that
   starts with `sqlite_` gives the error of the reference version.
+- `ALTER TABLE name RENAME TO new_name`: the schema rows of the table and of
+  its indexes get the new name, and the SQL text of each one names the new
+  name. The errors are the errors of the reference version. A database with
+  a view, a trigger or `AUTOINCREMENT` gives "unsupported" (see "Known
+  differences").
 - `VACUUM`: each table and index gets new pages in the order of the schema,
   the free list is empty, and the file is cut to the pages in use. The rows
   and the schema rows stay the same. `VACUUM` in a transaction gives the error
@@ -161,9 +166,9 @@ for each line. The number is the issue that adds the feature.
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - The `PRAGMA` statements other than `journal_mode` and `wal_checkpoint`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
-- `ALTER TABLE`, the schema name `temp` before a table name,
-  `AUTOINCREMENT`, `CREATE TEMP TABLE` and `STRICT`
-  ([#34](https://github.com/faberline/rsqlite/issues/34)).
+- `ALTER TABLE ... ADD COLUMN`, `DROP COLUMN` and `RENAME COLUMN`, the schema
+  name `temp` before a table name, `AUTOINCREMENT`, `CREATE TEMP TABLE` and
+  `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
 - Subqueries, `UNION` and the other compound operators, `WITH`, views,
   `CREATE TABLE ... AS SELECT` and `INSERT ... SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
@@ -233,6 +238,11 @@ These are the differences in the features that `rsqlite` has.
   `INSERT` without a rowid gives the error "unsupported". The reference
   version tries other rowids.
 - **`RETURNING`** gives a syntax error, not the error "unsupported".
+- **`ALTER TABLE ... RENAME TO`.** It rewrites the names of the table in the
+  SQL text of the table and of its indexes, but not a `REFERENCES` clause of
+  another table. It gives the error "unsupported" in a database that has a
+  view, a trigger or `AUTOINCREMENT`, because it does not rewrite a view or a
+  trigger and does not move the sequence of an `AUTOINCREMENT` table.
 - **Foreign keys.** `rsqlite` keeps a `REFERENCES` clause in the schema and
   does not enforce it. The reference version enforces it only after
   `PRAGMA foreign_keys = ON`.
