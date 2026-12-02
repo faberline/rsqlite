@@ -23,12 +23,10 @@ pub(crate) fn run_alter_table(pager: &mut Pager, alter: &AlterTable) -> Result<(
     if table.is_none() && !is_schema_table(old_name) {
         return Err(Error::Sql(format!("no such table: {old_name}")));
     }
-    let taken = entries.iter().any(|e| {
-        matches!(
-            e.kind,
-            ObjectKind::Table | ObjectKind::Index | ObjectKind::View
-        ) && e.name.eq_ignore_ascii_case(new_name)
-    });
+    // A trigger does not hold a name against a table, as in the reference.
+    let taken = entries
+        .iter()
+        .any(|e| e.kind != ObjectKind::Trigger && e.name.eq_ignore_ascii_case(new_name));
     if taken || is_schema_table(new_name) {
         return Err(Error::Sql(format!(
             "there is already another table or index with this name: {new_name}"
@@ -77,13 +75,9 @@ pub(crate) fn run_alter_table(pager: &mut Pager, alter: &AlterTable) -> Result<(
         .map(|entry| renamed(entry, &table.name, new_name))
         .collect::<Result<Vec<_>>>()?;
     for row in &changed {
+        let values = encode_record(&schema_values(row));
         delete_row(pager, SCHEMA_ROOT_PAGE, row.rowid)?;
-        insert_row(
-            pager,
-            SCHEMA_ROOT_PAGE,
-            row.rowid,
-            &encode_record(&schema_values(row)),
-        )?;
+        insert_row(pager, SCHEMA_ROOT_PAGE, row.rowid, &values)?;
     }
     pager.change_schema_cookie()
 }
