@@ -4,8 +4,9 @@ use std::path::Path;
 
 use crate::error::{Error, Result};
 use crate::exec::{
-    number_to_text, run_create_index, run_create_table, run_delete, run_drop_index, run_drop_table,
-    run_insert, run_select, run_update, run_vacuum, QueryResult,
+    journal_mode_is_wal, number_to_text, read_journal_mode, run_create_index, run_create_table,
+    run_delete, run_drop_index, run_drop_table, run_insert, run_select, run_update, run_vacuum,
+    set_journal_mode, QueryResult,
 };
 use crate::sql::{parse_statement_with, Statement};
 use crate::storage::{Pager, Storage};
@@ -54,7 +55,8 @@ impl Database {
     ///
     /// The result has no columns and no rows when `sql` has no `SELECT`.
     /// `CREATE TABLE`, `CREATE INDEX`, `DROP INDEX`, `INSERT`, `DELETE`,
-    /// `UPDATE` and `VACUUM` change the database.
+    /// `UPDATE` and `VACUUM` change the database. `PRAGMA journal_mode`
+    /// reads the mode, or switches it to `wal` or `delete`.
     /// When such a statement gives an error, it changes nothing, and the
     /// statements before it stay.
     ///
@@ -134,6 +136,7 @@ impl Database {
                 Statement::Insert(insert) => self.change(|pager| run_insert(pager, &insert))?,
                 Statement::Delete(delete) => self.change(|pager| run_delete(pager, &delete))?,
                 Statement::Update(update) => self.change(|pager| run_update(pager, &update))?,
+                Statement::Pragma { name, value } => each(self.pragma(&name, value.as_deref())?),
                 Statement::Vacuum => {
                     if self.explicit {
                         return Err(Error::Sql("cannot VACUUM from within a transaction".into()));
@@ -152,6 +155,39 @@ impl Database {
             };
         }
         Ok(())
+    }
+
+    /// `PRAGMA journal_mode`, read or set to `wal` or `delete`. The other
+    /// pragmas and the other modes are unsupported.
+    fn pragma(&mut self, name: &str, value: Option<&str>) -> Result<QueryResult> {
+        if !name.eq_ignore_ascii_case("journal_mode") {
+            return Err(Error::Unsupported(format!("PRAGMA {name}")));
+        }
+        let Some(value) = value else {
+            return Ok(read_journal_mode(&self.pager));
+        };
+        let value = value.to_ascii_lowercase();
+        let wal = match value.as_str() {
+            "wal" => true,
+            "delete" => false,
+            "truncate" | "persist" | "memory" | "off" => {
+                return Err(Error::Unsupported(format!("PRAGMA journal_mode = {value}")))
+            }
+            _ => return Ok(read_journal_mode(&self.pager)),
+        };
+        if journal_mode_is_wal(&self.pager) == wal {
+            return Ok(read_journal_mode(&self.pager));
+        }
+        if self.explicit || self.pager.in_transaction() {
+            let message = if wal {
+                "cannot change into wal mode from within a transaction"
+            } else {
+                "cannot change out of wal mode from within a transaction"
+            };
+            return Err(Error::Sql(message.into()));
+        }
+        set_journal_mode(&mut self.pager, wal)?;
+        Ok(read_journal_mode(&self.pager))
     }
 
     /// `BEGIN` needs `explicit` = `false`, and `COMMIT` and `ROLLBACK` need

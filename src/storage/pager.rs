@@ -49,6 +49,9 @@ pub struct Pager {
     master_exists: fn(&str) -> bool,
     /// The number of calls of `read_page` that passed the page number check.
     pages_read: u64,
+    /// True while a journal-mode switch commits. Such a commit goes through
+    /// the rollback journal, even when the new header says WAL mode.
+    journal_commit: bool,
 }
 
 /// A master journal is taken as there: a storage has no file names.
@@ -137,6 +140,7 @@ impl Pager {
             failed: false,
             master_exists,
             pages_read: 0,
+            journal_commit: false,
         };
         pager.load(false)?;
         Ok(pager)
@@ -391,6 +395,47 @@ impl Pager {
         Ok(())
     }
 
+    /// Switch the database to WAL mode (`wal` true) or to the rollback
+    /// journal (`wal` false). The switch is one commit through the rollback
+    /// journal, so the header bytes 18 and 19 change in the database file.
+    /// It does nothing when the database is in the mode already.
+    ///
+    /// Leaving WAL mode is refused while the WAL file has content, because
+    /// rsqlite cannot checkpoint yet. Entering WAL mode is refused without a
+    /// WAL file. The caller must not have a transaction open.
+    pub fn set_journal_mode(&mut self, wal: bool) -> Result<()> {
+        if self.in_transaction() {
+            return Err(Error::Sql(
+                "cannot change the journal mode within a transaction".into(),
+            ));
+        }
+        self.begin()?;
+        let wanted = if wal { (2, 2) } else { (1, 1) };
+        if (self.header.write_version, self.header.read_version) == wanted {
+            self.rollback();
+            return Ok(());
+        }
+        if wal && self.wal.is_none() {
+            self.rollback();
+            let feature = "PRAGMA journal_mode = wal without a WAL file";
+            return Err(Error::Unsupported(feature.into()));
+        }
+        if !wal {
+            let size = self.wal.as_mut().map(|file| file.size()).transpose()?;
+            let has_frames = size.unwrap_or(0) > 0;
+            if has_frames {
+                self.rollback();
+                let feature = "leave WAL mode with frames in the WAL";
+                return Err(Error::Unsupported(feature.into()));
+            }
+        }
+        (self.header.write_version, self.header.read_version) = wanted;
+        self.journal_commit = true;
+        let result = self.commit();
+        self.journal_commit = false;
+        result
+    }
+
     /// Drop the changes of the transaction.
     pub fn rollback(&mut self) {
         self.statement = None;
@@ -420,7 +465,7 @@ impl Pager {
         self.header.version_valid_for = self.header.change_counter;
         self.header.database_size = self.page_count;
         self.header.sqlite_version = REFERENCE_VERSION_NUMBER;
-        let wal_mode = self.wal_mode();
+        let wal_mode = self.wal_mode() && !self.journal_commit;
         let result = if wal_mode {
             self.write_wal(page_count)
         } else {
