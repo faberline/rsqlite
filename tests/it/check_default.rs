@@ -25,7 +25,9 @@ fn a_default_that_names_a_column_is_refused_like_the_reference() {
 
 #[test]
 fn a_default_expression_gives_each_row_its_value() {
-    let setup = "CREATE TABLE t(id INTEGER PRIMARY KEY, r DEFAULT (random() * 0));";
+    // `random()` is not in rsqlite, so the expression is a constant that
+    // needs a calculation.
+    let setup = "CREATE TABLE t(id INTEGER PRIMARY KEY, r DEFAULT (abs(-7) * 2));";
     let twins = Twins::new("check-default-each-row", setup);
     assert!(twins.step("INSERT INTO t DEFAULT VALUES"));
     assert!(twins.step("INSERT INTO t DEFAULT VALUES"));
