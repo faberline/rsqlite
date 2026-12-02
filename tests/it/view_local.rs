@@ -140,7 +140,10 @@ fn a_view_with_an_error_when_it_is_read() {
         "expected 1 columns for 'bad' but got 2"
     );
     db.query("CREATE VIEW m AS SELECT * FROM nosuch").unwrap();
-    assert_eq!(error(&mut db, "SELECT * FROM m"), "no such table: nosuch");
+    assert_eq!(
+        error(&mut db, "SELECT * FROM m"),
+        "Parse error near line 2: no such table: main.nosuch"
+    );
     db.query("CREATE VIEW c AS SELECT * FROM c").unwrap();
     assert_eq!(
         error(&mut db, "SELECT * FROM c"),
