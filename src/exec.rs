@@ -39,3 +39,5 @@ mod tests_drop;
 mod tests_index;
 #[cfg(test)]
 mod tests_lookup;
+#[cfg(test)]
+mod tests_view;
