@@ -103,6 +103,7 @@ fn a_select_with_every_clause() {
         }),
         where_clause: Some(cmp(CompareOp::Eq, col("a"), int(1))),
         group_by: Vec::new(),
+        having: None,
         order_by: vec![term("a", true), term("b", false), term("c", false)],
         limit: Some(10),
         offset: 2,
@@ -795,8 +796,20 @@ fn group_by_is_parsed() {
 }
 
 #[test]
-fn having_is_still_unsupported() {
-    assert_eq!(unsupported("SELECT a FROM t GROUP BY a HAVING a"), "HAVING");
+fn having_is_parsed() {
+    let got = select("SELECT a, count(*) FROM t GROUP BY a HAVING count(*) > 1 ORDER BY a");
+    assert_eq!(
+        got.having,
+        Some(cmp(
+            CompareOp::Gt,
+            aggregate(AggregateFunc::Count, None),
+            int(1)
+        ))
+    );
+    assert!(select("select a from t group by a").having.is_none());
+    assert!(select("select count(*) from t having count(*) > 0")
+        .group_by
+        .is_empty());
 }
 
 #[test]

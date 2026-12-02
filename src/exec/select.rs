@@ -466,10 +466,15 @@ impl Group {
         Ok(())
     }
 
-    /// The sort values and the output row of the group. The output row is
-    /// each result expression, evaluated after its aggregate calls are
-    /// replaced by their results.
-    fn finish(self, exprs: &[Bound], keys: &[SortKey]) -> Result<(Vec<Value>, Vec<Value>)> {
+    /// The sort values and the output row of the group, or `None` when
+    /// `HAVING` drops the group. The output row is each result expression,
+    /// evaluated after its aggregate calls are replaced by their results.
+    fn finish(
+        self,
+        exprs: &[Bound],
+        having: Option<&Bound>,
+        keys: &[SortKey],
+    ) -> Result<Option<(Vec<Value>, Vec<Value>)>> {
         let results = self
             .accumulators
             .iter()
@@ -481,6 +486,12 @@ impl Group {
             rowids: &rowids,
             values: &values,
         };
+        if let Some(having) = having {
+            let condition = eval(&substitute(having, &results, has_row), &row)?;
+            if truth(&condition) != Some(true) {
+                return Ok(None);
+            }
+        }
         let output = exprs
             .iter()
             .map(|expr| eval(&substitute(expr, &results, has_row), &row))
@@ -492,7 +503,7 @@ impl Group {
                 SortKey::Expr(expr) => eval(&substitute(expr, &results, has_row), &row),
             })
             .collect::<Result<Vec<Value>>>()?;
-        Ok((sort_values, output))
+        Ok(Some((sort_values, output)))
     }
 }
 
@@ -646,9 +657,22 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
         group_terms.push(group_key(position, term, select, tables, &exprs)?);
     }
 
+    // `HAVING` is bound last, so an aggregate that appears only in it gets an
+    // accumulator too.
+    let having = select
+        .having
+        .as_ref()
+        .map(|condition| {
+            let expanded = expand_aliases(condition, select, tables);
+            bind_with(&expanded, tables, &mut aggregates)
+        })
+        .transpose()?;
     let specs = aggregates.unwrap_or_default();
     // An aggregate query, or a query with `GROUP BY`, gives one row for each group.
     let grouped = !specs.is_empty() || !select.group_by.is_empty();
+    if having.is_some() && !grouped {
+        return Err(Error::Sql("HAVING clause on a non-aggregate query".into()));
+    }
 
     // Each kept row: its sort values, then its result values.
     let mut kept: Vec<(Vec<Value>, Vec<Value>)> = Vec::new();
@@ -711,7 +735,9 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
             groups.push((Vec::new(), Group::new(&specs)));
         }
         for (_, group) in groups {
-            kept.push(group.finish(&exprs, &keys)?);
+            if let Some(pair) = group.finish(&exprs, having.as_ref(), &keys)? {
+                kept.push(pair);
+            }
         }
     }
 
@@ -1239,6 +1265,68 @@ mod tests {
         database(
             "CREATE TABLE g(a, b); INSERT INTO g VALUES (2,'x'),(1,'y'),(2,'z'),(NULL,'w'),(NULL,'v'),(1,'y');",
         )
+    }
+
+    #[test]
+    fn having_filters_groups() {
+        let mut db = group_db();
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT a FROM g GROUP BY a HAVING count(*) > 1 AND a > 1"
+            ),
+            vec![vec![Value::Integer(2)]]
+        );
+    }
+
+    #[test]
+    fn having_needs_group_by_or_an_aggregate() {
+        let mut db = group_db();
+        assert_eq!(
+            db.query("SELECT a FROM g HAVING a > 1").unwrap_err(),
+            Error::Sql("HAVING clause on a non-aggregate query".into())
+        );
+        assert!(rows(&mut db, "SELECT count(*) FROM g HAVING count(*) > 100").is_empty());
+        assert_eq!(
+            rows(&mut db, "SELECT count(*) FROM g HAVING count(*) > 1"),
+            vec![vec![Value::Integer(6)]]
+        );
+    }
+
+    #[test]
+    fn having_with_an_aggregate_only_in_having() {
+        let mut db = group_db();
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT a FROM g GROUP BY a HAVING sum(length(b)) = 2 AND a IS NOT NULL"
+            ),
+            vec![vec![Value::Integer(1)], vec![Value::Integer(2)]]
+        );
+    }
+
+    #[test]
+    fn having_keeps_no_group() {
+        let mut db = group_db();
+        assert!(rows(&mut db, "SELECT a FROM g GROUP BY a HAVING count(*) > 100").is_empty());
+    }
+
+    #[test]
+    fn having_expands_every_kind_of_alias_use() {
+        let mut db =
+            database("CREATE TABLE m(t, i); INSERT INTO m VALUES ('x',1),('x',2),('y',3);");
+        let sql = "SELECT t, count(*) AS c, sum(i) AS s FROM m GROUP BY t \
+            HAVING NOT (c > 5 OR -s < 0 AND ~c = 0) AND CAST(c AS TEXT) LIKE '%' \
+            AND c + 0 IN (2, c) AND CASE c WHEN 2 THEN 1 ELSE 0 END = 1 \
+            AND t <> 'z' AND count(*) = c";
+        assert_eq!(
+            rows(&mut db, sql),
+            vec![vec![
+                Value::Text("x".into()),
+                Value::Integer(2),
+                Value::Integer(3)
+            ]]
+        );
     }
 
     #[test]

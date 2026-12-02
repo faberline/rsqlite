@@ -55,7 +55,10 @@ impl Parser<'_> {
                 group_by.push(self.expr()?);
             }
         }
-        self.reject(&["HAVING"], "HAVING")?;
+        let having = match self.keyword("HAVING") {
+            true => Some(self.expr()?),
+            false => None,
+        };
         self.reject(&["WINDOW"], "a window definition")?;
         self.reject(&["UNION", "EXCEPT", "INTERSECT"], "a compound SELECT")?;
         let mut order_by = Vec::new();
@@ -73,6 +76,7 @@ impl Parser<'_> {
             from,
             where_clause,
             group_by,
+            having,
             order_by,
             limit,
             offset,

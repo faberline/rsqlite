@@ -221,7 +221,6 @@ fn each_unsupported_statement_says_so() {
     let twins = Twins::new("mvp-unsupported", SETUP);
     let statements = [
         "SELECT * FROM users RIGHT JOIN plain ON 1",
-        "SELECT name FROM users GROUP BY name HAVING name",
         "SELECT name FROM users WHERE id IN (SELECT 1)",
         "CREATE TABLE n(a DEFAULT ?)",
         "SELECT (SELECT 1)",

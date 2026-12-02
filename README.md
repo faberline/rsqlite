@@ -75,6 +75,11 @@ A statement text can have more than one statement, with `;` between them.
     of the group key. An integer term is the position of a result column, and a
     name can be the alias of one. NULL keys form one group, and a table with no
     rows gives no row.
+  - `HAVING expr` keeps the groups for which `expr` is true, after the
+    aggregates ran. It can use aggregates and result aliases. Without
+    `GROUP BY`, `HAVING` on an aggregate select filters its one group; on a
+    select that is not an aggregate it gives the error
+    `HAVING clause on a non-aggregate query`.
   - Another name for the one table in `FROM`: `FROM t AS x` or `FROM t x`.
     The qualifier of a column is then `x`, and `t.a` is an error.
   - `WHERE` with `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NOT`,
@@ -159,8 +164,6 @@ for each line. The number is the issue that adds the feature.
 
 - Indexes: `WITHOUT ROWID`, a descending index column, `COLLATE` and
   expressions in an index, and a partial index.
-- `HAVING`
-  ([#28](https://github.com/faberline/rsqlite/issues/28)).
 - The other functions, `COLLATE` and a default that is `CURRENT_TIME`,
   `CURRENT_DATE` or `CURRENT_TIMESTAMP`
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
