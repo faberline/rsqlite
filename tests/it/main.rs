@@ -17,6 +17,7 @@ mod function;
 mod group_by;
 mod harness;
 mod index;
+mod index_merge;
 mod join;
 mod journal;
 mod mvp;

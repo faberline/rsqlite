@@ -424,14 +424,14 @@ fn an_interior_page_that_is_full_is_divided_when_a_larger_cell_replaces_a_cell()
             right_child: 43,
         },
         IndexPage::Leaf(vec![cell(&[Value::Text("d".into()), Value::Integer(1)], 0)]),
-        IndexPage::Leaf(vec![cell(&a80(1), 0), cell(&a80(2), 0)]),
+        IndexPage::Leaf(vec![cell(&a80(0), 0), cell(&a80(1), 0), cell(&a80(2), 0)]),
     ];
     for j in 1..38 {
         pages.push(IndexPage::Leaf(vec![cell(&b(2 * j + 1), 0)]));
     }
     pages.push(IndexPage::Leaf(vec![cell(&b(79), 0)]));
     let mut pager = pager(pages);
-    let mut want: Vec<Vec<Value>> = vec![a80(1), a80(2)];
+    let mut want: Vec<Vec<Value>> = vec![a80(0), a80(1), a80(2)];
     want.extend((1..=38).map(|j| b(2 * j)));
     want.extend((1..38).map(|j| b(2 * j + 1)));
     want.push(b(79));
@@ -464,7 +464,7 @@ fn an_interior_right_child_that_is_full_is_divided_and_the_root_takes_the_middle
             right_child: 43,
         },
         IndexPage::Leaf(vec![cell(&small(5, 1), 0)]),
-        IndexPage::Leaf(vec![cell(&a80(1), 0), cell(&a80(2), 0)]),
+        IndexPage::Leaf(vec![cell(&a80(0), 0), cell(&a80(1), 0), cell(&a80(2), 0)]),
     ];
     for j in 1..38 {
         pages.push(IndexPage::Leaf(vec![cell(&b(2 * j + 1), 0)]));
@@ -475,7 +475,7 @@ fn an_interior_right_child_that_is_full_is_divided_and_the_root_takes_the_middle
         small(5, 1),
         vec![Value::Text("a".into()), Value::Integer(1)],
     ];
-    want.extend([a80(1), a80(2)]);
+    want.extend([a80(0), a80(1), a80(2)]);
     want.extend((1..=38).map(|j| b(2 * j)));
     want.extend((1..38).map(|j| b(2 * j + 1)));
     want.push(b(79));
@@ -636,4 +636,167 @@ fn free_index_tree_frees_every_page() {
     let before = pager.header().freelist_pages;
     free_index_tree(&mut pager, root).unwrap();
     assert_eq!(pager.header().freelist_pages - before, expected);
+}
+
+/// The pages in use: the page count without the free pages.
+fn in_use(pager: &Pager) -> u32 {
+    pager.page_count() - pager.header().freelist_pages
+}
+
+/// The root (page 2) of a tree of `wide` keys: each leaf holds up to 5 keys.
+/// `inner` is the list of the cells of the root, `last` its right child, and
+/// `leaves` the leaves from page 3 on.
+fn wide_tree(inner: &[(i64, u32)], last: u32, leaves: &[&[i64]]) -> Pager {
+    let mut pages = vec![IndexPage::Interior {
+        cells: inner
+            .iter()
+            .map(|(a, child)| cell(&wide(*a), *child))
+            .collect(),
+        right_child: last,
+    }];
+    for keys in leaves {
+        pages.push(IndexPage::Leaf(
+            keys.iter().map(|a| cell(&wide(*a), 0)).collect(),
+        ));
+    }
+    pager(pages)
+}
+
+/// The keys of the leaf `number`, as the `a` values of `wide`.
+fn leaf_keys(pager: &mut Pager, number: u32) -> Vec<Value> {
+    cells_of(parse(pager, number))
+        .iter()
+        .map(|c| {
+            let payload = read_index_payload(pager, c).unwrap();
+            decode_record(&payload, TextEncoding::Utf8).unwrap()[1].clone()
+        })
+        .collect()
+}
+
+#[test]
+fn a_big_delete_in_key_order_merges_index_pages() {
+    let mut pager = pager(vec![IndexPage::Leaf(Vec::new())]);
+    for a in 1..=1500i64 {
+        assert!(insert_index_key(&mut pager, 2, &wide(a)).unwrap());
+    }
+    pager.commit().unwrap();
+    let before = in_use(&pager);
+    for a in 1..=1500i64 {
+        if a % 10 != 0 {
+            assert!(delete_index_key(&mut pager, 2, &wide(a)).unwrap());
+        }
+    }
+    let want: Vec<Vec<Value>> = (1..=150).map(|i| wide(i * 10)).collect();
+    assert_eq!(keys(&mut pager, 2), want);
+    let after = in_use(&pager);
+    assert!(after * 7 < before, "{after} of {before}");
+}
+
+#[test]
+fn a_big_delete_in_a_scattered_order_merges_index_pages() {
+    let mut pager = pager(vec![IndexPage::Leaf(Vec::new())]);
+    for step in 0..1500i64 {
+        assert!(insert_index_key(&mut pager, 2, &wide(step * 7 % 1500 + 1)).unwrap());
+    }
+    pager.commit().unwrap();
+    let before = in_use(&pager);
+    for step in 0..1500i64 {
+        let a = step * 11 % 1500 + 1;
+        if a % 10 != 0 {
+            assert!(delete_index_key(&mut pager, 2, &wide(a)).unwrap());
+        }
+    }
+    let want: Vec<Vec<Value>> = (1..=150).map(|i| wide(i * 10)).collect();
+    assert_eq!(keys(&mut pager, 2), want);
+    let after = in_use(&pager);
+    assert!(after * 7 < before, "{after} of {before}");
+}
+
+#[test]
+fn a_small_leaf_merges_with_its_right_neighbour() {
+    // Page 3 holds 1, 2; page 4 holds 4, 5; page 5 holds 7. The keys 3 and 6
+    // are the cells of the root. `1` goes: page 3 is small (only `2` is left),
+    // and 4 keys fit in a page, so page 3 takes the separator 3 and page 4.
+    let mut pager = wide_tree(&[(3, 3), (6, 4)], 5, &[&[1, 2], &[4, 5], &[7]]);
+    assert!(delete_index_key(&mut pager, 2, &wide(1)).unwrap());
+    assert_eq!(
+        leaf_keys(&mut pager, 3),
+        [
+            Value::Integer(2),
+            Value::Integer(3),
+            Value::Integer(4),
+            Value::Integer(5)
+        ]
+    );
+    let root = parse(&mut pager, 2);
+    assert_eq!(cells_of(root.clone()).len(), 1);
+    assert_eq!(cells_of(root.clone())[0].left_child, 3);
+    assert!(matches!(root, IndexPage::Interior { right_child: 5, .. }));
+    assert_eq!(pager.header().freelist_pages, 1);
+    assert_eq!(keys(&mut pager, 2), [2, 3, 4, 5, 6, 7].map(wide));
+}
+
+#[test]
+fn a_small_leaf_merges_with_its_left_neighbour_when_the_right_one_is_full() {
+    // Page 3 holds 1; page 4 holds 3, 4; page 5 is full: 6 to 10. The keys 2
+    // and 5 are the cells of the root. `4` goes: page 4 is small, its right
+    // neighbour does not fit (7 keys), so it merges with page 3 (1, the
+    // separator 2, and 3).
+    let mut pager = wide_tree(&[(2, 3), (5, 4)], 5, &[&[1], &[3, 4], &[6, 7, 8, 9, 10]]);
+    assert!(delete_index_key(&mut pager, 2, &wide(4)).unwrap());
+    assert_eq!(
+        leaf_keys(&mut pager, 3),
+        [Value::Integer(1), Value::Integer(2), Value::Integer(3)]
+    );
+    assert_eq!(leaf_keys(&mut pager, 5).len(), 5);
+    let root = parse(&mut pager, 2);
+    assert_eq!(cells_of(root.clone()).len(), 1);
+    assert_eq!(cells_of(root.clone())[0].left_child, 3);
+    assert!(matches!(root, IndexPage::Interior { right_child: 5, .. }));
+    assert_eq!(pager.header().freelist_pages, 1);
+}
+
+#[test]
+fn the_last_child_merges_with_its_left_neighbour() {
+    // Page 3 holds 1; page 4 holds 3; page 5 holds 5, 6. The keys 2 and 4 are
+    // the cells of the root. Page 5 is the right child of the root, so only
+    // its left pair is tried. `6` goes, and page 5 merges into page 4.
+    let mut pager = wide_tree(&[(2, 3), (4, 4)], 5, &[&[1], &[3], &[5, 6]]);
+    assert!(delete_index_key(&mut pager, 2, &wide(6)).unwrap());
+    assert_eq!(
+        leaf_keys(&mut pager, 4),
+        [Value::Integer(3), Value::Integer(4), Value::Integer(5)]
+    );
+    let root = parse(&mut pager, 2);
+    assert_eq!(cells_of(root.clone()).len(), 1);
+    assert!(matches!(root, IndexPage::Interior { right_child: 4, .. }));
+    assert_eq!(pager.header().freelist_pages, 1);
+}
+
+#[test]
+fn a_small_leaf_with_no_neighbour_that_fits_stays() {
+    // Pages 3 and 5 hold 5 keys each. The keys 6 and 9 are the cells of the
+    // root. Page 4 is small after `8` goes, but no neighbour fits: nothing
+    // merges.
+    let mut pager = wide_tree(
+        &[(6, 3), (9, 4)],
+        5,
+        &[&[1, 2, 3, 4, 5], &[7, 8], &[10, 11, 12, 13, 14]],
+    );
+    let before = (
+        parse(&mut pager, 2),
+        parse(&mut pager, 3),
+        parse(&mut pager, 5),
+    );
+    assert!(delete_index_key(&mut pager, 2, &wide(8)).unwrap());
+    assert_eq!(leaf_keys(&mut pager, 4), [Value::Integer(7)]);
+    assert_eq!(
+        (
+            parse(&mut pager, 2),
+            parse(&mut pager, 3),
+            parse(&mut pager, 5)
+        ),
+        before
+    );
+    assert_eq!(pager.header().freelist_pages, 0);
 }
