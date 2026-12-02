@@ -1,6 +1,6 @@
 //! `INSERT`: new rows in one table.
 
-use super::compare::apply_affinity;
+use super::compare::{apply_affinity, truth};
 use super::expr::{bind, eval, Row, ROWID_NAMES};
 use super::keys::insert_keys;
 use super::table::Table;
@@ -75,6 +75,23 @@ pub(super) fn unique_error(table: &Table) -> Error {
     Error::Sql(format!("UNIQUE constraint failed: {}.{column}", table.name))
 }
 
+/// Check the `CHECK` constraints of the table for one row, in the order of
+/// the statement. A check that gives false fails; NULL passes.
+pub(super) fn check_constraints(table: &Table, rowid: i64, values: &[Value]) -> Result<()> {
+    let row = Row {
+        rowids: &[Some(rowid)],
+        values,
+    };
+    for check in &table.checks {
+        let bound = bind(&check.expr, std::slice::from_ref(table))?;
+        if truth(&eval(&bound, &row)?) == Some(false) {
+            let name = check.name.as_deref().unwrap_or(&check.text);
+            return Err(Error::Sql(format!("CHECK constraint failed: {name}")));
+        }
+    }
+    Ok(())
+}
+
 /// Run an `INSERT`.
 pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<()> {
     let table = Table::find(&read_schema(pager)?, &insert.table)?;
@@ -100,7 +117,7 @@ pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<()> {
         for (value, column) in values.into_iter().zip(&table.columns) {
             let value = match value {
                 Some(value) => apply_affinity(value, column.affinity),
-                None => column.default.clone().unwrap_or(Value::Null),
+                None => column.default_value()?,
             };
             let is_alias = table.rowid_alias == Some(record.len());
             if value == Value::Null && column.not_null && !is_alias {
@@ -121,15 +138,17 @@ pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<()> {
                 Some(max) => max + 1,
             },
         };
+        // The alias column holds the rowid in the row that the checks and the keys see.
+        let mut row = record.clone();
+        if let Some(alias) = table.rowid_alias {
+            row[alias] = Value::Integer(rowid);
+        }
+        check_constraints(&table, rowid, &row)?;
         if !insert_row(pager, table.root_page, rowid, &encode_record(&record))? {
             return Err(unique_error(&table));
         }
         if !table.indexes.is_empty() {
-            let mut index_row = record.clone();
-            if let Some(alias) = table.rowid_alias {
-                index_row[alias] = Value::Integer(rowid);
-            }
-            insert_keys(pager, &table, &index_row, rowid)?;
+            insert_keys(pager, &table, &row, rowid)?;
         }
     }
     Ok(())

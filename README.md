@@ -100,6 +100,11 @@ A statement text can have more than one statement, with `;` between them.
 - `CREATE TABLE`, with `IF NOT EXISTS`: column types, `NOT NULL`, constant
   defaults, an `INTEGER PRIMARY KEY` column, `UNIQUE` and `PRIMARY KEY`
   constraints, and a `REFERENCES` clause.
+- A default that is a constant expression in brackets, for example
+  `DEFAULT (1 + 2)`, is calculated for each new row. `CHECK` constraints,
+  at column and table level, with or without `CONSTRAINT <name>`, are checked
+  by `INSERT` and `UPDATE`. A `CHECK` that gives false gives the error
+  "CHECK constraint failed", and the statement changes nothing.
 - `INSERT INTO ... VALUES` with one or more rows, a column list, and
   `DEFAULT VALUES`. A row without a rowid gets the next rowid.
 - `DELETE FROM ... WHERE`.
@@ -139,7 +144,8 @@ for each line. The number is the issue that adds the feature.
   expressions in an index, and a partial index.
 - `GROUP BY` and `HAVING`
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
-- The other functions, `CHECK`, `COLLATE` and a default that is an expression
+- The other functions, `COLLATE` and a default that is `CURRENT_TIME`,
+  `CURRENT_DATE` or `CURRENT_TIMESTAMP`
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - Checkpoints, and the `PRAGMA` statements other than `journal_mode`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
@@ -154,9 +160,9 @@ for each line. The number is the issue that adds the feature.
   `CREATE VIRTUAL TABLE`, `RIGHT JOIN`, `FULL JOIN`, `NATURAL` joins,
   `JOIN ... USING`, `VACUUM INTO` and `VACUUM` with a schema name.
 
-A table that has a trigger, a `CHECK` constraint, a descending `PRIMARY KEY`
-or `UNIQUE`, `AUTOINCREMENT`, an `ON CONFLICT` clause, or a default that is an
-expression is read-only: `SELECT` reads it, and a change gives the
+A table that has a trigger, a descending `PRIMARY KEY`
+or `UNIQUE`, `AUTOINCREMENT`, an `ON CONFLICT` clause, or a default that is
+`CURRENT_TIME`, `CURRENT_DATE` or `CURRENT_TIMESTAMP` is read-only: `SELECT` reads it, and a change gives the
 error "unsupported". A database with auto-vacuum, a database with UTF-16 text
 and a rollback-journal database with a WAL file that is not empty are
 read-only in the same way. In WAL mode a commit appends frames to the `-wal`

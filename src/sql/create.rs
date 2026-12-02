@@ -4,7 +4,7 @@
 //! accepts the full syntax of the column and table constraints. A part that
 //! rsqlite cannot do goes to the lists of limits of the table.
 
-use super::ast::{ColumnDef, ColumnDefault, CreateTable, Expr};
+use super::ast::{Check, ColumnDef, ColumnDefault, CreateTable, Expr};
 use super::parser::{unsupported, Parser};
 use super::token::{Spanned, Token};
 use crate::error::{Error, Result};
@@ -56,6 +56,7 @@ impl Parser<'_> {
             columns: Vec::new(),
             rowid_alias: None,
             unique_keys: Vec::new(),
+            checks: Vec::new(),
             read_limits: Vec::new(),
             write_limits: Vec::new(),
             sql: String::new(),
@@ -111,9 +112,12 @@ impl Parser<'_> {
             not_null: false,
             default: ColumnDefault::Value(Value::Null),
         };
+        // The name of a `CONSTRAINT <name>` goes to the constraint after it.
+        let mut pending: Option<String> = None;
         loop {
+            let named = pending.take();
             if self.keyword("CONSTRAINT") {
-                self.name()?;
+                pending = Some(self.name()?);
             } else if self.keyword("PRIMARY") {
                 self.expect_keyword("KEY")?;
                 let descending = self.keyword("DESC");
@@ -138,8 +142,7 @@ impl Parser<'_> {
                 self.conflict_clause(table)?;
                 add_unique_key(table, vec![table.columns.len()]);
             } else if self.keyword("CHECK") {
-                self.skip_brackets()?;
-                table.write_limits.push("a CHECK constraint".to_string());
+                self.check_constraint(table, named)?;
             } else if self.keyword("DEFAULT") {
                 column.default = self.default_value()?;
             } else if self.keyword("COLLATE") {
@@ -176,8 +179,7 @@ impl Parser<'_> {
             return Ok(ColumnDefault::Expression);
         }
         if self.at_symbol("(") {
-            self.skip_brackets()?;
-            return Ok(ColumnDefault::Expression);
+            return self.default_expression();
         }
         match self.unary()? {
             Expr::Literal(value) => Ok(ColumnDefault::Value(value)),
@@ -185,6 +187,46 @@ impl Parser<'_> {
             Expr::Column { table: None, name } => Ok(ColumnDefault::Value(Value::Text(name))),
             _ => Err(self.syntax_error()),
         }
+    }
+
+    /// The expression in brackets after `DEFAULT`. A constant expression
+    /// that the parser reads is calculated for each row. Another one (for
+    /// example one that rsqlite cannot parse) stays a read-only limit.
+    fn default_expression(&mut self) -> Result<ColumnDefault> {
+        let open = self.at;
+        self.expect_symbol("(")?;
+        if let Ok(expr) = self.expr() {
+            if self.at_symbol(")") {
+                self.advance(1);
+                return Ok(ColumnDefault::Computed(expr));
+            }
+        }
+        self.at = open;
+        self.skip_brackets()?;
+        Ok(ColumnDefault::Expression)
+    }
+
+    /// The `( expr )` after `CHECK`. The cursor is at the `(`. A check that the
+    /// parser reads is kept. Another one stays a write limit.
+    fn check_constraint(&mut self, table: &mut CreateTable, name: Option<String>) -> Result<()> {
+        let open = self.at;
+        self.expect_symbol("(")?;
+        match self.expr() {
+            Ok(expr) if self.at_symbol(")") => {
+                let close = self.at;
+                self.advance(1);
+                let text = self.sql[self.tokens[open].end..self.tokens[close].start]
+                    .trim()
+                    .to_string();
+                table.checks.push(Check { name, expr, text });
+            }
+            _ => {
+                self.at = open;
+                self.skip_brackets()?;
+                table.write_limits.push("a CHECK constraint".to_string());
+            }
+        }
+        Ok(())
     }
 
     /// `ON CONFLICT <action>` after a constraint.
@@ -237,9 +279,11 @@ impl Parser<'_> {
     }
 
     fn table_constraint(&mut self, table: &mut CreateTable) -> Result<()> {
-        if self.keyword("CONSTRAINT") {
-            self.name()?;
-        }
+        let named = if self.keyword("CONSTRAINT") {
+            Some(self.name()?)
+        } else {
+            None
+        };
         if self.keyword("PRIMARY") {
             self.expect_keyword("KEY")?;
             let open = self.at;
@@ -274,8 +318,7 @@ impl Parser<'_> {
                 None => table.write_limits.push("a UNIQUE constraint".to_string()),
             }
         } else if self.keyword("CHECK") {
-            self.skip_brackets()?;
-            table.write_limits.push("a CHECK constraint".to_string());
+            self.check_constraint(table, named)?;
         } else {
             self.expect_keyword("FOREIGN")?;
             self.expect_keyword("KEY")?;

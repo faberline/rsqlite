@@ -3,7 +3,7 @@
 
 use super::compare::{apply_affinity, truth};
 use super::expr::{bind, eval, Row, ROWID_NAMES};
-use super::insert::unique_error;
+use super::insert::{check_constraints, unique_error};
 use super::keys::{delete_keys, insert_keys};
 use super::table::Table;
 use crate::btree::{delete_row, insert_row, TableCursor};
@@ -97,11 +97,12 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<()> {
                 return Err(Error::Sql(message));
             }
         }
-        // The keys use the new row with its rowid in the alias column.
+        // The keys and the checks use the new row with its rowid in the alias column.
         let mut index_row = new.clone();
         if let Some(alias) = table.rowid_alias {
             index_row[alias] = Value::Integer(new_rowid);
         }
+        check_constraints(&table, new_rowid, &index_row)?;
         // The old keys go first: an update that keeps a unique value must not
         // find its own old key.
         delete_keys(pager, &table, &old, rowid)?;

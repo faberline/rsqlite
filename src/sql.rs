@@ -21,7 +21,7 @@ mod tests_errors;
 mod tests_index;
 
 pub use ast::{
-    Affinity, AggregateFunc, AlterAction, AlterTable, BinaryOp, ColumnDef, ColumnDefault,
+    Affinity, AggregateFunc, AlterAction, AlterTable, BinaryOp, Check, ColumnDef, ColumnDefault,
     CompareOp, CreateIndex, CreateTable, Delete, DropIndex, DropTable, Expr, FromClause, Insert,
     Join, JoinKind, OrderTerm, PatternOp, ResultColumn, Select, Statement, TableRef, Update,
 };
