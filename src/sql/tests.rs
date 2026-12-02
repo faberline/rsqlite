@@ -1267,3 +1267,57 @@ fn pragma_syntax_errors() {
     assert!(parse("PRAGMA journal_mode =").is_err());
     assert!(parse("PRAGMA journal_mode(wal").is_err());
 }
+
+#[test]
+fn a_create_view_is_parsed() {
+    let sql = "CREATE VIEW IF NOT EXISTS v(a, b) AS SELECT x, y FROM t WHERE x > 1 ORDER BY y";
+    let Statement::CreateView(create) = one(sql) else {
+        panic!("not a CREATE VIEW");
+    };
+    assert_eq!(create.name, "v");
+    assert!(create.if_not_exists);
+    assert_eq!(create.columns, ["a", "b"]);
+    assert!(create.select.from.is_some());
+    assert_eq!(create.select.order_by.len(), 1);
+    assert_eq!(
+        create.sql,
+        "CREATE VIEW v(a, b) AS SELECT x, y FROM t WHERE x > 1 ORDER BY y"
+    );
+}
+
+#[test]
+fn a_view_without_a_column_list() {
+    let Statement::CreateView(create) = one("CREATE VIEW w AS SELECT 1") else {
+        panic!("not a CREATE VIEW");
+    };
+    assert!(create.columns.is_empty());
+    assert!(!create.if_not_exists);
+    assert_eq!(create.sql, "CREATE VIEW w AS SELECT 1");
+}
+
+#[test]
+fn drop_view_is_parsed() {
+    let want = |if_exists| {
+        Statement::DropView(DropView {
+            name: "v".into(),
+            if_exists,
+        })
+    };
+    assert_eq!(one("DROP VIEW IF EXISTS v"), want(true));
+    assert_eq!(one("DROP VIEW v;"), want(false));
+}
+
+#[test]
+fn a_bad_create_view_is_an_error() {
+    for sql in [
+        "CREATE VIEW v",
+        "CREATE VIEW v AS",
+        "CREATE VIEW v() AS SELECT 1",
+    ] {
+        assert!(parse(sql).is_err(), "{sql}");
+    }
+    assert!(matches!(
+        error("CREATE TEMP VIEW v AS SELECT 1"),
+        Error::Unsupported(_)
+    ));
+}

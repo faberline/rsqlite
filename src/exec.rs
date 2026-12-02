@@ -19,6 +19,7 @@ mod pragma;
 mod select;
 mod table;
 mod vacuum;
+mod view;
 
 pub(crate) use alter::run_alter_table;
 pub(crate) use change::{run_delete, run_update};
@@ -32,6 +33,7 @@ pub(crate) use pragma::{journal_mode_is_wal, read_journal_mode, set_journal_mode
 pub(crate) use select::run_select;
 pub use select::QueryResult;
 pub(crate) use vacuum::run_vacuum;
+pub(crate) use view::{run_create_view, run_drop_view};
 
 #[cfg(test)]
 mod tests_drop;

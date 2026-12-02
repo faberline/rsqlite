@@ -10,6 +10,8 @@ pub enum Statement {
     CreateIndex(CreateIndex),
     DropIndex(DropIndex),
     DropTable(DropTable),
+    CreateView(CreateView),
+    DropView(DropView),
     AlterTable(AlterTable),
     Insert(Insert),
     Delete(Delete),
@@ -358,6 +360,31 @@ pub struct DropIndex {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DropTable {
     /// The name of the table.
+    pub name: String,
+    /// The statement has `IF EXISTS`.
+    pub if_exists: bool,
+}
+
+/// A `CREATE VIEW` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreateView {
+    /// The name of the view.
+    pub name: String,
+    /// The statement has `IF NOT EXISTS`.
+    pub if_not_exists: bool,
+    /// The optional list of column names. Empty when the SQL gives none.
+    pub columns: Vec<String>,
+    /// The `SELECT` that the view runs when it is read.
+    pub select: Select,
+    /// The statement as SQLite keeps it in the schema table: `CREATE VIEW `
+    /// and the text from the name to the last token, without `IF NOT EXISTS`.
+    pub sql: String,
+}
+
+/// A `DROP VIEW` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DropView {
+    /// The name of the view.
     pub name: String,
     /// The statement has `IF EXISTS`.
     pub if_exists: bool,

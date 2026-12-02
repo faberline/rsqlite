@@ -336,11 +336,8 @@ fn the_tables_and_statements_that_rsqlite_does_not_read() {
     let mut database = Database::open(&db).unwrap();
     for sql in [
         "SELECT * FROM without",
-        "SELECT * FROM v",
         "SELECT * FROM folded",
         "SELECT * FROM made",
-        "SELECT 1; DROP VIEW v",
-        "SELECT a FROM plain JOIN v",
     ] {
         let error = database.query(sql).unwrap_err();
         assert!(matches!(error, Error::Unsupported(_)), "{sql}: {error}");

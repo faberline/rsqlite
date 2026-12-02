@@ -137,6 +137,44 @@ fn readable_index(table: &Table, root_page: u32, sql: &str) -> Option<TableIndex
 }
 
 impl Table {
+    /// The columns of a view, for a query that reads it. A view has no pages
+    /// and no affinity, and a change of it is an error.
+    pub(crate) fn view(name: &str, columns: &[String]) -> Table {
+        Table {
+            name: name.to_string(),
+            root_page: 0,
+            columns: columns
+                .iter()
+                .map(|column| Column {
+                    name: column.clone(),
+                    affinity: Affinity::Blob,
+                    default: Some(Value::Null),
+                    default_expr: None,
+                    not_null: false,
+                })
+                .collect(),
+            rowid_alias: None,
+            indexes: Vec::new(),
+            checks: Vec::new(),
+            write_error: Some(Error::Sql(format!(
+                "cannot modify {name} because it is a view"
+            ))),
+        }
+    }
+
+    /// Find the table `name` that a change writes to. A view is refused
+    /// first, with the error of SQLite.
+    pub(crate) fn find_for_change(entries: &[SchemaEntry], name: &str) -> Result<Table> {
+        let view = entries
+            .iter()
+            .find(|entry| entry.kind == ObjectKind::View && entry.name.eq_ignore_ascii_case(name));
+        if let Some(entry) = view {
+            let message = format!("cannot modify {} because it is a view", entry.name);
+            return Err(Error::Sql(message));
+        }
+        Table::find(entries, name)
+    }
+
     /// Find the table `name` in the rows of the schema table.
     pub(crate) fn find(entries: &[SchemaEntry], name: &str) -> Result<Table> {
         let is = |other: &str| name.eq_ignore_ascii_case(other);
