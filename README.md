@@ -80,6 +80,12 @@ A statement text can have more than one statement, with `;` between them.
     `GROUP BY`, `HAVING` on an aggregate select filters its one group; on a
     select that is not an aggregate it gives the error
     `HAVING clause on a non-aggregate query`.
+  - Compound `SELECT`: `UNION`, `UNION ALL`, `INTERSECT` and `EXCEPT`, left to
+    right, with one `ORDER BY` (a position or a name of a result column of
+    the first `SELECT`) and one `LIMIT` and `OFFSET` for the whole result.
+    The column names are those of the first `SELECT`; the parts must have the
+    same number of columns. Without `ORDER BY`, the row order of `UNION`,
+    `INTERSECT` and `EXCEPT` can differ from the reference program.
   - Another name for the one table in `FROM`: `FROM t AS x` or `FROM t x`.
     The qualifier of a column is then `x`, and `t.a` is an error.
   - `WHERE` with `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NOT`,
@@ -177,7 +183,7 @@ for each line. The number is the issue that adds the feature.
 - `ALTER TABLE ... ADD COLUMN`, `DROP COLUMN` and `RENAME COLUMN`, the schema
   name `temp` before a table name, `AUTOINCREMENT`, `CREATE TEMP TABLE` and
   `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
-- Subqueries, `UNION` and the other compound operators, `WITH`,
+- Subqueries, `WITH`,
   `CREATE TABLE ... AS SELECT` and `INSERT ... SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,

@@ -33,7 +33,10 @@ impl Parser<'_> {
         }
         self.expect_keyword("AS")?;
         self.expect_keyword("SELECT")?;
-        let select = self.select()?;
+        // A view is one `SELECT`: a compound body is still refused.
+        let mut select = self.select_core()?;
+        self.reject(&["UNION", "EXCEPT", "INTERSECT"], "a compound SELECT")?;
+        (select.order_by, select.limit, select.offset) = self.select_tail()?;
         // The text of the statement as SQLite keeps it: from the name to the
         // last token, without `IF NOT EXISTS`.
         let start = self.tokens[name_at].start;

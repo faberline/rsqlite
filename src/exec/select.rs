@@ -37,7 +37,7 @@ enum SortKey {
 pub(super) type Rows = Vec<(i64, Vec<Value>)>;
 
 /// `1st`, `2nd`, `3rd`, `4th`, as SQLite writes a position.
-fn ordinal(n: usize) -> String {
+pub(super) fn ordinal(n: usize) -> String {
     let suffix = match (n % 10, n / 10 % 10) {
         (1, tens) if tens != 1 => "st",
         (2, tens) if tens != 1 => "nd",
@@ -577,7 +577,7 @@ fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
 
 /// True when two result rows hold equal values in every column. NULL equals
 /// NULL here, as `compare_values` gives.
-fn same_row(left: &[Value], right: &[Value]) -> bool {
+pub(super) fn same_row(left: &[Value], right: &[Value]) -> bool {
     left.len() == right.len()
         && left
             .iter()

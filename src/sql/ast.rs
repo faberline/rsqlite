@@ -6,6 +6,7 @@ use crate::value::Value;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Statement {
     Select(Select),
+    Compound(Compound),
     CreateTable(CreateTable),
     CreateIndex(CreateIndex),
     DropIndex(DropIndex),
@@ -219,6 +220,40 @@ pub struct Select {
     /// The value of `LIMIT`. A negative value means no limit.
     pub limit: Option<i64>,
     /// The value of `OFFSET`. 0 when the SQL gives none.
+    pub offset: i64,
+}
+
+/// The operator between two parts of a compound `SELECT`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetOp {
+    Union,
+    UnionAll,
+    Intersect,
+    Except,
+}
+
+impl SetOp {
+    /// The operator as the SQL writes it, for error messages.
+    pub fn name(self) -> &'static str {
+        match self {
+            SetOp::Union => "UNION",
+            SetOp::UnionAll => "UNION ALL",
+            SetOp::Intersect => "INTERSECT",
+            SetOp::Except => "EXCEPT",
+        }
+    }
+}
+
+/// A compound `SELECT`: `first`, then each part of `rest` with its operator,
+/// left to right. `first` and each part of `rest` have an empty `order_by`,
+/// `limit: None` and `offset: 0`: the `ORDER BY` and `LIMIT` belong to the
+/// whole result. `rest` has at least one item.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Compound {
+    pub first: Select,
+    pub rest: Vec<(SetOp, Select)>,
+    pub order_by: Vec<OrderTerm>,
+    pub limit: Option<i64>,
     pub offset: i64,
 }
 
