@@ -107,6 +107,11 @@ A statement text can have more than one statement, with `;` between them.
   the free list, and the schema rows of the table, its indexes and its triggers
   are removed. `DROP TABLE` of a view, of `sqlite_schema` and of a name that
   starts with `sqlite_` gives the error of the reference version.
+- `ALTER TABLE name RENAME TO new_name`: the schema rows of the table and of
+  its indexes get the new name, as in the reference version. The errors `no
+  such table`, `there is already another table or index with this name`,
+  `object name reserved for internal use` and `table sqlite_master may not be
+  altered` are the same as in the reference version.
 - `VACUUM`: each table and index gets new pages in the order of the schema,
   the free list is empty, and the file is cut to the pages in use. The rows
   and the schema rows stay the same. `VACUUM` in a transaction gives the error
@@ -143,8 +148,9 @@ for each line. The number is the issue that adds the feature.
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - Checkpoints, and the `PRAGMA` statements other than `journal_mode`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
-- `ALTER TABLE`, the schema name `temp` before a table name,
-  `AUTOINCREMENT`, `CREATE TEMP TABLE` and `STRICT`
+- `ALTER TABLE ... ADD COLUMN`, `DROP COLUMN` and `RENAME COLUMN`, the schema
+  name `temp` before a table name, `AUTOINCREMENT`, `CREATE TEMP TABLE` and
+  `STRICT`
   ([#34](https://github.com/faberline/rsqlite/issues/34)).
 - Subqueries, `UNION` and the other compound operators, `WITH`, views,
   `CREATE TABLE ... AS SELECT` and `INSERT ... SELECT`
@@ -215,6 +221,10 @@ These are the differences in the features that `rsqlite` has.
   `INSERT` without a rowid gives the error "unsupported". The reference
   version tries other rowids.
 - **`RETURNING`** gives a syntax error, not the error "unsupported".
+- **`ALTER TABLE ... RENAME TO`** does not rewrite a `REFERENCES` clause of
+  another table. In a database that has a view or a trigger it gives the error
+  "unsupported", because rsqlite does not rewrite the SQL text of a view or a
+  trigger.
 - **Foreign keys.** `rsqlite` keeps a `REFERENCES` clause in the schema and
   does not enforce it. The reference version enforces it only after
   `PRAGMA foreign_keys = ON`.

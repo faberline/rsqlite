@@ -4,9 +4,9 @@ use std::path::Path;
 
 use crate::error::{Error, Result};
 use crate::exec::{
-    journal_mode_is_wal, number_to_text, read_journal_mode, run_create_index, run_create_table,
-    run_delete, run_drop_index, run_drop_table, run_insert, run_select, run_update, run_vacuum,
-    set_journal_mode, QueryResult,
+    journal_mode_is_wal, number_to_text, read_journal_mode, run_alter_table, run_create_index,
+    run_create_table, run_delete, run_drop_index, run_drop_table, run_insert, run_select,
+    run_update, run_vacuum, set_journal_mode, QueryResult,
 };
 use crate::sql::{parse_statement_with, Statement};
 use crate::storage::{Pager, Storage};
@@ -130,8 +130,8 @@ impl Database {
                 }
                 Statement::DropIndex(drop) => self.change(|pager| run_drop_index(pager, &drop))?,
                 Statement::DropTable(drop) => self.change(|pager| run_drop_table(pager, &drop))?,
-                Statement::AlterTable(_) => {
-                    return Err(Error::Unsupported("ALTER TABLE RENAME TO".into()))
+                Statement::AlterTable(alter) => {
+                    self.change(|pager| run_alter_table(pager, &alter))?
                 }
                 Statement::Insert(insert) => self.change(|pager| run_insert(pager, &insert))?,
                 Statement::Delete(delete) => self.change(|pager| run_delete(pager, &delete))?,

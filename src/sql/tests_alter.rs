@@ -75,3 +75,42 @@ fn alter_table_with_missing_words_is_a_syntax_error() {
         syntax(sql);
     }
 }
+
+#[test]
+fn rename_table_in_sql_replaces_the_table_name() {
+    let rename = |sql: &str, new: &str| super::rename_table_in_sql(sql, new).unwrap();
+    assert_eq!(
+        rename("CREATE TABLE Foo(a INTEGER PRIMARY KEY, b)", "Bar"),
+        "CREATE TABLE \"Bar\"(a INTEGER PRIMARY KEY, b)"
+    );
+    assert_eq!(
+        rename("CREATE INDEX i ON Foo (b)", "Bar"),
+        "CREATE INDEX i ON \"Bar\" (b)"
+    );
+    assert_eq!(
+        rename("CREATE UNIQUE INDEX i ON t(a)", "u"),
+        "CREATE UNIQUE INDEX i ON \"u\"(a)"
+    );
+    assert_eq!(
+        rename("CREATE TABLE \"a b\"(x)", "c\"d"),
+        "CREATE TABLE \"c\"\"d\"(x)"
+    );
+    assert_eq!(
+        rename("CREATE TABLE IF NOT EXISTS t(x)", "u"),
+        "CREATE TABLE IF NOT EXISTS \"u\"(x)"
+    );
+    assert_eq!(rename("create table [t](x)", "u"), "create table \"u\"(x)");
+}
+
+#[test]
+fn rename_table_in_sql_without_a_table_name_is_corrupt() {
+    for sql in [
+        "SELECT 1",
+        "CREATE TABLE",
+        "CREATE TABLE (x)",
+        "CREATE INDEX i ON 1",
+    ] {
+        let error = super::rename_table_in_sql(sql, "u").unwrap_err();
+        assert!(matches!(error, Error::Corrupt(_)), "{sql}: {error:?}");
+    }
+}
