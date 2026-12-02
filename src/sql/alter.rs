@@ -132,7 +132,8 @@ impl Parser<'_> {
         if !scratch.checks.is_empty() {
             return Err(unsupported("a CHECK constraint on an added column"));
         }
-        let column = scratch.columns.pop().ok_or_else(|| self.syntax_error())?;
+        // `column_def` adds exactly one column when it succeeds.
+        let column = scratch.columns.remove(0);
         Ok(AlterTable {
             table,
             action: AlterAction::AddColumn(AddColumn {

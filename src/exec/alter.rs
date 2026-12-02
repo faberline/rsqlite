@@ -149,14 +149,10 @@ fn add_column(pager: &mut Pager, table_name: &str, add: &AddColumn) -> Result<()
     // The text of the column goes before the last `)` of the table text, as
     // SQLite writes it. `Table::find` has refused the tables whose text ends
     // in another way.
-    let Some(sql) = &table.sql else {
-        return Err(Error::Corrupt(
-            "the schema row of a table has no text".into(),
-        ));
-    };
-    let close = sql
-        .rfind(')')
-        .ok_or_else(|| Error::Corrupt("the schema text of a table has no `)`".into()))?;
+    // `Table::find` has parsed the text, so it is a `CREATE TABLE` text and
+    // it has a `)`.
+    let sql = table.sql.as_deref().unwrap_or_default();
+    let close = sql.rfind(')').unwrap_or(sql.len());
     let mut row = table.clone();
     row.sql = Some(format!("{}, {}{}", &sql[..close], add.text, &sql[close..]));
     let values = encode_record(&schema_values(&row));

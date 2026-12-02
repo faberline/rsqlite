@@ -161,6 +161,14 @@ fn alter_table_add_column_with_a_check_is_unsupported() {
 }
 
 #[test]
+fn alter_table_add_column_with_a_collation_is_unsupported() {
+    assert_eq!(
+        unsupported("ALTER TABLE t ADD c COLLATE NOCASE"),
+        "the collation NOCASE"
+    );
+}
+
+#[test]
 fn alter_table_add_column_with_missing_words_is_a_syntax_error() {
     for sql in [
         "ALTER TABLE t ADD",

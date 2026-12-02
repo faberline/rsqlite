@@ -258,3 +258,13 @@ fn add_two_columns() {
     same_schema(&twins, &["t"]);
     same_query(&twins, "SELECT a, c, d FROM t ORDER BY a");
 }
+
+#[test]
+fn add_column_to_an_internal_table_is_refused() {
+    let twins = Twins::new(
+        "alter-add-sequence",
+        "CREATE TABLE s(a INTEGER PRIMARY KEY AUTOINCREMENT); INSERT INTO s VALUES (1);",
+    );
+    same_error(&twins.ours, "ALTER TABLE sqlite_sequence ADD COLUMN c");
+    same_schema(&twins, &["s"]);
+}
