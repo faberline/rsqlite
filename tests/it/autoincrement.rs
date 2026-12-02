@@ -141,3 +141,13 @@ fn autoincrement_on_another_column_fails() {
         same_error(&twins.ours, sql);
     }
 }
+
+#[test]
+fn a_seq_that_is_not_an_integer_counts_as_zero() {
+    let twins = Twins::new("ai-text-seq", "");
+    assert!(twins.step("CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT, b)"));
+    assert!(twins.step("INSERT INTO t(b) VALUES ('x')"));
+    assert!(twins.step("UPDATE sqlite_sequence SET seq = 'abc' WHERE name = 't'"));
+    assert!(twins.step("INSERT INTO t(b) VALUES ('y')"));
+    twins.compare(&["t", "sqlite_sequence"]);
+}

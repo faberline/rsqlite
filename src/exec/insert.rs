@@ -171,48 +171,46 @@ pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<()> {
     Ok(())
 }
 
-/// The root page of `sqlite_sequence`, and its rows: (rowid, table name, seq).
-type SequenceRows = (u32, Vec<(i64, String, i64)>);
+/// The root page of `sqlite_sequence`, and its rows: (rowid, values).
+type SequenceRows = (u32, Vec<(i64, Vec<Value>)>);
 
-/// The rows of `sqlite_sequence` as (rowid, table name, seq), and the root
-/// page of the table. A name that is not text is empty, and a `seq` that is
-/// not an integer is 0.
+/// The rows of `sqlite_sequence`, and the root page of the table.
 fn sequence_rows(pager: &mut Pager) -> Result<SequenceRows> {
-    let table = Table::find(&read_schema(pager)?, "sqlite_sequence")
-        .map_err(|_| Error::Corrupt("the table sqlite_sequence is missing".into()))?;
+    let table = Table::find(&read_schema(pager)?, "sqlite_sequence")?;
     let encoding = pager.header().text_encoding;
     let mut cursor = TableCursor::new(table.root_page);
     let mut rows = Vec::new();
     while let Some((rowid, payload)) = cursor.next_row(pager)? {
-        let values = table.row(rowid, decode_record(&payload, encoding)?)?;
-        let name = match &values[0] {
-            Value::Text(name) => name.clone(),
-            _ => String::new(),
-        };
-        let seq = match values[1] {
-            Value::Integer(seq) => seq,
-            _ => 0,
-        };
-        rows.push((rowid, name, seq));
+        rows.push((rowid, table.row(rowid, decode_record(&payload, encoding)?)?));
     }
     Ok((table.root_page, rows))
+}
+
+/// The `seq` of a row of `sqlite_sequence`. A value that is not an integer is 0.
+fn seq_of(values: &[Value]) -> i64 {
+    match values[1] {
+        Value::Integer(seq) => seq,
+        _ => 0,
+    }
 }
 
 /// The `seq` of the table `name`; 0 when `sqlite_sequence` has no row for it.
 fn sequence(pager: &mut Pager, name: &str) -> Result<i64> {
     let (_, rows) = sequence_rows(pager)?;
+    let key = Value::Text(name.to_string());
     Ok(rows
         .iter()
-        .find(|(_, row_name, _)| row_name == name)
-        .map_or(0, |(_, _, seq)| *seq))
+        .find(|(_, values)| values[0] == key)
+        .map_or(0, |(_, values)| seq_of(values)))
 }
 
 /// Set the `seq` of the table `name`: replace its row, or add one.
 fn set_sequence(pager: &mut Pager, name: &str, seq: i64) -> Result<()> {
     let (root, rows) = sequence_rows(pager)?;
-    let record = encode_record(&[Value::Text(name.to_string()), Value::Integer(seq)]);
-    match rows.iter().find(|(_, row_name, _)| row_name == name) {
-        Some((rowid, _, _)) => {
+    let key = Value::Text(name.to_string());
+    let record = encode_record(&[key.clone(), Value::Integer(seq)]);
+    match rows.iter().find(|(_, values)| values[0] == key) {
+        Some((rowid, _)) => {
             delete_row(pager, root, *rowid)?;
             insert_row(pager, root, *rowid, &record)?;
         }
