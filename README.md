@@ -222,9 +222,9 @@ These are the differences in the features that `rsqlite` has.
   version tries other rowids.
 - **`RETURNING`** gives a syntax error, not the error "unsupported".
 - **`ALTER TABLE ... RENAME TO`** does not rewrite a `REFERENCES` clause of
-  another table. In a database that has a view or a trigger it gives the error
-  "unsupported", because rsqlite does not rewrite the SQL text of a view or a
-  trigger.
+  another table. In a database that has a view, a trigger or AUTOINCREMENT it
+  gives the error "unsupported", because rsqlite does not rewrite the SQL text
+  of a view or a trigger, or the rows of `sqlite_sequence`.
 - **Foreign keys.** `rsqlite` keeps a `REFERENCES` clause in the schema and
   does not enforce it. The reference version enforces it only after
   `PRAGMA foreign_keys = ON`.

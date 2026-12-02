@@ -78,28 +78,61 @@ fn alter_table_with_missing_words_is_a_syntax_error() {
 
 #[test]
 fn rename_table_in_sql_replaces_the_table_name() {
-    let rename = |sql: &str, new: &str| super::rename_table_in_sql(sql, new).unwrap();
+    let rename =
+        |sql: &str, old: &str, new: &str| super::rename_table_in_sql(sql, old, new).unwrap();
     assert_eq!(
-        rename("CREATE TABLE Foo(a INTEGER PRIMARY KEY, b)", "Bar"),
+        rename("CREATE TABLE Foo(a INTEGER PRIMARY KEY, b)", "Foo", "Bar"),
         "CREATE TABLE \"Bar\"(a INTEGER PRIMARY KEY, b)"
     );
     assert_eq!(
-        rename("CREATE INDEX i ON Foo (b)", "Bar"),
+        rename("CREATE INDEX i ON Foo (b)", "Foo", "Bar"),
         "CREATE INDEX i ON \"Bar\" (b)"
     );
     assert_eq!(
-        rename("CREATE UNIQUE INDEX i ON t(a)", "u"),
+        rename("CREATE UNIQUE INDEX i ON t(a)", "t", "u"),
         "CREATE UNIQUE INDEX i ON \"u\"(a)"
     );
     assert_eq!(
-        rename("CREATE TABLE \"a b\"(x)", "c\"d"),
+        rename("CREATE TABLE \"a b\"(x)", "a b", "c\"d"),
         "CREATE TABLE \"c\"\"d\"(x)"
     );
     assert_eq!(
-        rename("CREATE TABLE IF NOT EXISTS t(x)", "u"),
+        rename("CREATE TABLE IF NOT EXISTS t(x)", "t", "u"),
         "CREATE TABLE IF NOT EXISTS \"u\"(x)"
     );
-    assert_eq!(rename("create table [t](x)", "u"), "create table \"u\"(x)");
+    assert_eq!(
+        rename("create table [t](x)", "t", "u"),
+        "create table \"u\"(x)"
+    );
+}
+
+#[test]
+fn rename_table_in_sql_changes_the_name_inside_the_table_text() {
+    let rename = |sql: &str| super::rename_table_in_sql(sql, "Foo", "Bar").unwrap();
+    // `Foo.a` in a CHECK, and the name after REFERENCES.
+    assert_eq!(
+        rename("CREATE TABLE Foo(a, b, CHECK (Foo.a > 0))"),
+        "CREATE TABLE \"Bar\"(a, b, CHECK (\"Bar\".a > 0))"
+    );
+    assert_eq!(
+        rename("CREATE TABLE Foo(a INTEGER PRIMARY KEY, p REFERENCES Foo(a))"),
+        "CREATE TABLE \"Bar\"(a INTEGER PRIMARY KEY, p REFERENCES \"Bar\"(a))"
+    );
+    // A partial index names its table in the WHERE clause.
+    assert_eq!(
+        rename("CREATE INDEX i ON Foo(b) WHERE Foo.b > 0"),
+        "CREATE INDEX i ON \"Bar\"(b) WHERE \"Bar\".b > 0"
+    );
+    // A quoted name is a name too.
+    assert_eq!(
+        rename("CREATE TABLE \"Foo\"(a, CHECK (\"Foo\".a > 0))"),
+        "CREATE TABLE \"Bar\"(a, CHECK (\"Bar\".a > 0))"
+    );
+    // A column with the same name stays.
+    assert_eq!(
+        rename("CREATE TABLE Foo(Foo, b)"),
+        "CREATE TABLE \"Bar\"(Foo, b)"
+    );
 }
 
 #[test]
@@ -110,7 +143,7 @@ fn rename_table_in_sql_without_a_table_name_is_corrupt() {
         "CREATE TABLE (x)",
         "CREATE INDEX i ON 1",
     ] {
-        let error = super::rename_table_in_sql(sql, "u").unwrap_err();
+        let error = super::rename_table_in_sql(sql, "t", "u").unwrap_err();
         assert!(matches!(error, Error::Corrupt(_)), "{sql}: {error:?}");
     }
 }

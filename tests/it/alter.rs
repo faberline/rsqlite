@@ -57,6 +57,10 @@ fn rename_errors_are_the_same_as_the_reference() {
         "ALTER TABLE Foo RENAME TO sqlite_x",
         "ALTER TABLE sqlite_schema RENAME TO q",
         "ALTER TABLE sqlite_master RENAME TO q",
+        // The new name is checked before the schema table is refused.
+        "ALTER TABLE sqlite_master RENAME TO Foo",
+        "ALTER TABLE Foo RENAME TO sqlite_schema",
+        "ALTER TABLE Foo RENAME TO sqlite_master",
     ];
     for sql in refused {
         same_error(&twins.ours, sql);
@@ -80,6 +84,62 @@ fn a_rename_can_be_rolled_back() {
     drop(db);
     same_error(&twins.ours, "SELECT count(*) FROM Bar");
     twins.compare(&["Foo"]);
+}
+
+#[test]
+fn rename_changes_the_name_inside_the_table_text() {
+    // The name in a CHECK, in a partial index, and after REFERENCES.
+    let cases = [
+        (
+            "ref-check",
+            "CREATE TABLE c1(a, b, CHECK (c1.a > 0));",
+            "c1",
+            "c2",
+        ),
+        (
+            "ref-index",
+            "CREATE TABLE c3(a, b); CREATE INDEX c3i ON c3(b) WHERE c3.b > 0;",
+            "c3",
+            "c4",
+        ),
+        (
+            "ref-self",
+            "CREATE TABLE c5(a INTEGER PRIMARY KEY, p REFERENCES c5(a));",
+            "c5",
+            "c6",
+        ),
+    ];
+    for (name, setup, old, new) in cases {
+        let twins = Twins::new(name, setup);
+        assert!(twins.step(&format!("ALTER TABLE {old} RENAME TO {new}")));
+        assert_eq!(
+            reference::query(&twins.ours, SCHEMA).unwrap(),
+            reference::query(&twins.theirs, SCHEMA).unwrap(),
+            "{old} to {new}"
+        );
+        twins.compare(&[new]);
+    }
+}
+
+/// A table with AUTOINCREMENT, so the file has `sqlite_sequence`.
+const AUTOINCREMENT: &str =
+    "CREATE TABLE seq(a INTEGER PRIMARY KEY AUTOINCREMENT); INSERT INTO seq VALUES (NULL);";
+
+#[test]
+fn the_sequence_table_may_not_be_altered() {
+    let twins = Twins::new("alter-sequence", AUTOINCREMENT);
+    same_error(&twins.ours, "ALTER TABLE sqlite_sequence RENAME TO q");
+    twins.compare(&["seq"]);
+}
+
+#[test]
+fn a_database_with_autoincrement_is_unsupported() {
+    let twins = Twins::new("alter-autoincrement", AUTOINCREMENT);
+    let before = reference::query(&twins.ours, SCHEMA).unwrap();
+    let error = run(&twins.ours, "ALTER TABLE seq RENAME TO s2").unwrap_err();
+    assert!(error.to_string().starts_with("unsupported"), "{error}");
+    assert_eq!(reference::query(&twins.ours, SCHEMA).unwrap(), before);
+    twins.compare(&["seq"]);
 }
 
 #[test]

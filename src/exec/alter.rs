@@ -9,32 +9,45 @@ use crate::sql::{rename_table_in_sql, AlterAction, AlterTable};
 use crate::storage::Pager;
 use crate::value::Value;
 
-/// Run an `ALTER TABLE ... RENAME TO`.
+/// The schema table, which the reference finds under either of its names.
+fn is_schema_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("sqlite_schema") || name.eq_ignore_ascii_case("sqlite_master")
+}
+
+/// Run an `ALTER TABLE ... RENAME TO`. The checks come in the order of the
+/// reference: the table, the new name, the schema tables, the reserved names.
 pub(crate) fn run_alter_table(pager: &mut Pager, alter: &AlterTable) -> Result<()> {
     let AlterAction::RenameTo(new_name) = &alter.action;
     let old = &alter.table;
-    // The reference reports the schema table under its other name.
-    if old.eq_ignore_ascii_case("sqlite_schema") || old.eq_ignore_ascii_case("sqlite_master") {
-        return Err(Error::Sql("table sqlite_master may not be altered".into()));
-    }
     let entries = read_schema(pager)?;
-    let Some(table) = find_table(&entries, old) else {
+    if find_table(&entries, old).is_none() && !is_schema_name(old) {
         return Err(Error::Sql(format!("no such table: {old}")));
-    };
-    if new_name.to_ascii_lowercase().starts_with("sqlite_") {
-        return Err(Error::Sql(format!(
-            "object name reserved for internal use: {new_name}"
-        )));
     }
-    let taken = entries
-        .iter()
-        .any(|e| e.kind != ObjectKind::Trigger && e.name.eq_ignore_ascii_case(new_name));
+    // The new name may not be a table, an index or a view, nor a schema name.
+    let taken = is_schema_name(new_name)
+        || entries
+            .iter()
+            .any(|e| e.kind != ObjectKind::Trigger && e.name.eq_ignore_ascii_case(new_name));
     if taken {
         return Err(Error::Sql(format!(
             "there is already another table or index with this name: {new_name}"
         )));
     }
-    // rsqlite does not rewrite the SQL text of a view or of a trigger.
+    if old.to_ascii_lowercase().starts_with("sqlite_") {
+        let shown = if is_schema_name(old) {
+            "sqlite_master"
+        } else {
+            old
+        };
+        return Err(Error::Sql(format!("table {shown} may not be altered")));
+    }
+    if new_name.to_ascii_lowercase().starts_with("sqlite_") {
+        return Err(Error::Sql(format!(
+            "object name reserved for internal use: {new_name}"
+        )));
+    }
+    // rsqlite does not rewrite the SQL text of a view or of a trigger, and it
+    // does not rewrite the `sqlite_sequence` rows of an AUTOINCREMENT table.
     let has_view_or_trigger = entries
         .iter()
         .any(|e| matches!(e.kind, ObjectKind::View | ObjectKind::Trigger));
@@ -43,14 +56,22 @@ pub(crate) fn run_alter_table(pager: &mut Pager, alter: &AlterTable) -> Result<(
             "ALTER TABLE RENAME TO in a database with a view or a trigger".into(),
         ));
     }
+    let has_sequence = entries
+        .iter()
+        .any(|e| e.kind == ObjectKind::Table && e.name.eq_ignore_ascii_case("sqlite_sequence"));
+    if has_sequence {
+        return Err(Error::Unsupported(
+            "ALTER TABLE RENAME TO in a database with AUTOINCREMENT".into(),
+        ));
+    }
     // The new rows, each with the rowid of the row that it replaces.
     let mut rows = Vec::new();
     let targets = entries.iter().filter(|e| {
-        e.rowid == table.rowid
-            || (e.kind == ObjectKind::Index && e.table_name.eq_ignore_ascii_case(&table.name))
+        (e.kind == ObjectKind::Table && e.name.eq_ignore_ascii_case(old))
+            || (e.kind == ObjectKind::Index && e.table_name.eq_ignore_ascii_case(old))
     });
     for entry in targets {
-        rows.push((entry.rowid, renamed_row(entry, &table.name, new_name)?));
+        rows.push((entry.rowid, renamed_row(entry, old, new_name)?));
     }
     for (rowid, values) in rows {
         delete_row(pager, SCHEMA_ROOT_PAGE, rowid)?;
@@ -77,7 +98,7 @@ fn renamed_row(entry: &SchemaEntry, old: &str, new: &str) -> Result<Vec<Value>> 
         }
     };
     let sql = match &entry.sql {
-        Some(sql) => text(&rename_table_in_sql(sql, new)?),
+        Some(sql) => text(&rename_table_in_sql(sql, old, new)?),
         None => Value::Null,
     };
     Ok(vec![
@@ -220,6 +241,23 @@ mod tests {
             (
                 "ALTER TABLE sqlite_master RENAME TO q",
                 "table sqlite_master may not be altered",
+            ),
+            // The reference checks the new name before the schema table.
+            (
+                "ALTER TABLE sqlite_master RENAME TO Foo",
+                "there is already another table or index with this name: Foo",
+            ),
+            (
+                "ALTER TABLE Foo RENAME TO sqlite_master",
+                "there is already another table or index with this name: sqlite_master",
+            ),
+            (
+                "ALTER TABLE Foo RENAME TO sqlite_schema",
+                "there is already another table or index with this name: sqlite_schema",
+            ),
+            (
+                "ALTER TABLE sqlite_nope RENAME TO q",
+                "no such table: sqlite_nope",
             ),
         ];
         for (sql, message) in cases {
