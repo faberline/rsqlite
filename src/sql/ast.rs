@@ -406,6 +406,21 @@ pub struct AlterTable {
 pub enum AlterAction {
     /// `RENAME TO new_name`: the new name of the table.
     RenameTo(String),
+    /// `ADD [COLUMN] column_def`: the column at the end of the table.
+    AddColumn(AddColumn),
+}
+
+/// The column of `ALTER TABLE ... ADD COLUMN`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AddColumn {
+    pub column: ColumnDef,
+    /// The text of the column definition: from the column name to the end of
+    /// the statement, as SQLite appends it to the schema `sql`.
+    pub text: String,
+    /// The definition has `PRIMARY KEY`.
+    pub primary_key: bool,
+    /// The definition has `UNIQUE`.
+    pub unique: bool,
 }
 
 #[cfg(test)]

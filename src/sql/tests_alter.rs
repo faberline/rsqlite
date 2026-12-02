@@ -45,7 +45,6 @@ fn alter_table_rename_is_parsed() {
 #[test]
 fn other_forms_of_alter_table_are_unsupported() {
     for sql in [
-        "ALTER TABLE t ADD COLUMN c",
         "ALTER TABLE t RENAME COLUMN a TO b",
         "ALTER TABLE t DROP COLUMN a",
         "ALTER TABLE t RENAME TO main.u",
@@ -59,6 +58,116 @@ fn other_forms_of_alter_table_are_unsupported() {
             },
             "{sql}"
         );
+    }
+}
+
+fn add_column(
+    table: &str,
+    column: ColumnDef,
+    text: &str,
+    primary_key: bool,
+    unique: bool,
+) -> Vec<Statement> {
+    vec![Statement::AlterTable(AlterTable {
+        table: table.into(),
+        action: AlterAction::AddColumn(AddColumn {
+            column,
+            text: text.into(),
+            primary_key,
+            unique,
+        }),
+    })]
+}
+
+fn column(name: &str, type_name: &str, default: ColumnDefault) -> ColumnDef {
+    ColumnDef {
+        name: name.into(),
+        type_name: type_name.into(),
+        not_null: false,
+        default,
+    }
+}
+
+#[test]
+fn alter_table_add_column_is_parsed() {
+    assert_eq!(
+        parse("ALTER TABLE t ADD COLUMN c INTEGER DEFAULT 5").unwrap(),
+        add_column(
+            "t",
+            column(
+                "c",
+                "INTEGER",
+                ColumnDefault::Value(crate::value::Value::Integer(5))
+            ),
+            "c INTEGER DEFAULT 5",
+            false,
+            false,
+        )
+    );
+    // The word COLUMN is optional, and a column has no type.
+    assert_eq!(
+        parse("alter table t add d;").unwrap(),
+        add_column(
+            "t",
+            column("d", "", ColumnDefault::Value(crate::value::Value::Null)),
+            "d",
+            false,
+            false,
+        )
+    );
+    assert_eq!(
+        parse("ALTER TABLE t ADD c PRIMARY KEY").unwrap(),
+        add_column(
+            "t",
+            column("c", "", ColumnDefault::Value(crate::value::Value::Null)),
+            "c PRIMARY KEY",
+            true,
+            false,
+        )
+    );
+    assert_eq!(
+        parse("ALTER TABLE t ADD c UNIQUE").unwrap(),
+        add_column(
+            "t",
+            column("c", "", ColumnDefault::Value(crate::value::Value::Null)),
+            "c UNIQUE",
+            false,
+            true,
+        )
+    );
+    // The text keeps the spaces and the quote marks of the statement.
+    assert_eq!(
+        parse("ALTER TABLE t ADD \"q q\"  TEXT").unwrap(),
+        add_column(
+            "t",
+            column(
+                "q q",
+                "TEXT",
+                ColumnDefault::Value(crate::value::Value::Null)
+            ),
+            "\"q q\"  TEXT",
+            false,
+            false,
+        )
+    );
+}
+
+#[test]
+fn alter_table_add_column_with_a_check_is_unsupported() {
+    assert_eq!(
+        unsupported("ALTER TABLE t ADD c CHECK (c > 0)"),
+        "a CHECK constraint on an added column"
+    );
+}
+
+#[test]
+fn alter_table_add_column_with_missing_words_is_a_syntax_error() {
+    for sql in [
+        "ALTER TABLE t ADD",
+        "ALTER TABLE t ADD COLUMN",
+        "ALTER TABLE t ADD c, d",
+    ] {
+        syntax(sql);
     }
 }
 
