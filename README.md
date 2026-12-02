@@ -129,6 +129,11 @@ A statement text can have more than one statement, with `;` between them.
   the free list, and the schema rows of the table, its indexes and its triggers
   are removed. `DROP TABLE` of a view, of `sqlite_schema` and of a name that
   starts with `sqlite_` gives the error of the reference version.
+- `CREATE VIEW [IF NOT EXISTS] name [(columns)] AS SELECT ...` and
+  `DROP VIEW [IF EXISTS] name`. A `SELECT` reads a view as a table, also a view
+  over a view; the view runs when it is read. `INSERT`, `UPDATE` and `DELETE`
+  of a view give the error `cannot modify <name> because it is a view`. A view
+  column has no type affinity in rsqlite. `CREATE TEMP VIEW` is not supported.
 - `ALTER TABLE name RENAME TO new_name`: the schema rows of the table and of
   its indexes get the new name, and the SQL text of each one names the new
   name. The errors are the errors of the reference version. A database with
@@ -172,7 +177,7 @@ for each line. The number is the issue that adds the feature.
 - `ALTER TABLE ... ADD COLUMN`, `DROP COLUMN` and `RENAME COLUMN`, the schema
   name `temp` before a table name, `AUTOINCREMENT`, `CREATE TEMP TABLE` and
   `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
-- Subqueries, `UNION` and the other compound operators, `WITH`, views,
+- Subqueries, `UNION` and the other compound operators, `WITH`,
   `CREATE TABLE ... AS SELECT` and `INSERT ... SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,

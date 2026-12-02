@@ -7,10 +7,11 @@ use super::compare::{compare_values, truth};
 use super::expr::{bind, bind_with, column_name, eval, AggregateSpec, Bound, Row};
 use super::lookup::index_rows;
 use super::table::Table;
+use super::view::view_rows;
 use crate::btree::TableCursor;
 use crate::error::{Error, Result};
 use crate::format::decode_record;
-use crate::schema::read_schema;
+use crate::schema::{read_schema, ObjectKind};
 use crate::sql::{AggregateFunc, Expr, JoinKind, OrderTerm, ResultColumn, Select};
 use crate::storage::Pager;
 use crate::value::Value;
@@ -586,17 +587,39 @@ fn same_row(left: &[Value], right: &[Value]) -> bool {
 
 /// Run a `SELECT`.
 pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResult> {
+    run_select_in(pager, select, &mut Vec::new())
+}
+
+/// Run a `SELECT` that is part of the views in `stack`: the names of the
+/// views that are being run now, outside in.
+pub(super) fn run_select_in(
+    pager: &mut Pager,
+    select: &Select,
+    stack: &mut Vec<String>,
+) -> Result<QueryResult> {
     let mut tables = Vec::new();
+    // For each source: the rows of a view, which a table reads from its pages.
+    let mut view_sources: Vec<Option<Rows>> = Vec::new();
     if let Some(from) = &select.from {
         let schema = read_schema(pager)?;
         let refs = std::iter::once(&from.first).chain(from.joins.iter().map(|join| &join.table));
         for table_ref in refs {
-            let mut table = Table::find(&schema, &table_ref.name)?;
+            let view = schema.iter().find(|entry| {
+                entry.kind == ObjectKind::View && entry.name.eq_ignore_ascii_case(&table_ref.name)
+            });
+            let (mut table, rows) = match view {
+                Some(entry) => {
+                    let (names, rows) = view_rows(pager, entry, stack)?;
+                    (Table::view(&entry.name, &names), Some(rows))
+                }
+                None => (Table::find(&schema, &table_ref.name)?, None),
+            };
             // The other name of the table is the qualifier of its columns.
             if let Some(alias) = &table_ref.alias {
                 table.name = alias.clone();
             }
             tables.push(table);
+            view_sources.push(rows);
         }
     }
     let tables = tables.as_slice();
@@ -717,13 +740,20 @@ pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResu
     };
     // One table with no join: an equality on an indexed column reads only its rows.
     let sources: Vec<Rows> = match tables {
-        [table] => match index_rows(pager, table, select.where_clause.as_ref())? {
+        [table] => match view_sources[0].take() {
             Some(rows) => vec![rows],
-            None => vec![read_rows(pager, table)?],
+            None => match index_rows(pager, table, select.where_clause.as_ref())? {
+                Some(rows) => vec![rows],
+                None => vec![read_rows(pager, table)?],
+            },
         },
         _ => tables
             .iter()
-            .map(|table| read_rows(pager, table))
+            .zip(view_sources.iter_mut())
+            .map(|(table, rows)| match rows.take() {
+                Some(rows) => Ok(rows),
+                None => read_rows(pager, table),
+            })
             .collect::<Result<_>>()?,
     };
     let widths: Vec<usize> = tables.iter().map(|table| table.columns.len()).collect();

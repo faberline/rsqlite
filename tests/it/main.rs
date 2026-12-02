@@ -33,6 +33,7 @@ mod schema;
 mod schema_name;
 mod select;
 mod vacuum;
+mod view;
 mod wal_checkpoint;
 mod wal_read;
 mod wal_write;
