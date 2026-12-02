@@ -4,7 +4,7 @@ use super::compare::apply_affinity;
 use super::expr::{bind, eval, Row};
 use crate::error::{Error, Result};
 use crate::schema::{ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
-use crate::sql::{parse_statement, Affinity, Check, ColumnDefault, Expr, Statement};
+use crate::sql::{parse_statement, Affinity, Check, ColumnDefault, CreateTable, Expr, Statement};
 use crate::value::Value;
 
 /// One column of a table.
@@ -67,6 +67,30 @@ pub(crate) struct Table {
 
 fn unsupported(feature: &str) -> Error {
     Error::Unsupported(feature.to_string())
+}
+
+/// The columns that `create` makes.
+pub(crate) fn columns_of(create: &CreateTable) -> Vec<Column> {
+    create
+        .columns
+        .iter()
+        .map(|column| {
+            let (default, default_expr) = match &column.default {
+                ColumnDefault::Value(value) => {
+                    (Some(apply_affinity(value.clone(), column.affinity())), None)
+                }
+                ColumnDefault::Computed(expr) => (None, Some(expr.clone())),
+                ColumnDefault::Expression => (None, None),
+            };
+            Column {
+                name: column.name.clone(),
+                affinity: column.affinity(),
+                default,
+                default_expr,
+                not_null: column.not_null,
+            }
+        })
+        .collect()
 }
 
 /// The schema table. Each database has it, and no row describes it.
@@ -138,26 +162,10 @@ impl Table {
         if let Some(limit) = create.read_limits.first() {
             return Err(unsupported(limit));
         }
-        let columns = create.columns.iter().map(|column| {
-            let (default, default_expr) = match &column.default {
-                ColumnDefault::Value(value) => {
-                    (Some(apply_affinity(value.clone(), column.affinity())), None)
-                }
-                ColumnDefault::Computed(expr) => (None, Some(expr.clone())),
-                ColumnDefault::Expression => (None, None),
-            };
-            Column {
-                name: column.name.clone(),
-                affinity: column.affinity(),
-                default,
-                default_expr,
-                not_null: column.not_null,
-            }
-        });
         let mut table = Table {
             name: entry.name.clone(),
             root_page: entry.root_page,
-            columns: columns.collect(),
+            columns: columns_of(&create),
             rowid_alias: create.rowid_alias,
             indexes: Vec::new(),
             checks: create.checks.clone(),

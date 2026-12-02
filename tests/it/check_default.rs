@@ -85,3 +85,15 @@ fn a_check_can_use_the_text_a_check_has() {
     assert!(!twins.step("INSERT INTO w VALUES (0)"));
     twins.compare(&["w"]);
 }
+
+#[test]
+fn a_check_that_names_a_missing_column_or_an_aggregate_is_refused_at_create() {
+    // The reference resolves a CHECK when it makes the table. A bad CHECK
+    // must not make a schema that SQLite then cannot open.
+    let twins = Twins::new("check-create-names", "");
+    assert!(!twins.step("CREATE TABLE n(a CHECK (b > 0))"));
+    assert!(!twins.step("CREATE TABLE n(a, CHECK (x.a > 0))"));
+    assert!(!twins.step("CREATE TABLE n(a, CHECK (count(a) > 0))"));
+    assert!(twins.step("CREATE TABLE n(a CHECK (n.a > 0))"));
+    twins.compare(&["n"]);
+}
