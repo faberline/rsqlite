@@ -59,10 +59,15 @@ A statement text can have more than one statement, with `;` between them.
   - One table: `WHERE col = literal` (or such a term inside `AND`) on the first column of an index reads only the matching rows through the index.
   - The aggregate functions `count`, `sum`, `total`, `avg`, `min`, `max` and
     `group_concat` with one argument (`group_concat` also with a separator),
-    or `count(*)`, and without `GROUP BY`. `DISTINCT` is allowed before the
-    argument (`count(DISTINCT x)`). Such a `SELECT` gives exactly one row, also
-    for a table with no rows. A bare column next to `min` or `max` gives the
-    value of its row.
+    or `count(*)`. `DISTINCT` is allowed before the argument
+    (`count(DISTINCT x)`). A `SELECT` with an aggregate and no `GROUP BY` gives
+    exactly one row, also for a table with no rows. A bare column next to `min`
+    or `max` gives the value of its row; with several `min` or `max` calls, the
+    last one decides.
+  - `GROUP BY` with one or more terms gives one row for each group, in the order
+    of the group key. An integer term is the position of a result column, and a
+    name can be the alias of one. NULL keys form one group, and a table with no
+    rows gives no row.
   - Another name for the one table in `FROM`: `FROM t AS x` or `FROM t x`.
     The qualifier of a column is then `x`, and `t.a` is an error.
   - `WHERE` with `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NOT`,
@@ -142,7 +147,7 @@ for each line. The number is the issue that adds the feature.
 
 - Indexes: `WITHOUT ROWID`, a descending index column, `COLLATE` and
   expressions in an index, and a partial index.
-- `GROUP BY` and `HAVING`
+- `HAVING`
   ([#28](https://github.com/faberline/rsqlite/issues/28)).
 - The other functions, `COLLATE` and a default that is `CURRENT_TIME`,
   `CURRENT_DATE` or `CURRENT_TIMESTAMP`
