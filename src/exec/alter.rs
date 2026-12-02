@@ -107,7 +107,7 @@ fn add_column(pager: &mut Pager, table_name: &str, add: &AddColumn) -> Result<()
             .iter()
             .any(|e| e.kind == ObjectKind::View && e.name.eq_ignore_ascii_case(table_name))
         {
-            return Err(Error::Sql(format!("view {table_name} may not be altered")));
+            return Err(Error::Sql("Cannot add a column to a view".into()));
         }
         return Err(Error::Sql(format!("no such table: {table_name}")));
     };
