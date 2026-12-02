@@ -1,9 +1,10 @@
 //! A table as the executor sees it: its columns and how to read a row.
 
 use super::compare::apply_affinity;
+use super::expr::{bind, eval, Row};
 use crate::error::{Error, Result};
 use crate::schema::{ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
-use crate::sql::{parse_statement, Affinity, ColumnDefault, Statement};
+use crate::sql::{parse_statement, Affinity, Check, ColumnDefault, CreateTable, Expr, Statement};
 use crate::value::Value;
 
 /// One column of a table.
@@ -11,11 +12,31 @@ use crate::value::Value;
 pub(crate) struct Column {
     pub(crate) name: String,
     pub(crate) affinity: Affinity,
-    /// The default value with the affinity of the column. `None` when the
-    /// default is an expression, which rsqlite does not calculate.
+    /// The constant default value with the affinity of the column. `None`
+    /// when the default is an expression.
     pub(crate) default: Option<Value>,
+    /// The constant expression of the default, calculated for each new row.
+    pub(crate) default_expr: Option<Expr>,
     /// The column has `NOT NULL`.
     pub(crate) not_null: bool,
+}
+
+impl Column {
+    /// The value of the column for a row that has no value for it.
+    pub(crate) fn default_value(&self) -> Result<Value> {
+        if let Some(value) = &self.default {
+            return Ok(value.clone());
+        }
+        let Some(expr) = &self.default_expr else {
+            return Err(unsupported("a default value that is an expression"));
+        };
+        let no_row = Row {
+            rowids: &[],
+            values: &[],
+        };
+        let value = eval(&bind(expr, &[])?, &no_row)?;
+        Ok(apply_affinity(value, self.affinity))
+    }
 }
 
 /// An index of a table that rsqlite keeps correct: made by `CREATE INDEX`.
@@ -37,6 +58,8 @@ pub(crate) struct Table {
     pub(crate) rowid_alias: Option<usize>,
     /// The indexes that a change keeps correct. `schema_table` has none.
     pub(crate) indexes: Vec<TableIndex>,
+    /// The `CHECK` constraints that a change keeps correct.
+    pub(crate) checks: Vec<Check>,
     /// The error that a change to the table gives. `None` for a table that
     /// rsqlite can change.
     pub(crate) write_error: Option<Error>,
@@ -46,12 +69,37 @@ fn unsupported(feature: &str) -> Error {
     Error::Unsupported(feature.to_string())
 }
 
+/// The columns that `create` makes.
+pub(crate) fn columns_of(create: &CreateTable) -> Vec<Column> {
+    create
+        .columns
+        .iter()
+        .map(|column| {
+            let (default, default_expr) = match &column.default {
+                ColumnDefault::Value(value) => {
+                    (Some(apply_affinity(value.clone(), column.affinity())), None)
+                }
+                ColumnDefault::Computed(expr) => (None, Some(expr.clone())),
+                ColumnDefault::Expression => (None, None),
+            };
+            Column {
+                name: column.name.clone(),
+                affinity: column.affinity(),
+                default,
+                default_expr,
+                not_null: column.not_null,
+            }
+        })
+        .collect()
+}
+
 /// The schema table. Each database has it, and no row describes it.
 fn schema_table(name: &str) -> Table {
     let column = |name: &str, affinity| Column {
         name: name.to_string(),
         affinity,
         default: Some(Value::Null),
+        default_expr: None,
         not_null: false,
     };
     Table {
@@ -66,6 +114,7 @@ fn schema_table(name: &str) -> Table {
         ],
         rowid_alias: None,
         indexes: Vec::new(),
+        checks: Vec::new(),
         write_error: Some(Error::Sql(format!("table {name} may not be modified"))),
     }
 }
@@ -113,23 +162,13 @@ impl Table {
         if let Some(limit) = create.read_limits.first() {
             return Err(unsupported(limit));
         }
-        let columns = create.columns.iter().map(|column| Column {
-            name: column.name.clone(),
-            affinity: column.affinity(),
-            default: match &column.default {
-                ColumnDefault::Value(value) => {
-                    Some(apply_affinity(value.clone(), column.affinity()))
-                }
-                ColumnDefault::Expression => None,
-            },
-            not_null: column.not_null,
-        });
         let mut table = Table {
             name: entry.name.clone(),
             root_page: entry.root_page,
-            columns: columns.collect(),
+            columns: columns_of(&create),
             rowid_alias: create.rowid_alias,
             indexes: Vec::new(),
+            checks: create.checks.clone(),
             write_error: None,
         };
         // rsqlite does not run a trigger, and it changes an index only when
@@ -197,9 +236,7 @@ impl Table {
         record.truncate(self.columns.len());
         // A row from before `ALTER TABLE ADD COLUMN` has fewer values.
         for column in &self.columns[record.len()..] {
-            let default = column.default.clone();
-            record
-                .push(default.ok_or_else(|| unsupported("a default value that is an expression"))?);
+            record.push(column.default_value()?);
         }
         for (value, column) in record.iter_mut().zip(&self.columns) {
             if let (Value::Integer(integer), Affinity::Real) = (&value, column.affinity) {
@@ -244,6 +281,7 @@ mod tests {
         assert_eq!(table.column_index("nope"), None);
         assert_eq!(table.columns[1].default, Some(Value::Text("5".into())));
         assert_eq!(table.columns[3].default, None);
+        assert_eq!(table.columns[3].default_value().unwrap(), Value::Integer(2));
 
         let full = vec![
             Value::Null,
@@ -262,8 +300,13 @@ mod tests {
         );
         let short = table.row(8, vec![Value::Null, Value::Null]);
         assert_eq!(
-            short,
-            Err(unsupported("a default value that is an expression"))
+            short.unwrap(),
+            vec![
+                Value::Integer(8),
+                Value::Null,
+                Value::Null,
+                Value::Integer(2)
+            ]
         );
     }
 
@@ -375,5 +418,23 @@ mod tests {
         let without_rowid = "CREATE TABLE t(a PRIMARY KEY) WITHOUT ROWID";
         let limited = entry(ObjectKind::Table, "t", 2, Some(without_rowid));
         assert!(matches!(error(limited), Error::Unsupported(_)));
+    }
+
+    #[test]
+    fn a_computed_default_gives_each_row_its_value() {
+        let sql = "CREATE TABLE t(a DEFAULT (1+1), b DEFAULT CURRENT_TIMESTAMP)";
+        let table = find(entry(ObjectKind::Table, "t", 2, Some(sql))).unwrap();
+        assert!(matches!(
+            table.columns[1].default_value(),
+            Err(Error::Unsupported(_))
+        ));
+        let one = find(entry(
+            ObjectKind::Table,
+            "t",
+            2,
+            Some("CREATE TABLE t(a DEFAULT (1+1))"),
+        ))
+        .unwrap();
+        assert_eq!(one.row(1, Vec::new()).unwrap(), vec![Value::Integer(2)]);
     }
 }
