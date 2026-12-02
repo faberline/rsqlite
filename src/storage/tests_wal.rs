@@ -594,3 +594,109 @@ fn a_database_with_mixed_versions_is_refused() {
         assert!(matches!(err, Error::Unsupported(_)), "{err}");
     }
 }
+
+/// A pager in delete mode on a database of `pages` pages. Its storages
+/// share their bytes with the storages that the test keeps.
+fn delete_pager(pages: u32) -> (Pager, MemStorage, MemStorage) {
+    let db = MemStorage::new(database(pages));
+    let wal_file = MemStorage::default();
+    let pager = Pager::with_wal(
+        Box::new(db.clone()),
+        Box::new(MemStorage::default()),
+        Box::new(wal_file.clone()),
+    )
+    .unwrap();
+    (pager, db, wal_file)
+}
+
+#[test]
+fn switch_to_wal_changes_header_bytes_and_keeps_pages() {
+    let (mut pager, db, wal_file) = delete_pager(3);
+    let before: Vec<Vec<u8>> = (2..=3).map(|n| pager.read_page(n).unwrap()).collect();
+    pager.set_journal_mode(true).unwrap();
+    let bytes = db.bytes();
+    assert_eq!((bytes[18], bytes[19]), (2, 2));
+    assert!(wal_file.bytes().is_empty());
+    assert!(!pager.in_transaction());
+    let after: Vec<Vec<u8>> = (2..=3).map(|n| pager.read_page(n).unwrap()).collect();
+    assert_eq!(before, after);
+
+    let mut reopened = reopen(&db, &wal_file);
+    assert_eq!(reopened.header().write_version, 2);
+    assert_eq!(reopened.read_page(3).unwrap(), fill(3));
+}
+
+#[test]
+fn switch_a_new_database_to_wal() {
+    let db = MemStorage::default();
+    let wal_file = MemStorage::default();
+    let mut pager = Pager::with_wal(
+        Box::new(db.clone()),
+        Box::new(MemStorage::default()),
+        Box::new(wal_file.clone()),
+    )
+    .unwrap();
+    pager.set_journal_mode(true).unwrap();
+    let bytes = db.bytes();
+    assert_eq!((bytes[18], bytes[19]), (2, 2));
+    assert!(wal_file.bytes().is_empty());
+}
+
+#[test]
+fn switch_to_delete_with_an_empty_wal() {
+    let (mut pager, db, wal_file) = wal_pager(3);
+    pager.set_journal_mode(false).unwrap();
+    let bytes = db.bytes();
+    assert_eq!((bytes[18], bytes[19]), (1, 1));
+    assert!(wal_file.bytes().is_empty());
+    assert!(!pager.in_transaction());
+}
+
+#[test]
+fn switch_to_delete_with_frames_is_unsupported() {
+    let (mut pager, db, _wal_file) = wal_pager(3);
+    pager.write_page(2, fill(9)).unwrap();
+    pager.commit().unwrap();
+    let err = pager.set_journal_mode(false).unwrap_err();
+    assert!(matches!(err, Error::Unsupported(_)), "{err}");
+    assert!(err
+        .to_string()
+        .contains("leave WAL mode with frames in the WAL"));
+    let bytes = db.bytes();
+    assert_eq!((bytes[18], bytes[19]), (2, 2));
+    assert!(!pager.in_transaction());
+    assert_eq!(pager.read_page(2).unwrap(), fill(9));
+}
+
+#[test]
+fn switch_to_wal_without_a_wal_file_is_unsupported() {
+    let mut pager = Pager::from_storage(Box::new(MemStorage::new(database(3)))).unwrap();
+    let err = pager.set_journal_mode(true).unwrap_err();
+    assert!(matches!(err, Error::Unsupported(_)), "{err}");
+    assert!(!pager.in_transaction());
+}
+
+#[test]
+fn a_second_switch_to_the_same_mode_changes_nothing() {
+    let (mut pager, db, _wal_file) = delete_pager(3);
+    let before = db.bytes();
+    pager.set_journal_mode(false).unwrap();
+    assert_eq!(db.bytes(), before);
+    assert!(!pager.in_transaction());
+
+    let (mut wal_pager, wal_db, _) = wal_pager(3);
+    let before = wal_db.bytes();
+    wal_pager.set_journal_mode(true).unwrap();
+    assert_eq!(wal_db.bytes(), before);
+}
+
+#[test]
+fn a_journal_mode_switch_in_a_transaction_is_an_error() {
+    let (mut pager, db, _wal_file) = delete_pager(3);
+    pager.write_page(2, fill(9)).unwrap();
+    let err = pager.set_journal_mode(true).unwrap_err();
+    assert!(matches!(err, Error::Sql(_)), "{err}");
+    assert!(pager.in_transaction());
+    pager.rollback();
+    assert_eq!((db.bytes()[18], db.bytes()[19]), (1, 1));
+}

@@ -18,6 +18,11 @@ pub enum Statement {
     Commit,
     Rollback,
     Vacuum,
+    /// `PRAGMA name`, or `PRAGMA name = value` (also `name(value)`).
+    Pragma {
+        name: String,
+        value: Option<String>,
+    },
 }
 
 /// An expression.

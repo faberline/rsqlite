@@ -1226,3 +1226,44 @@ fn vacuum_parses_with_or_without_a_semicolon() {
     assert_eq!(one("vacuum;"), Statement::Vacuum);
     assert_eq!(one("VACUUM ;"), Statement::Vacuum);
 }
+
+#[test]
+fn pragma_without_a_value() {
+    assert_eq!(
+        one("PRAGMA journal_mode"),
+        Statement::Pragma {
+            name: "journal_mode".into(),
+            value: None,
+        }
+    );
+}
+
+#[test]
+fn pragma_with_a_value() {
+    let with = |name: &str, value: &str| Statement::Pragma {
+        name: name.into(),
+        value: Some(value.into()),
+    };
+    assert_eq!(
+        one("PRAGMA journal_mode = wal"),
+        with("journal_mode", "wal")
+    );
+    assert_eq!(
+        one("PRAGMA journal_mode = 'wal'"),
+        with("journal_mode", "wal")
+    );
+    assert_eq!(one("PRAGMA journal_mode(wal)"), with("journal_mode", "wal"));
+    assert_eq!(one("PRAGMA user_version = 3"), with("user_version", "3"));
+    assert_eq!(one("pragma JOURNAL_MODE=WAL;"), with("JOURNAL_MODE", "WAL"));
+    assert_eq!(
+        one("PRAGMA user_version = 1.5"),
+        with("user_version", "1.5")
+    );
+}
+
+#[test]
+fn pragma_syntax_errors() {
+    assert!(parse("PRAGMA").is_err());
+    assert!(parse("PRAGMA journal_mode =").is_err());
+    assert!(parse("PRAGMA journal_mode(wal").is_err());
+}

@@ -22,6 +22,7 @@ mod mvp;
 mod pager;
 mod params;
 mod pattern;
+mod pragma_journal;
 mod predicate;
 mod reference;
 mod schema;
