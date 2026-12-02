@@ -1311,6 +1311,7 @@ mod tests {
             "SELECT count(*) IN (1, 2) FROM g GROUP BY 1",
             "SELECT CASE count(*) WHEN 1 THEN 1 ELSE 0 END FROM g GROUP BY 1",
             "SELECT CASE WHEN 1 THEN count(*) END FROM g GROUP BY 1",
+            "SELECT CASE WHEN 0 THEN 1 ELSE count(*) END FROM g GROUP BY 1",
             "SELECT abs(count(*)) FROM g GROUP BY 1",
         ] {
             assert_eq!(
@@ -1322,6 +1323,10 @@ mod tests {
         // A position term without an aggregate is still accepted.
         assert!(db.query("SELECT a FROM g GROUP BY 1").is_ok());
         assert!(db.query("SELECT 1 FROM g GROUP BY 1").is_ok());
+        // A `CASE` without an aggregate in any part is accepted too.
+        assert!(db
+            .query("SELECT CASE a WHEN 1 THEN 2 ELSE 3 END FROM g GROUP BY 1")
+            .is_ok());
     }
 
     #[test]
