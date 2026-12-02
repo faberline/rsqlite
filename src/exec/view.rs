@@ -103,7 +103,16 @@ pub(super) fn view_rows(
     stack.push(entry.name.clone());
     let outcome = run_select_in(pager, &create.select, stack);
     stack.pop();
-    let result = outcome?;
+    // The reference program names a missing table of a view with its schema.
+    let result = outcome.map_err(|error| match error {
+        Error::Sql(message) => match message.strip_prefix("no such table: ") {
+            Some(table) if !table.contains('.') => {
+                Error::Sql(format!("no such table: main.{table}"))
+            }
+            _ => Error::Sql(message),
+        },
+        other => other,
+    })?;
     if !create.columns.is_empty() && create.columns.len() != result.columns.len() {
         return Err(Error::Sql(format!(
             "expected {} columns for '{}' but got {}",
