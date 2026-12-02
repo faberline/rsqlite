@@ -25,18 +25,16 @@ pub(crate) fn run_create_view(pager: &mut Pager, create: &CreateView) -> Result<
         .iter()
         .find(|e| e.name.eq_ignore_ascii_case(name) && e.kind != ObjectKind::Trigger);
     if let Some(entry) = taken {
-        match entry.kind {
-            ObjectKind::Table if create.if_not_exists => return Ok(()),
-            ObjectKind::View if create.if_not_exists => return Ok(()),
-            ObjectKind::Table => return Err(Error::Sql(format!("table {name} already exists"))),
-            ObjectKind::View => return Err(Error::Sql(format!("view {name} already exists"))),
-            ObjectKind::Index => {
-                return Err(Error::Sql(format!(
-                    "there is already an index named {name}"
-                )));
-            }
-            ObjectKind::Trigger => {}
+        // `IF NOT EXISTS` accepts a table or a view of the same name.
+        if create.if_not_exists && entry.kind != ObjectKind::Index {
+            return Ok(());
         }
+        let message = match entry.kind {
+            ObjectKind::Table => format!("table {name} already exists"),
+            ObjectKind::View => format!("view {name} already exists"),
+            _ => format!("there is already an index named {name}"),
+        };
+        return Err(Error::Sql(message));
     }
     let text = |text: &str| Value::Text(text.to_string());
     let row = [
@@ -74,6 +72,19 @@ pub(crate) fn run_drop_view(pager: &mut Pager, drop: &DropView) -> Result<()> {
     Err(Error::Sql(format!("no such view: {name}")))
 }
 
+/// The error of a query that reads a missing table of a view. The reference
+/// program names that table with its schema: `main.<name>`.
+fn named_for_reference(error: Error) -> Error {
+    if let Error::Sql(message) = &error {
+        if let Some(table) = message.strip_prefix("no such table: ") {
+            if !table.contains('.') {
+                return Error::Sql(format!("no such table: main.{table}"));
+            }
+        }
+    }
+    error
+}
+
 /// The columns and rows of a view, for a query that reads it. `stack` holds
 /// the views that are being run now, to refuse a view that reads itself.
 pub(super) fn view_rows(
@@ -103,16 +114,7 @@ pub(super) fn view_rows(
     stack.push(entry.name.clone());
     let outcome = run_select_in(pager, &create.select, stack);
     stack.pop();
-    // The reference program names a missing table of a view with its schema.
-    let result = outcome.map_err(|error| match error {
-        Error::Sql(message) => match message.strip_prefix("no such table: ") {
-            Some(table) if !table.contains('.') => {
-                Error::Sql(format!("no such table: main.{table}"))
-            }
-            _ => Error::Sql(message),
-        },
-        other => other,
-    })?;
+    let result = outcome.map_err(named_for_reference)?;
     if !create.columns.is_empty() && create.columns.len() != result.columns.len() {
         return Err(Error::Sql(format!(
             "expected {} columns for '{}' but got {}",

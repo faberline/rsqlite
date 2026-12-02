@@ -1321,3 +1321,15 @@ fn a_bad_create_view_is_an_error() {
         Error::Unsupported(_)
     ));
 }
+
+#[test]
+fn a_schema_name_before_a_view_name_is_unsupported() {
+    for sql in ["CREATE VIEW main.v AS SELECT 1", "DROP VIEW main.v"] {
+        match error(sql) {
+            Error::Unsupported(message) => {
+                assert_eq!(message, "a schema name before a view name", "{sql}");
+            }
+            other => panic!("{sql}: {other:?}"),
+        }
+    }
+}
