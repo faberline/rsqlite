@@ -3,9 +3,9 @@
 //! An index B-tree is not a B+ tree: an interior cell is an entry of the
 //! index, and it is not repeated in a leaf. So a key in an interior page is
 //! replaced by the last entry of its left subtree. A page that has no cell
-//! left (other than the root) is merged with a sibling. Pages are not merged
-//! when they are only small: the tree is correct, and it can use more pages
-//! than it needs.
+//! left (other than the root) is merged with a sibling. A page that is only
+//! small (less than a third of its bytes) is merged with a neighbour when the
+//! entries of the two and the separator fit in one page.
 
 use std::cmp::Ordering;
 
@@ -71,33 +71,11 @@ fn finish(pager: &mut Pager, number: u32, page: IndexPage, is_root: bool) -> Res
     })
 }
 
-/// Merge the empty child at position `at` of an interior page with a sibling.
-/// The child at `at` is the pointer of `cells[at]`, or `right_child` when
-/// `at` is the number of cells. The separator between the two children is
-/// the cell before the empty pointer, or the cell at `at` when the empty child
-/// is the first one.
-fn merge(
-    pager: &mut Pager,
-    cells: &mut Vec<IndexCell>,
-    right_child: &mut u32,
-    at: usize,
-) -> Result<()> {
-    let (sep_at, empty_is_left) = if at < cells.len() {
-        (at, true)
-    } else {
-        let sep_at = at.checked_sub(1).ok_or(Error::Corrupt(
-            "an interior index page has no entries".into(),
-        ))?;
-        (sep_at, false)
-    };
-    let left_no = cells[sep_at].left_child;
-    let right_no = cells
-        .get(sep_at + 1)
-        .map_or(*right_child, |cell| cell.left_child);
-    let left = read_index(pager, left_no)?;
-    let right = read_index(pager, right_no)?;
-    let sep = cells[sep_at].clone();
-    let merged = match (left, right) {
+/// The content of two neighbour pages and the separator cell `sep` of their
+/// parent in one page. The separator moves down: it becomes the cell between
+/// the two parts. The pages must be of the same kind.
+fn join(left: IndexPage, right: IndexPage, sep: IndexCell) -> Result<IndexPage> {
+    Ok(match (left, right) {
         (IndexPage::Leaf(mut left), IndexPage::Leaf(right)) => {
             left.push(IndexCell {
                 left_child: 0,
@@ -131,7 +109,92 @@ fn merge(
                 "the pages of one level are not of the same kind".into(),
             ))
         }
+    })
+}
+
+/// True when the page uses less than a third of its bytes.
+fn is_small(page: &IndexPage, usable: usize) -> bool {
+    page.encoded_size() < usable / 3
+}
+
+/// The child at position `at` of an interior page lost an entry and has
+/// content. When it is small, merge it with a neighbour: the pair of the child
+/// and its right neighbour first, then the pair of its left neighbour and the
+/// child. A pair is merged only when the two pages and their separator fit in
+/// one page. The merged content goes to the left page of the pair, the right
+/// page is freed, and the separator cell leaves the parent. Returns `true`
+/// when a pair is merged, and `false`, with no change, otherwise.
+fn merge_small(
+    pager: &mut Pager,
+    cells: &mut Vec<IndexCell>,
+    right_child: &mut u32,
+    at: usize,
+) -> Result<bool> {
+    let (size, usable) = (pager.header().page_size as usize, pager.usable_size());
+    let child = cells.get(at).map_or(*right_child, |cell| cell.left_child);
+    if !is_small(&read_index(pager, child)?, usable) {
+        return Ok(false);
+    }
+    // The pairs that can be merged: `j` and `j + 1`.
+    let mut pairs = Vec::new();
+    if at < cells.len() {
+        pairs.push(at);
+    }
+    if at > 0 {
+        pairs.push(at - 1);
+    }
+    for j in pairs {
+        let left_no = cells[j].left_child;
+        let right_no = cells
+            .get(j + 1)
+            .map_or(*right_child, |cell| cell.left_child);
+        let left = read_index(pager, left_no)?;
+        let right = read_index(pager, right_no)?;
+        let merged = join(left, right, cells[j].clone())?;
+        let Some(bytes) = merged.encode(left_no, size, usable) else {
+            continue;
+        };
+        pager.write_page(left_no, bytes)?;
+        pager.free_page(right_no)?;
+        if j + 1 < cells.len() {
+            // The merged page is below the key of the next cell.
+            cells[j + 1].left_child = left_no;
+            cells.remove(j);
+        } else {
+            cells.remove(j);
+            *right_child = left_no;
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Merge the empty child at position `at` of an interior page with a sibling.
+/// The child at `at` is the pointer of `cells[at]`, or `right_child` when
+/// `at` is the number of cells. The separator between the two children is
+/// the cell before the empty pointer, or the cell at `at` when the empty child
+/// is the first one.
+fn merge(
+    pager: &mut Pager,
+    cells: &mut Vec<IndexCell>,
+    right_child: &mut u32,
+    at: usize,
+) -> Result<()> {
+    let (sep_at, empty_is_left) = if at < cells.len() {
+        (at, true)
+    } else {
+        let sep_at = at.checked_sub(1).ok_or(Error::Corrupt(
+            "an interior index page has no entries".into(),
+        ))?;
+        (sep_at, false)
     };
+    let left_no = cells[sep_at].left_child;
+    let right_no = cells
+        .get(sep_at + 1)
+        .map_or(*right_child, |cell| cell.left_child);
+    let left = read_index(pager, left_no)?;
+    let right = read_index(pager, right_no)?;
+    let merged = join(left, right, cells[sep_at].clone())?;
     let (size, usable) = (pager.header().page_size as usize, pager.usable_size());
     let (keep, free) = if empty_is_left {
         (right_no, left_no)
@@ -179,8 +242,12 @@ fn after_child(
 ) -> Result<Outcome> {
     match child {
         Outcome::Absent => return Ok(Outcome::Absent),
-        Outcome::Kept if !changed => return Ok(Outcome::Kept),
-        Outcome::Kept => {}
+        Outcome::Kept => {
+            let merged = merge_small(pager, &mut cells, &mut right_child, at)?;
+            if !merged && !changed {
+                return Ok(Outcome::Kept);
+            }
+        }
         Outcome::Split(split) => {
             // The old child is now the left of `split.middle`, and the
             // pointer after it goes to the new right part.

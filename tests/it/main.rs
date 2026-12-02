@@ -16,6 +16,7 @@ mod drop;
 mod function;
 mod harness;
 mod index;
+mod index_merge;
 mod join;
 mod journal;
 mod mvp;
