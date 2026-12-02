@@ -3,6 +3,7 @@
 
 mod aggregate;
 mod aggregate_distinct;
+mod alter;
 mod arith;
 mod btree;
 mod cast;
