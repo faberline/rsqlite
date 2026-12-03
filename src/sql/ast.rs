@@ -75,6 +75,12 @@ pub enum Expr {
         value: Box<Expr>,
         list: Vec<Expr>,
     },
+    /// `value [NOT] IN (SELECT ...)`.
+    InSelect {
+        negated: bool,
+        value: Box<Expr>,
+        select: Box<Select>,
+    },
     /// `CASE [base] WHEN when THEN then ... [ELSE otherwise] END`. A branch
     /// is `(when, then)`.
     Case {

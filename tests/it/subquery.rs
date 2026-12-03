@@ -150,3 +150,88 @@ fn a_subquery_in_insert_select() {
     twins.compare(&["e"]);
     check(&twins.ours);
 }
+
+#[test]
+fn in_and_not_in_a_subquery() {
+    let twins = Twins::new("subquery-in", SETUP);
+    same(
+        &twins.ours,
+        &[
+            "SELECT id FROM t WHERE a IN (SELECT a FROM t WHERE id > 2) ORDER BY id",
+            "SELECT id FROM t WHERE a NOT IN (SELECT a FROM t WHERE id > 2) ORDER BY id",
+            "SELECT id FROM t WHERE a IN (SELECT a FROM t WHERE a > 100) ORDER BY id",
+            "SELECT id FROM t WHERE a NOT IN (SELECT a FROM t WHERE a > 100) ORDER BY id",
+            "SELECT id, a IN (SELECT a FROM t WHERE id > 2) FROM t ORDER BY id",
+            "SELECT 10 IN (SELECT a FROM t), 1 IN (SELECT a FROM t), 10 NOT IN (SELECT a FROM t)",
+            "SELECT id FROM t WHERE a IN (SELECT a FROM t WHERE id IN (SELECT id FROM t WHERE b IS NULL)) ORDER BY id",
+            "SELECT CASE WHEN 20 IN (SELECT a FROM t) THEN 'in' ELSE 'out' END",
+            "SELECT count(*) FROM t WHERE id IN (SELECT id FROM t) GROUP BY a IN (SELECT 20)",
+            "SELECT abs(2 IN (SELECT 2))",
+            "SELECT (SELECT max(a) FROM t) IN (SELECT a FROM t)",
+        ],
+    );
+    check(&twins.ours);
+}
+
+#[test]
+fn in_a_subquery_with_null() {
+    let twins = Twins::new("subquery-in-null", SETUP);
+    same(
+        &twins.ours,
+        &[
+            "SELECT 'x' IN (SELECT b FROM t), 'q' IN (SELECT b FROM t)",
+            "SELECT 'x' NOT IN (SELECT b FROM t), 'q' NOT IN (SELECT b FROM t)",
+            "SELECT NULL IN (SELECT a FROM t), NULL NOT IN (SELECT a FROM t)",
+            "SELECT NULL IN (SELECT n FROM e), NULL NOT IN (SELECT n FROM e)",
+            "SELECT 1 IN (SELECT n FROM e), 1 NOT IN (SELECT n FROM e)",
+            "SELECT id FROM t WHERE b NOT IN (SELECT b FROM t WHERE id < 3) ORDER BY id",
+            "SELECT id FROM t WHERE b IN (SELECT b FROM t WHERE id < 3) ORDER BY id",
+        ],
+    );
+    check(&twins.ours);
+}
+
+#[test]
+fn in_a_subquery_with_order_by_and_limit() {
+    let twins = Twins::new("subquery-in-limit", SETUP);
+    same(
+        &twins.ours,
+        &[
+            "SELECT id FROM t WHERE a IN (SELECT a FROM t ORDER BY a DESC LIMIT 1) ORDER BY id",
+            "SELECT id FROM t WHERE a IN (SELECT a FROM t ORDER BY id LIMIT 2 OFFSET 1) ORDER BY id",
+            "SELECT id FROM t WHERE a NOT IN (SELECT a FROM t ORDER BY a LIMIT 1) ORDER BY id",
+            "SELECT id FROM t WHERE id IN (SELECT DISTINCT a / 10 FROM t) ORDER BY id",
+        ],
+    );
+    check(&twins.ours);
+}
+
+#[test]
+fn in_a_subquery_with_two_columns_is_an_error() {
+    let twins = Twins::new("subquery-in-two-columns", SETUP);
+    same_error(&twins.ours, "SELECT 1 IN (SELECT a, b FROM t)");
+    same_error(&twins.ours, "SELECT id FROM t WHERE a IN (SELECT * FROM t)");
+    same_error(&twins.ours, "SELECT 1 NOT IN (SELECT 1, 2)");
+    check(&twins.ours);
+}
+
+#[test]
+fn in_a_correlated_subquery_is_unsupported() {
+    let twins = Twins::new("subquery-in-correlated", SETUP);
+    let error = rsqlite_rows(
+        &twins.ours,
+        "SELECT id FROM t WHERE a IN (SELECT n FROM e WHERE n = a)",
+    )
+    .unwrap_err();
+    assert_eq!(error, "unsupported: a correlated subquery");
+    same_error(&twins.ours, "SELECT 1 IN (SELECT zzz FROM e)");
+    check(&twins.ours);
+}
+
+#[test]
+fn in_a_subquery_in_insert_select() {
+    let twins = Twins::new("subquery-in-insert-select", SETUP);
+    assert!(twins.step("INSERT INTO e SELECT a FROM t WHERE a IN (SELECT a FROM t WHERE id > 2)"));
+    twins.compare(&["e"]);
+    check(&twins.ours);
+}

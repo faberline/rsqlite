@@ -137,10 +137,19 @@ impl Parser<'_> {
         })
     }
 
-    /// The list of `value [NOT] IN (list)`. A subquery is unsupported.
+    /// The list or the subquery of `value [NOT] IN (...)`. `WITH` and `VALUES` are unsupported.
     fn in_list(&mut self, value: Expr, negated: bool) -> Result<Expr> {
         self.expect_symbol("(")?;
-        self.reject(&["SELECT", "WITH", "VALUES"], "a subquery")?;
+        if self.keyword("SELECT") {
+            let select = self.select()?;
+            self.expect_symbol(")")?;
+            return Ok(Expr::InSelect {
+                negated,
+                value: Box::new(value),
+                select: Box::new(select),
+            });
+        }
+        self.reject(&["WITH", "VALUES"], "a subquery")?;
         let mut list = Vec::new();
         if !self.symbol(")") {
             loop {

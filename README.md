@@ -102,6 +102,13 @@ A statement text can have more than one statement, with `;` between them.
     a column of the outer query) gives the error `unsupported: a correlated subquery`.
     A subquery in `INSERT ... VALUES`, `UPDATE`, `DELETE` and `CHECK` gives the
     error "unsupported".
+  - `value [NOT] IN (SELECT ...)` in the same places. The inner query has one
+    column and runs once. Its rows are the list of the `IN`, so a NULL in the
+    result and a NULL value follow the rules of `IN (list)`. An inner query with
+    no row gives 0 for `IN` and 1 for `NOT IN`. An inner query with more than
+    one column gives the error `sub-select returns 2 columns - expected 1`. A
+    correlated inner query gives `unsupported: a correlated subquery`. `WITH`
+    and `VALUES` inside the parentheses give the error "unsupported".
   - Another name for the one table in `FROM`: `FROM t AS x` or `FROM t x`.
     The qualifier of a column is then `x`, and `t.a` is an error.
   - `WHERE` with `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NOT`,
@@ -116,7 +123,7 @@ A statement text can have more than one statement, with `;` between them.
     expression that is not a constant gives the error "unsupported".
   - `IN` with a list, `BETWEEN` (also with `NOT`) and `CASE` (with and
     without a base expression), in every expression, with the results of the
-    reference version. `IN (SELECT ...)` gives the error "unsupported".
+    reference version.
   - `CAST(expr AS type)` to `TEXT`, `BLOB`, `INTEGER`, `REAL` and `NUMERIC`, in
     every expression. The type name gives its type affinity by the rules of a
     column type (`varchar(10)` is `TEXT`, `DOUBLE PRECISION` is `REAL`); a
@@ -213,7 +220,7 @@ for each line. The number is the issue that adds the feature.
 - `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN`, the schema
   name `temp` before a table name, `AUTOINCREMENT`, `CREATE TEMP TABLE` and
   `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
-- `IN (SELECT ...)`, a subquery in `FROM`, a correlated subquery, `WITH` and
+- A subquery in `FROM`, a correlated subquery, `WITH` and
   `CREATE TABLE ... AS SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
