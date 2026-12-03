@@ -148,9 +148,8 @@ fn a_subquery_and_bad_case_are_errors() {
     let dir = TempDir::new("predicate-errors");
     let db = dir.file("a.db");
     reference::exec(&db, "CREATE TABLE z(a)").unwrap();
-    // The reference accepts `IN (SELECT ...)`; rsqlite says it is unsupported.
-    let error = rsqlite_rows(&db, "SELECT 1 IN (SELECT 1)").expect_err("an error");
-    assert!(error.contains("a subquery"), "{error}");
+    // `IN (SELECT ...)` is supported: the results must equal the reference.
+    assert_eq!(same_all(&db, &["SELECT 1 IN (SELECT 1)".to_string()]), 1);
     for sql in ["SELECT CASE END", "SELECT CASE WHEN 1 END"] {
         assert!(rsqlite_rows(&db, sql).is_err(), "{sql}");
         assert!(reference::query(&db, sql).is_err(), "{sql}");
