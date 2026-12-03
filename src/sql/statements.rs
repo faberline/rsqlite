@@ -215,7 +215,7 @@ impl Parser<'_> {
         if self.at_symbol("(") {
             return Err(unsupported("a subquery in FROM"));
         }
-        let name = self.table_name()?;
+        let (schema, name) = self.table_name()?;
         // `AS` makes the name required; without it, a name that is not a word
         // of the table's end is another name.
         let has_alias = self.keyword("AS") || (self.at_name() && !self.at_any_keyword(&ALIAS_STOP));
@@ -223,7 +223,11 @@ impl Parser<'_> {
             true => Some(self.name()?),
             false => None,
         };
-        Ok(TableRef { name, alias })
+        Ok(TableRef {
+            schema,
+            name,
+            alias,
+        })
     }
 
     fn where_clause(&mut self) -> Result<Option<Expr>> {
@@ -259,7 +263,7 @@ impl Parser<'_> {
     pub(super) fn insert(&mut self) -> Result<Insert> {
         self.reject(&["OR"], "INSERT OR with a conflict action")?;
         self.expect_keyword("INTO")?;
-        let table = self.table_name()?;
+        let (schema, table) = self.table_name()?;
         let mut columns = None;
         if self.symbol("(") {
             let mut names = vec![self.name()?];
@@ -272,6 +276,7 @@ impl Parser<'_> {
         if self.keyword("DEFAULT") {
             self.expect_keyword("VALUES")?;
             return Ok(Insert {
+                schema,
                 table,
                 columns: Some(Vec::new()),
                 source: InsertSource::Values(vec![Vec::new()]),
@@ -280,6 +285,7 @@ impl Parser<'_> {
         if self.keyword("SELECT") {
             let select = self.select()?;
             return Ok(Insert {
+                schema,
                 table,
                 columns,
                 source: InsertSource::Select(Box::new(select)),
@@ -298,6 +304,7 @@ impl Parser<'_> {
             rows.push(row);
             if !self.symbol(",") {
                 return Ok(Insert {
+                    schema,
                     table,
                     columns,
                     source: InsertSource::Values(rows),
@@ -308,9 +315,10 @@ impl Parser<'_> {
 
     pub(super) fn delete(&mut self) -> Result<Delete> {
         self.expect_keyword("FROM")?;
-        let table = self.table_name()?;
+        let (schema, table) = self.table_name()?;
         let where_clause = self.where_clause()?;
         Ok(Delete {
+            schema,
             table,
             where_clause,
         })
@@ -318,7 +326,7 @@ impl Parser<'_> {
 
     pub(super) fn update(&mut self) -> Result<Update> {
         self.reject(&["OR"], "UPDATE OR with a conflict action")?;
-        let table = self.table_name()?;
+        let (schema, table) = self.table_name()?;
         self.expect_keyword("SET")?;
         let mut assignments = Vec::new();
         loop {
@@ -331,6 +339,7 @@ impl Parser<'_> {
         }
         let where_clause = self.where_clause()?;
         Ok(Update {
+            schema,
             table,
             assignments,
             where_clause,

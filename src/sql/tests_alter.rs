@@ -17,6 +17,7 @@ fn syntax(sql: &str) -> String {
 
 fn rename(table: &str, new_name: &str) -> Vec<Statement> {
     vec![Statement::AlterTable(AlterTable {
+        schema: SchemaName::Unspecified,
         table: table.into(),
         action: AlterAction::RenameTo(new_name.into()),
     })]
@@ -36,9 +37,14 @@ fn alter_table_rename_is_parsed() {
         parse("alter table t rename to u;").unwrap(),
         rename("t", "u")
     );
+    // The schema name `main` is kept in the syntax tree.
     assert_eq!(
         parse("ALTER TABLE main.t RENAME TO u").unwrap(),
-        rename("t", "u")
+        vec![Statement::AlterTable(AlterTable {
+            schema: SchemaName::Main,
+            table: "t".into(),
+            action: AlterAction::RenameTo("u".into()),
+        })]
     );
 }
 
@@ -69,6 +75,7 @@ fn add_column(
     unique: bool,
 ) -> Vec<Statement> {
     vec![Statement::AlterTable(AlterTable {
+        schema: SchemaName::Unspecified,
         table: table.into(),
         action: AlterAction::AddColumn(AddColumn {
             column,

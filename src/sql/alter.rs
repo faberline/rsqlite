@@ -4,7 +4,7 @@
 //! [COLUMN] column_def` are parsed. Every other form is "unsupported", and a
 //! statement cut short is a syntax error.
 
-use super::ast::{AddColumn, AlterAction, AlterTable, CreateTable};
+use super::ast::{AddColumn, AlterAction, AlterTable, CreateTable, SchemaName};
 use super::parser::{unsupported, Parser};
 use super::token::{tokenize_statement, Spanned, Token};
 use crate::error::{Error, Result};
@@ -67,9 +67,9 @@ impl Parser<'_> {
     /// The statement after the keyword `ALTER`.
     pub(super) fn alter_table(&mut self) -> Result<AlterTable> {
         self.expect_keyword("TABLE")?;
-        let table = self.table_name()?;
+        let (schema, table) = self.table_name()?;
         if self.keyword("ADD") {
-            return self.add_column(table);
+            return self.add_column(schema, table);
         }
         if self.keyword("RENAME") {
             if self.keyword("TO") {
@@ -79,6 +79,7 @@ impl Parser<'_> {
                     return Err(unsupported("a schema name before a table name"));
                 }
                 return Ok(AlterTable {
+                    schema,
                     table,
                     action: AlterAction::RenameTo(new_name),
                 });
@@ -97,13 +98,14 @@ impl Parser<'_> {
     /// The column definition after `ADD` (the word `COLUMN` is optional).
     /// The definition is parsed as in `CREATE TABLE`; the parts that rsqlite
     /// cannot keep in an added column are "unsupported".
-    fn add_column(&mut self, table: String) -> Result<AlterTable> {
+    fn add_column(&mut self, schema: SchemaName, table: String) -> Result<AlterTable> {
         let _ = self.keyword("COLUMN");
         let start = self.at;
         if self.peek().is_none() {
             return Err(self.syntax_error());
         }
         let mut scratch = CreateTable {
+            schema: SchemaName::Unspecified,
             name: String::new(),
             if_not_exists: false,
             columns: Vec::new(),
@@ -136,6 +138,7 @@ impl Parser<'_> {
         // `column_def` adds exactly one column when it succeeds.
         let column = scratch.columns.remove(0);
         Ok(AlterTable {
+            schema,
             table,
             action: AlterAction::AddColumn(AddColumn {
                 column,

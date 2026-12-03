@@ -9,7 +9,7 @@ use crate::exec::{
     run_drop_table, run_drop_view, run_insert, run_select, run_update, run_vacuum,
     set_journal_mode, wal_checkpoint, QueryResult,
 };
-use crate::sql::{parse_statement_with, Statement};
+use crate::sql::{parse_statement_temp, Statement};
 use crate::storage::{Pager, Storage};
 use crate::value::Value;
 
@@ -60,6 +60,9 @@ impl Database {
     /// reads the mode, or switches it to `wal` or `delete`.
     /// When such a statement gives an error, it changes nothing, and the
     /// statements before it stay.
+    ///
+    /// A statement that names the temp database gives "unsupported" until
+    /// the temp database is done (#171).
     ///
     /// Without `BEGIN`, each statement is one transaction. After `BEGIN`,
     /// the changes are in the database file only after `COMMIT`, and
@@ -119,8 +122,11 @@ impl Database {
     ) -> Result<()> {
         self.pager.refresh()?;
         let mut from = 0;
-        while let Some((statement, next)) = parse_statement_with(sql, from, params)? {
+        while let Some((statement, next, temp)) = parse_statement_temp(sql, from, params)? {
             from = next;
+            if temp {
+                return Err(Error::Unsupported("the temp database".into()));
+            }
             match statement {
                 Statement::Select(select) => each(run_select(&mut self.pager, &select)?),
                 Statement::Compound(compound) => each(run_compound(&mut self.pager, &compound)?),
@@ -283,5 +289,59 @@ mod tests {
         assert_eq!(display_value(&Value::Real(2.0)), "2.0");
         assert_eq!(display_value(&Value::Text("a b".into())), "a b");
         assert_eq!(display_value(&Value::Blob(b"hi".to_vec())), "hi");
+    }
+
+    fn memory() -> Database {
+        Database::from_storage(Box::new(MemStorage::new(Vec::new()))).unwrap()
+    }
+
+    #[test]
+    fn a_statement_that_names_temp_is_unsupported_and_changes_nothing() {
+        let mut db = memory();
+        db.query("CREATE TABLE t(a); INSERT INTO t VALUES (1)")
+            .unwrap();
+        for sql in [
+            "CREATE TEMP TABLE n(a)",
+            "CREATE TEMPORARY TABLE n(a)",
+            "CREATE TABLE temp.n(a)",
+            "SELECT * FROM temp.t",
+            "INSERT INTO temp.t VALUES (2)",
+            "DELETE FROM temp.t",
+            "UPDATE temp.t SET a = 2",
+            "DROP TABLE temp.t",
+            "SELECT * FROM t WHERE EXISTS (SELECT 1 FROM temp.t)",
+        ] {
+            assert_eq!(
+                db.query(sql).unwrap_err().to_string(),
+                "unsupported: the temp database",
+                "{sql}"
+            );
+        }
+        let rows = db.query("SELECT a FROM t").unwrap().rows;
+        assert_eq!(rows, vec![vec![Value::Integer(1)]]);
+        let names = db.query("SELECT name FROM sqlite_schema").unwrap().rows;
+        assert_eq!(names, vec![vec![Value::Text("t".into())]]);
+    }
+
+    #[test]
+    fn the_schema_name_main_still_works() {
+        let mut db = memory();
+        db.query("CREATE TABLE t(a); INSERT INTO main.t VALUES (5)")
+            .unwrap();
+        let rows = db.query("SELECT a FROM main.t").unwrap().rows;
+        assert_eq!(rows, vec![vec![Value::Integer(5)]]);
+        db.query("ALTER TABLE main.t RENAME TO u").unwrap();
+        db.query("DROP TABLE main.u").unwrap();
+    }
+
+    #[test]
+    fn a_parse_error_comes_before_the_temp_error() {
+        let mut db = memory();
+        assert_eq!(
+            db.query("CREATE TEMP TABLE main.t(a)")
+                .unwrap_err()
+                .to_string(),
+            "temporary table name must be unqualified"
+        );
     }
 }

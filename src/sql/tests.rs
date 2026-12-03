@@ -1,5 +1,6 @@
 //! Tests of the parser: the statements and the expressions.
 
+use super::parser::parse_statement_with;
 use super::*;
 use crate::error::Error;
 use crate::value::Value;
@@ -96,6 +97,7 @@ fn a_select_with_every_clause() {
         ],
         from: Some(FromClause {
             first: TableRef {
+                schema: SchemaName::Unspecified,
                 name: "t".into(),
                 alias: None,
             },
@@ -113,6 +115,7 @@ fn a_select_with_every_clause() {
 
 fn table_ref(name: &str, alias: Option<&str>) -> TableRef {
     TableRef {
+        schema: SchemaName::Unspecified,
         name: name.into(),
         alias: alias.map(Into::into),
     }
@@ -599,6 +602,7 @@ fn the_operator_order() {
 fn insert_statements() {
     let got = one("INSERT INTO t (a, \"b c\") VALUES (1, 'x'), (-2, NULL)");
     let want = Insert {
+        schema: SchemaName::Unspecified,
         table: "t".into(),
         columns: Some(vec!["a".into(), "b c".into()]),
         source: InsertSource::Values(vec![
@@ -609,6 +613,7 @@ fn insert_statements() {
     assert_eq!(got, Statement::Insert(want));
     let got = one("insert into t values (1)");
     let want = Insert {
+        schema: SchemaName::Unspecified,
         table: "t".into(),
         columns: None,
         source: InsertSource::Values(vec![vec![int(1)]]),
@@ -616,6 +621,7 @@ fn insert_statements() {
     assert_eq!(got, Statement::Insert(want));
     let got = one("INSERT INTO t DEFAULT VALUES");
     let want = Insert {
+        schema: SchemaName::Unspecified,
         table: "t".into(),
         columns: Some(Vec::new()),
         source: InsertSource::Values(vec![Vec::new()]),
@@ -630,6 +636,7 @@ fn insert_select_statement() {
     };
     let got = one("INSERT INTO t (a) SELECT 1");
     let want = Insert {
+        schema: SchemaName::Unspecified,
         table: "t".into(),
         columns: Some(vec!["a".into()]),
         source: InsertSource::Select(Box::new(sel)),
@@ -652,6 +659,7 @@ fn delete_and_update_statements() {
     assert_eq!(
         one("DELETE FROM t WHERE a > 1"),
         Statement::Delete(Delete {
+            schema: SchemaName::Unspecified,
             table: "t".into(),
             where_clause: condition()
         })
@@ -659,6 +667,7 @@ fn delete_and_update_statements() {
     assert_eq!(
         one("delete from t"),
         Statement::Delete(Delete {
+            schema: SchemaName::Unspecified,
             table: "t".into(),
             where_clause: None
         })
@@ -666,6 +675,7 @@ fn delete_and_update_statements() {
     assert_eq!(
         one("UPDATE t SET a = 1, b = a WHERE a > 1"),
         Statement::Update(Update {
+            schema: SchemaName::Unspecified,
             table: "t".into(),
             assignments: vec![("a".into(), int(1)), ("b".into(), col("a"))],
             where_clause: condition(),
@@ -1205,11 +1215,11 @@ fn a_table_name_can_start_with_main() {
         ("DROP TABLE main.t", "DROP TABLE t"),
     ];
     for (with_main, plain) in pairs {
-        assert_eq!(
-            parse(with_main).unwrap(),
-            parse(plain).unwrap(),
-            "{with_main}"
-        );
+        // The schema name `main` is kept as `SchemaName::Main`; the rest of
+        // the statement must be the same as without it.
+        let with_main = format!("{:?}", parse(with_main).unwrap())
+            .replace("schema: Main", "schema: Unspecified");
+        assert_eq!(with_main, format!("{:?}", parse(plain).unwrap()), "{plain}");
     }
     // The index keeps its own SQL text, which the reference refuses anyway;
     // the table of the index is `t`.
@@ -1240,15 +1250,113 @@ fn an_unknown_schema_name_is_an_error() {
 }
 
 #[test]
-fn temp_is_unsupported_for_now() {
+fn temp_and_main_give_the_schema() {
+    for (sql, schema) in [
+        ("SELECT * FROM temp.t", SchemaName::Temp),
+        ("SELECT * FROM TEMPORARY.t", SchemaName::Temp),
+        ("SELECT * FROM main.t", SchemaName::Main),
+        ("SELECT * FROM t", SchemaName::Unspecified),
+    ] {
+        let first = select(sql).from.unwrap().first;
+        assert_eq!(first.schema, schema, "{sql}");
+        assert_eq!(first.name, "t", "{sql}");
+    }
+}
+
+#[test]
+fn each_statement_records_the_schema() {
+    match one("INSERT INTO temp.t VALUES (1)") {
+        Statement::Insert(i) => assert_eq!(i.schema, SchemaName::Temp),
+        other => panic!("{other:?}"),
+    }
+    match one("DELETE FROM temp.t") {
+        Statement::Delete(d) => assert_eq!(d.schema, SchemaName::Temp),
+        other => panic!("{other:?}"),
+    }
+    match one("UPDATE temp.t SET a = 1") {
+        Statement::Update(u) => assert_eq!(u.schema, SchemaName::Temp),
+        other => panic!("{other:?}"),
+    }
+    match one("DROP TABLE temp.t") {
+        Statement::DropTable(d) => assert_eq!(d.schema, SchemaName::Temp),
+        other => panic!("{other:?}"),
+    }
+    match one("DROP TABLE main.t") {
+        Statement::DropTable(d) => assert_eq!(d.schema, SchemaName::Main),
+        other => panic!("{other:?}"),
+    }
+    match one("ALTER TABLE temp.t RENAME TO u") {
+        Statement::AlterTable(a) => assert_eq!(a.schema, SchemaName::Temp),
+        other => panic!("{other:?}"),
+    }
+    match one("ALTER TABLE temp.t ADD COLUMN b") {
+        Statement::AlterTable(a) => assert_eq!(a.schema, SchemaName::Temp),
+        other => panic!("{other:?}"),
+    }
+    match one("CREATE INDEX i ON temp.t(a)") {
+        Statement::CreateIndex(c) => assert_eq!(c.schema, SchemaName::Temp),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn create_temp_table_gives_the_temp_schema() {
+    for sql in [
+        "CREATE TEMP TABLE t(a)",
+        "CREATE TEMPORARY TABLE t(a)",
+        "create temp table t(a)",
+        "CREATE TABLE temp.t(a)",
+    ] {
+        match one(sql) {
+            Statement::CreateTable(c) => {
+                assert_eq!(c.schema, SchemaName::Temp, "{sql}");
+                assert_eq!(c.name, "t", "{sql}");
+                assert_eq!(c.sql, "CREATE TABLE t(a)", "{sql}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(parse("CREATE TEMP TABLE temp.t(a)").is_ok());
+    for (sql, schema) in [
+        ("CREATE TABLE t(a)", SchemaName::Unspecified),
+        ("CREATE TABLE main.t(a)", SchemaName::Main),
+    ] {
+        match one(sql) {
+            Statement::CreateTable(c) => assert_eq!(c.schema, schema, "{sql}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_temp_table_cannot_have_the_main_schema() {
     assert_eq!(
-        unsupported("SELECT * FROM temp.t"),
-        "a schema name before a table name"
+        error("CREATE TEMP TABLE main.t(a)").to_string(),
+        "temporary table name must be unqualified"
     );
-    assert_eq!(
-        unsupported("SELECT * FROM TEMPORARY.t"),
-        "a schema name before a table name"
-    );
+}
+
+#[test]
+fn parse_statement_temp_tells_the_temp_database() {
+    for sql in [
+        "SELECT * FROM temp.t",
+        "SELECT 1 WHERE EXISTS (SELECT 1 FROM temporary.t)",
+        "INSERT INTO temp.t VALUES (1)",
+        "CREATE TEMP TABLE t(a)",
+        "CREATE VIEW v AS SELECT * FROM temp.t",
+    ] {
+        let (_, _, temp) = parse_statement_temp(sql, 0, &[]).unwrap().unwrap();
+        assert!(temp, "{sql}");
+    }
+    for sql in [
+        "SELECT * FROM main.t",
+        "SELECT * FROM t",
+        "CREATE TABLE t(a)",
+        "CREATE TABLE main.t(a)",
+    ] {
+        let (_, _, temp) = parse_statement_temp(sql, 0, &[]).unwrap().unwrap();
+        assert!(!temp, "{sql}");
+    }
 }
 
 #[test]
