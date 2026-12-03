@@ -8,7 +8,7 @@ use super::table::Table;
 use crate::btree::{delete_row, insert_row, max_rowid, TableCursor};
 use crate::error::{Error, Result};
 use crate::format::{decode_record, encode_record};
-use crate::schema::read_schema;
+use crate::schema::{read_schema, ObjectKind};
 use crate::sql::{Affinity, Insert, InsertSource};
 use crate::storage::Pager;
 use crate::value::Value;
@@ -234,6 +234,48 @@ fn sequence(pager: &mut Pager, name: &str) -> Result<i64> {
         .iter()
         .find(|(_, values)| values[0] == key)
         .map_or(0, |(_, values)| seq_of(values)))
+}
+
+/// Whether the database has the table `sqlite_sequence`.
+fn has_sequence_table(pager: &mut Pager) -> Result<bool> {
+    Ok(read_schema(pager)?
+        .iter()
+        .any(|e| e.kind == ObjectKind::Table && e.name.eq_ignore_ascii_case("sqlite_sequence")))
+}
+
+/// Delete the row of the table `name` in `sqlite_sequence`, as `DROP TABLE`
+/// does. Nothing happens when the database has no `sqlite_sequence`.
+pub(crate) fn delete_sequence(pager: &mut Pager, name: &str) -> Result<()> {
+    if !has_sequence_table(pager)? {
+        return Ok(());
+    }
+    let (root, rows) = sequence_rows(pager)?;
+    let key = Value::Text(name.to_string());
+    for (rowid, values) in rows {
+        if values[0] == key {
+            delete_row(pager, root, rowid)?;
+        }
+    }
+    Ok(())
+}
+
+/// Give the rows of `sqlite_sequence` that name the table `old` the name
+/// `new`, as `ALTER TABLE ... RENAME TO` does. The rowid and the `seq` stay.
+/// Nothing happens when the database has no `sqlite_sequence`.
+pub(crate) fn rename_sequence(pager: &mut Pager, old: &str, new: &str) -> Result<()> {
+    if !has_sequence_table(pager)? {
+        return Ok(());
+    }
+    let (root, rows) = sequence_rows(pager)?;
+    let key = Value::Text(old.to_string());
+    for (rowid, values) in rows {
+        if values[0] == key {
+            let record = encode_record(&[Value::Text(new.to_string()), values[1].clone()]);
+            delete_row(pager, root, rowid)?;
+            insert_row(pager, root, rowid, &record)?;
+        }
+    }
+    Ok(())
 }
 
 /// Set the `seq` of the table `name`: replace its row, or add one.

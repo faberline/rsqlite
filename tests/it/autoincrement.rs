@@ -2,7 +2,8 @@
 
 use crate::differential::{same, same_error};
 use crate::reference;
-use crate::write::{check, run, Twins};
+use crate::write::{check, Twins};
+use rsqlite::{Database, Value};
 
 const SCHEMA_ROWS: &str =
     "SELECT rowid, type, name, tbl_name, rootpage, sql FROM sqlite_schema ORDER BY rowid";
@@ -153,14 +154,72 @@ fn a_seq_that_is_not_an_integer_counts_as_zero() {
 }
 
 #[test]
-fn drop_table_of_an_autoincrement_table_is_unsupported() {
+fn drop_table_of_an_autoincrement_table_works() {
     let twins = Twins::new(
         "ai-drop",
-        "CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT, b); INSERT INTO t(b) VALUES ('x'), ('y'), ('z')",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT, b); CREATE TABLE keep(x); INSERT INTO t(b) VALUES ('x'), ('y'); INSERT INTO keep VALUES (1)",
     );
-    let error = run(&twins.ours, "DROP TABLE t").unwrap_err();
-    assert!(error.to_string().starts_with("unsupported"), "{error}");
-    same(&twins.ours, &["SELECT a, b FROM t ORDER BY a"]);
+    assert!(twins.step("DROP TABLE t"));
+    // The row of `t` goes; `sqlite_sequence` stays, also when it is empty.
+    same(
+        &twins.ours,
+        &[
+            "SELECT name, seq FROM sqlite_sequence",
+            "SELECT count(*) FROM sqlite_schema WHERE name = 'sqlite_sequence'",
+        ],
+    );
+    twins.compare(&["keep", "sqlite_sequence"]);
+}
+
+#[test]
+fn drop_and_create_again_starts_at_one() {
+    let twins = Twins::new(
+        "ai-drop-again",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT, b); INSERT INTO t(b) VALUES ('x'), ('y')",
+    );
+    assert!(twins.step("DROP TABLE t"));
+    assert!(twins.step("CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT, b)"));
+    assert!(twins.step("INSERT INTO t(b) VALUES ('n')"));
+    same(
+        &twins.ours,
+        &["SELECT a FROM t", "SELECT name, seq FROM sqlite_sequence"],
+    );
+    let mut db = Database::open(&twins.ours).unwrap();
+    let rows = db.query("SELECT a FROM t").unwrap().rows;
+    assert_eq!(rows, vec![vec![Value::Integer(1)]]);
+    drop(db);
+    twins.compare(&["t", "sqlite_sequence"]);
+}
+
+#[test]
+fn drop_matches_the_table_name_without_case() {
+    let twins = Twins::new(
+        "ai-drop-case",
+        "CREATE TABLE Tt(a INTEGER PRIMARY KEY AUTOINCREMENT, b); INSERT INTO Tt(b) VALUES (1)",
+    );
+    assert!(twins.step("DROP TABLE tT"));
+    twins.compare(&["sqlite_sequence"]);
+}
+
+#[test]
+fn drop_with_two_autoincrement_tables_keeps_the_other_row() {
+    let twins = Twins::new(
+        "ai-drop-two",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT, b); CREATE TABLE u(a INTEGER PRIMARY KEY AUTOINCREMENT, b); INSERT INTO t(b) VALUES (1); INSERT INTO u(b) VALUES (2), (3)",
+    );
+    assert!(twins.step("DROP TABLE t"));
+    same(&twins.ours, &["SELECT name, seq FROM sqlite_sequence"]);
+    twins.compare(&["u", "sqlite_sequence"]);
+}
+
+#[test]
+fn dropping_the_sequence_table_fails_like_the_reference() {
+    let twins = Twins::new(
+        "ai-drop-sequence",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT, b); INSERT INTO t(b) VALUES ('x')",
+    );
+    same_error(&twins.ours, "DROP TABLE sqlite_sequence");
+    same(&twins.ours, &["SELECT name, seq FROM sqlite_sequence"]);
     check(&twins.ours);
 }
 

@@ -169,8 +169,9 @@ A statement text can have more than one statement, with `;` between them.
 - `DROP TABLE [IF EXISTS] name`: the pages of the table and of its indexes go to
   the free list, and the schema rows of the table, its indexes and its triggers
   are removed. `DROP TABLE` of a view, of `sqlite_schema` and of a name that
-  starts with `sqlite_` gives the error of the reference version. A table with
-  `AUTOINCREMENT` gives "unsupported" ([#159](https://github.com/faberline/rsqlite/issues/159)).
+  starts with `sqlite_` gives the error of the reference version. The row of
+  an `AUTOINCREMENT` table in `sqlite_sequence` is deleted; `sqlite_sequence`
+  stays, also when it is empty.
 - `CREATE VIEW [IF NOT EXISTS] name [(columns)] AS SELECT ...` and
   `DROP VIEW [IF EXISTS] name`. A `SELECT` reads a view as a table, also a view
   over a view; the view runs when it is read. `INSERT`, `UPDATE` and `DELETE`
@@ -178,9 +179,9 @@ A statement text can have more than one statement, with `;` between them.
   column has no type affinity in rsqlite. `CREATE TEMP VIEW` is not supported.
 - `ALTER TABLE name RENAME TO new_name`: the schema rows of the table and of
   its indexes get the new name, and the SQL text of each one names the new
-  name. The errors are the errors of the reference version. A database with
-  a view, a trigger or `AUTOINCREMENT` gives "unsupported" (see "Known
-  differences").
+  name. The row of an `AUTOINCREMENT` table in `sqlite_sequence` gets the new
+  name too. The errors are the errors of the reference version. A database
+  with a view or a trigger gives "unsupported" (see "Known differences").
 - `ALTER TABLE name ADD [COLUMN] column_def`: the new column goes at the end
   of the table. The old rows are not rewritten: a missing value is the default
   of the column. The errors are the errors of the reference version, for
@@ -226,9 +227,7 @@ for each line. The number is the issue that adds the feature.
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
 - `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN`, the schema
   name `temp` before a table name, `CREATE TEMP TABLE` and
-  `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)). `DROP TABLE`
-  and `ALTER TABLE ... RENAME TO` of an `AUTOINCREMENT` table are not done yet
-  ([#159](https://github.com/faberline/rsqlite/issues/159)).
+  `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
 - A subquery in `FROM`, a correlated subquery, `WITH` and
   `CREATE TABLE ... AS SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
@@ -301,11 +300,7 @@ These are the differences in the features that `rsqlite` has.
 - **`ALTER TABLE ... RENAME TO`.** It rewrites the names of the table in the
   SQL text of the table and of its indexes, but not a `REFERENCES` clause of
   another table. It gives the error "unsupported" in a database that has a
-  view, a trigger or `AUTOINCREMENT`, because it does not rewrite a view or a
-  trigger and does not move the sequence of an `AUTOINCREMENT` table. Only
-  `DROP TABLE` and `ALTER TABLE ... RENAME TO` of an `AUTOINCREMENT` table are
-  not done yet ([#159](https://github.com/faberline/rsqlite/issues/159)): both
-  give the error "unsupported".
+  view or a trigger, because it does not rewrite a view or a trigger.
 - **Foreign keys.** `rsqlite` keeps a `REFERENCES` clause in the schema and
   does not enforce it. The reference version enforces it only after
   `PRAGMA foreign_keys = ON`.
