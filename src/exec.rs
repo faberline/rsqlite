@@ -40,6 +40,8 @@ mod tests_drop;
 #[cfg(test)]
 mod tests_index;
 #[cfg(test)]
+mod tests_insert_select;
+#[cfg(test)]
 mod tests_lookup;
 #[cfg(test)]
 mod tests_view;

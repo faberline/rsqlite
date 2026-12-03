@@ -31,7 +31,7 @@ pub use schema::{find_table, read_schema, ObjectKind, SchemaEntry, SCHEMA_ROOT_P
 pub use sql::{
     parse, parse_statement, AddColumn, Affinity, AggregateFunc, AlterAction, AlterTable, BinaryOp,
     Check, ColumnDef, ColumnDefault, CompareOp, CreateTable, Delete, Expr, FromClause, Insert,
-    Join, JoinKind, OrderTerm, ResultColumn, Select, Statement, TableRef, Update,
+    InsertSource, Join, JoinKind, OrderTerm, ResultColumn, Select, Statement, TableRef, Update,
 };
 pub use storage::{FileStorage, MemStorage, Pager, Storage};
 pub use value::Value;
