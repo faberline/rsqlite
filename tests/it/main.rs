@@ -21,6 +21,7 @@ mod group_by;
 mod harness;
 mod index;
 mod index_merge;
+mod insert_select;
 mod join;
 mod journal;
 mod mvp;
