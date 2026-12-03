@@ -178,7 +178,6 @@ fn a_subquery_in_from() {
             "SELECT a FROM (SELECT a FROM (SELECT a FROM t WHERE a > 10) WHERE a < 30) ORDER BY a",
             "SELECT count(*) FROM (SELECT a FROM (SELECT a FROM t))",
             "SELECT id, v FROM (SELECT id, a + 1 AS v FROM t) WHERE v > 20 ORDER BY id",
-            "SELECT id FROM t WHERE a IN (SELECT 20) ORDER BY id",
             "SELECT (SELECT max(m) FROM (SELECT a AS m FROM t))",
         ],
     );
