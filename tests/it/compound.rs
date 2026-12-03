@@ -140,6 +140,23 @@ fn an_order_by_that_matches_no_column_is_an_error() {
 }
 
 #[test]
+fn order_by_looks_up_a_name_in_each_part() {
+    // A name is looked up in each part, from the left: an alias, a column name
+    // and a qualified column name all sort the whole result.
+    let dir = TempDir::new("compound-order-parts");
+    let db = compound_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT x AS k FROM a UNION SELECT z FROM c ORDER BY z",
+            "SELECT x AS k FROM a UNION SELECT z FROM c ORDER BY x",
+            "SELECT x FROM a UNION SELECT z FROM c ORDER BY a.x",
+        ],
+    );
+    same_error(&db, "SELECT x FROM a UNION SELECT z FROM c ORDER BY x+0");
+}
+
+#[test]
 fn integrity_check_is_ok_after_compound_queries() {
     let dir = TempDir::new("compound-integrity");
     let db = compound_db(&dir);

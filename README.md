@@ -81,8 +81,9 @@ A statement text can have more than one statement, with `;` between them.
     select that is not an aggregate it gives the error
     `HAVING clause on a non-aggregate query`.
   - Compound `SELECT`: `UNION`, `UNION ALL`, `INTERSECT` and `EXCEPT`, left to
-    right, with one `ORDER BY` (a position or a name of a result column of
-    the first `SELECT`) and one `LIMIT` and `OFFSET` for the whole result.
+    right, with one `ORDER BY` (a position, or a name that is looked up in each
+    part from the left: a result name or a column of the part) and one `LIMIT`
+    and `OFFSET` for the whole result.
     The column names are those of the first `SELECT`; the parts must have the
     same number of columns. Without `ORDER BY`, the row order of `UNION`,
     `INTERSECT` and `EXCEPT` can differ from the reference program.

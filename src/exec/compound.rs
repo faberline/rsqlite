@@ -5,15 +5,19 @@
 use super::compare::compare_values;
 use super::select::{ordinal, run_select, same_row, QueryResult};
 use crate::error::{Error, Result};
-use crate::sql::{Compound, Expr, OrderTerm, SetOp};
+use crate::sql::{Compound, Expr, OrderTerm, ResultColumn, Select, SetOp};
 use crate::storage::Pager;
 use crate::value::Value;
 use std::cmp::Ordering;
+
+/// One part of a compound `SELECT`, with the names of its result columns.
+type Part<'a> = (&'a Select, Vec<String>);
 
 /// Run a compound `SELECT`.
 pub(crate) fn run_compound(pager: &mut Pager, compound: &Compound) -> Result<QueryResult> {
     // The column names are the names of the first `SELECT`.
     let mut result = run_select(pager, &compound.first)?;
+    let mut parts: Vec<Part> = vec![(&compound.first, result.columns.clone())];
     for (op, select) in &compound.rest {
         let right = run_select(pager, select)?;
         if right.columns.len() != result.columns.len() {
@@ -22,9 +26,10 @@ pub(crate) fn run_compound(pager: &mut Pager, compound: &Compound) -> Result<Que
                 op.name()
             )));
         }
+        parts.push((select, right.columns.clone()));
         result.rows = combine(*op, result.rows, right.rows);
     }
-    let keys = sort_keys(&compound.order_by, &result.columns)?;
+    let keys = sort_keys(&compound.order_by, &parts)?;
     result.rows.sort_by(|left, right| {
         keys.iter()
             .map(|&(index, descending)| match descending {
@@ -77,10 +82,10 @@ fn distinct(rows: impl Iterator<Item = Vec<Value>>) -> Vec<Vec<Value>> {
 }
 
 /// The result column that each term of `ORDER BY` sorts by, and whether it
-/// is descending. A term is a position of a result column, or the name of
-/// one: the names of the first `SELECT`.
-fn sort_keys(order_by: &[OrderTerm], columns: &[String]) -> Result<Vec<(usize, bool)>> {
-    let count = columns.len();
+/// is descending. A term is a position of a result column, or a name. A name
+/// is looked up in each part, from the left (see `find_column`).
+fn sort_keys(order_by: &[OrderTerm], parts: &[Part]) -> Result<Vec<(usize, bool)>> {
+    let count = parts.first().map_or(0, |(_, names)| names.len());
     order_by
         .iter()
         .enumerate()
@@ -95,15 +100,72 @@ fn sort_keys(order_by: &[OrderTerm], columns: &[String]) -> Result<Vec<(usize, b
                         )))
                     }
                 },
-                Expr::Column { table: None, name } => columns
-                    .iter()
-                    .position(|column| column.eq_ignore_ascii_case(name))
-                    .ok_or_else(|| no_column(position))?,
+                Expr::Column { table, name } => {
+                    find_column(parts, table.as_deref(), name).ok_or_else(|| no_column(position))?
+                }
                 _ => return Err(no_column(position)),
             };
             Ok((index, term.descending))
         })
         .collect()
+}
+
+/// The first part, from the left, that has a result column for the name
+/// `table.name`, and the position of that column in the result. In a part,
+/// the column is the first one that is named `name` (only for a name without
+/// a table) or whose expression is the column `name`.
+fn find_column(parts: &[Part], table: Option<&str>, name: &str) -> Option<usize> {
+    parts.iter().find_map(|(select, names)| {
+        names.iter().enumerate().position(|(index, column)| {
+            (table.is_none() && column.eq_ignore_ascii_case(name))
+                || has_column_expression(select, index, table, name)
+        })
+    })
+}
+
+/// Whether the result column `index` of `select` is the column `name` of
+/// `table`. A `*` in the part gives no such column, because its columns do
+/// not have the positions of the expressions.
+fn has_column_expression(select: &Select, index: usize, table: Option<&str>, name: &str) -> bool {
+    if select
+        .columns
+        .iter()
+        .any(|column| matches!(column, ResultColumn::Star))
+    {
+        return false;
+    }
+    match select.columns.get(index) {
+        Some(ResultColumn::Expr {
+            expr:
+                Expr::Column {
+                    table: column_table,
+                    name: column_name,
+                },
+            ..
+        }) => {
+            column_name.eq_ignore_ascii_case(name)
+                && table.is_none_or(|table| match column_table {
+                    Some(qualifier) => qualifier.eq_ignore_ascii_case(table),
+                    None => from_has_table(select, table),
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Whether the `FROM` of `select` has a table named `table` or with that alias.
+fn from_has_table(select: &Select, table: &str) -> bool {
+    select.from.as_ref().is_some_and(|from| {
+        std::iter::once(&from.first)
+            .chain(from.joins.iter().map(|join| &join.table))
+            .any(|found| {
+                found.name.eq_ignore_ascii_case(table)
+                    || found
+                        .alias
+                        .as_deref()
+                        .is_some_and(|alias| alias.eq_ignore_ascii_case(table))
+            })
+    })
 }
 
 fn no_column(position: usize) -> Error {
