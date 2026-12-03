@@ -215,7 +215,8 @@ fn expand_aliases(expr: &Expr, select: &Select, tables: &[Table]) -> Expr {
         | Expr::Column { .. }
         | Expr::Aggregate { .. }
         | Expr::Subquery(_)
-        | Expr::Exists(_) => expr.clone(),
+        | Expr::Exists(_)
+        | Expr::InSelect { .. } => expr.clone(),
     }
 }
 

@@ -122,7 +122,7 @@ pub(crate) fn bind_with(
         Expr::Literal(value) => Bound::Literal(value.clone()),
         // A `SELECT` replaces its subqueries before it binds, so only the
         // statements without that step reach this arm.
-        Expr::Subquery(_) | Expr::Exists(_) => {
+        Expr::Subquery(_) | Expr::Exists(_) | Expr::InSelect { .. } => {
             return Err(Error::Unsupported("a subquery in this place".to_string()))
         }
         Expr::Function { name, args } => Bound::Function(

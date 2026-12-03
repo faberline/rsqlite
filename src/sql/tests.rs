@@ -1040,7 +1040,6 @@ fn bad_case_and_in_are_syntax_errors() {
     ] {
         assert!(matches!(error(sql), Error::Syntax(_)), "{sql}");
     }
-    assert_eq!(unsupported("SELECT 1 IN (SELECT 1)"), "a subquery");
     assert_eq!(
         unsupported("SELECT 1 IN (WITH x AS (SELECT 1) SELECT 1)"),
         "a subquery"
@@ -1461,6 +1460,20 @@ fn subquery_expressions() {
         expr,
         Expr::Binary(BinaryOp::Add, left, _) if matches!(**left, Expr::Subquery(_))
     ));
+}
+
+#[test]
+fn in_select_parses() {
+    for (sql, negated) in [
+        ("a IN (SELECT 1)", false),
+        ("a NOT IN (SELECT b FROM t ORDER BY b LIMIT 2)", true),
+    ] {
+        assert!(
+            matches!(expr(sql), Expr::InSelect { negated: n, .. } if n == negated),
+            "{sql}"
+        );
+    }
+    assert_eq!(unsupported("SELECT 1 IN (VALUES (1))"), "a subquery");
 }
 
 #[test]

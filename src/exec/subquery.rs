@@ -92,6 +92,29 @@ fn resolve_expr(
             let found = !run_inner(pager, inner, tables, stack)?.rows.is_empty();
             Expr::Literal(Value::Integer(i64::from(found)))
         }
+        Expr::InSelect {
+            negated,
+            value,
+            select,
+        } => {
+            let result = run_inner(pager, select, tables, stack)?;
+            if result.columns.len() != 1 {
+                return Err(Error::Sql(format!(
+                    "sub-select returns {} columns - expected 1",
+                    result.columns.len()
+                )));
+            }
+            let list = result
+                .rows
+                .into_iter()
+                .map(|row| Expr::Literal(row.into_iter().next().unwrap_or(Value::Null)))
+                .collect();
+            Expr::InList {
+                negated: *negated,
+                value: boxed(pager, value, tables, stack)?,
+                list,
+            }
+        }
         Expr::Literal(_) | Expr::Column { .. } => expr.clone(),
         Expr::Compare(op, left, right) => Expr::Compare(
             *op,
@@ -355,6 +378,53 @@ mod tests {
             sql_error(&mut db, "SELECT (SELECT b FROM u WHERE b = zzz) FROM t"),
             "no such column: zzz"
         );
+    }
+
+    #[test]
+    fn in_select_is_a_list_of_the_inner_rows() {
+        let mut db = database(
+            "CREATE TABLE t(a); INSERT INTO t VALUES (1), (2), (NULL); CREATE TABLE e(n);",
+        );
+        let one = |db: &mut Database, sql: &str| db.query(sql).unwrap().rows;
+        assert_eq!(
+            one(
+                &mut db,
+                "SELECT 2 IN (SELECT a FROM t), 2 NOT IN (SELECT a FROM t)"
+            ),
+            vec![vec![Value::Integer(1), Value::Integer(0)]]
+        );
+        assert_eq!(
+            one(
+                &mut db,
+                "SELECT 5 IN (SELECT a FROM t), 5 NOT IN (SELECT a FROM t)"
+            ),
+            vec![vec![Value::Null, Value::Null]]
+        );
+        assert_eq!(
+            one(
+                &mut db,
+                "SELECT NULL IN (SELECT n FROM e), NULL NOT IN (SELECT n FROM e)"
+            ),
+            vec![vec![Value::Integer(0), Value::Integer(1)]]
+        );
+        assert_eq!(
+            one(
+                &mut db,
+                "SELECT a FROM t WHERE a IN (SELECT a FROM t ORDER BY a DESC LIMIT 1)"
+            ),
+            vec![vec![Value::Integer(2)]]
+        );
+        assert_eq!(
+            sql_error(&mut db, "SELECT 1 IN (SELECT 1, 2)"),
+            "sub-select returns 2 columns - expected 1"
+        );
+        let error = db
+            .query("SELECT 1 IN (SELECT n FROM e WHERE n = a) FROM t")
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Unsupported(ref message) if message == "a correlated subquery"
+        ));
     }
 
     #[test]
