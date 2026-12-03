@@ -11,6 +11,7 @@ mod cast;
 mod change;
 mod check_default;
 mod cli;
+mod compound;
 mod delete_merge;
 mod differential;
 mod distinct;

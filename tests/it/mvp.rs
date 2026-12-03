@@ -225,7 +225,6 @@ fn each_unsupported_statement_says_so() {
         "CREATE TABLE n(a DEFAULT ?)",
         "SELECT (SELECT 1)",
         "SELECT * FROM (SELECT 1)",
-        "SELECT 1 UNION SELECT 2",
         "SELECT * FROM temp.users",
         "CREATE TABLE n AS SELECT 1",
         "CREATE TEMP TABLE n(a)",
