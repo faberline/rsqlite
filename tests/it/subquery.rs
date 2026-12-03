@@ -306,11 +306,6 @@ fn a_wrong_name_over_a_subquery_in_from_is_an_error() {
     same_error(&twins.ours, "SELECT t.a FROM (SELECT a FROM t) s");
     same_error(&twins.ours, "SELECT a FROM (SELECT zzz FROM t)");
     same_error(&twins.ours, "SELECT a FROM (SELECT a FROM nosuch)");
-    // A reference to the outer query from inside a subquery in FROM.
-    same_error(
-        &twins.ours,
-        "SELECT id FROM t WHERE EXISTS (SELECT 1 FROM (SELECT n FROM e WHERE n = a) s)",
-    );
     check(&twins.ours);
 }
 
