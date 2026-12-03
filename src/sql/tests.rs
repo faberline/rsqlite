@@ -1346,3 +1346,58 @@ fn a_schema_name_before_a_view_name_is_unsupported() {
         }
     }
 }
+
+fn compound(sql: &str) -> Compound {
+    match one(sql) {
+        Statement::Compound(compound) => compound,
+        other => panic!("not a compound SELECT: {other:?}"),
+    }
+}
+
+#[test]
+fn a_compound_select_keeps_one_order_and_limit_for_the_whole_result() {
+    let got = compound(
+        "SELECT a FROM t UNION SELECT b FROM u UNION ALL SELECT 3 \
+         INTERSECT SELECT 4 EXCEPT SELECT 5 ORDER BY 1 DESC LIMIT 2 OFFSET 1",
+    );
+    let ops: Vec<SetOp> = got.rest.iter().map(|(op, _)| *op).collect();
+    assert_eq!(
+        ops,
+        [
+            SetOp::Union,
+            SetOp::UnionAll,
+            SetOp::Intersect,
+            SetOp::Except
+        ]
+    );
+    assert_eq!(got.order_by.len(), 1);
+    assert!(got.order_by[0].descending);
+    assert_eq!(got.limit, Some(2));
+    assert_eq!(got.offset, 1);
+    assert!(got.first.order_by.is_empty());
+    assert_eq!(got.first.limit, None);
+    assert_eq!(got.first.offset, 0);
+    assert!(got
+        .rest
+        .iter()
+        .all(|(_, s)| s.order_by.is_empty() && s.limit.is_none()));
+}
+
+#[test]
+fn a_select_without_an_operator_is_still_a_select() {
+    let got = select("SELECT 1 ORDER BY 1 LIMIT 3");
+    assert_eq!(got.order_by.len(), 1);
+    assert_eq!(got.limit, Some(3));
+}
+
+#[test]
+fn a_table_before_union_is_not_given_an_alias() {
+    let got = compound("SELECT * FROM t UNION SELECT * FROM u");
+    assert_eq!(got.first.from.unwrap().first.alias, None);
+}
+
+#[test]
+fn a_compound_select_needs_a_select_after_its_operator() {
+    assert!(parse("SELECT 1 UNION").is_err());
+    assert!(parse("SELECT 1 UNION ALL VALUES (1)").is_err());
+}

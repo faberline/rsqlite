@@ -6,6 +6,7 @@ use crate::value::Value;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Statement {
     Select(Select),
+    Compound(Compound),
     CreateTable(CreateTable),
     CreateIndex(CreateIndex),
     DropIndex(DropIndex),
@@ -215,6 +216,43 @@ pub struct Select {
     pub group_by: Vec<Expr>,
     /// The condition of `HAVING`. `None` when the SQL gives none.
     pub having: Option<Expr>,
+    pub order_by: Vec<OrderTerm>,
+    /// The value of `LIMIT`. A negative value means no limit.
+    pub limit: Option<i64>,
+    /// The value of `OFFSET`. 0 when the SQL gives none.
+    pub offset: i64,
+}
+
+/// The operator between two parts of a compound `SELECT`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetOp {
+    Union,
+    UnionAll,
+    Intersect,
+    Except,
+}
+
+impl SetOp {
+    /// The SQL name of the operator, as the error text names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            SetOp::Union => "UNION",
+            SetOp::UnionAll => "UNION ALL",
+            SetOp::Intersect => "INTERSECT",
+            SetOp::Except => "EXCEPT",
+        }
+    }
+}
+
+/// A compound `SELECT`: `first`, then each select of `rest` after its
+/// operator. One `ORDER BY` and one `LIMIT` apply to the whole result.
+///
+/// The selects of `first` and `rest` have no `ORDER BY`, no `LIMIT` and an
+/// offset of 0: those belong to the whole result. `rest` is never empty.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Compound {
+    pub first: Select,
+    pub rest: Vec<(SetOp, Select)>,
     pub order_by: Vec<OrderTerm>,
     /// The value of `LIMIT`. A negative value means no limit.
     pub limit: Option<i64>,
