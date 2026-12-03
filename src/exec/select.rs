@@ -211,7 +211,11 @@ fn expand_aliases(expr: &Expr, select: &Select, tables: &[Table]) -> Expr {
                 .map(|arg| expand_aliases(arg, select, tables))
                 .collect(),
         },
-        Expr::Literal(_) | Expr::Column { .. } | Expr::Aggregate { .. } => expr.clone(),
+        Expr::Literal(_)
+        | Expr::Column { .. }
+        | Expr::Aggregate { .. }
+        | Expr::Subquery(_)
+        | Expr::Exists(_) => expr.clone(),
     }
 }
 
@@ -597,6 +601,8 @@ pub(super) fn run_select_in(
     select: &Select,
     stack: &mut Vec<String>,
 ) -> Result<QueryResult> {
+    let resolved = super::subquery::resolve_subqueries(pager, select, stack)?;
+    let select = &resolved;
     let mut tables = Vec::new();
     // For each source: the rows of a view, which a table reads from its pages.
     let mut view_sources: Vec<Option<Rows>> = Vec::new();

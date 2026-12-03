@@ -91,6 +91,16 @@ A statement text can have more than one statement, with `;` between them.
     `INTERSECT` and `EXCEPT` remove duplicate rows, with NULL equal to NULL.
     Without `ORDER BY` the rows of these operators can come in another order
     than in the reference version.
+  - Scalar subqueries `(SELECT ...)` and `[NOT] EXISTS (SELECT ...)` in every
+    expression of a `SELECT`: result columns, `WHERE`, `ON`, `GROUP BY`,
+    `HAVING`, `ORDER BY`, `CASE` and function arguments, also inside another
+    subquery. The inner query runs once. The value is the first column of the
+    first row, or NULL for no row; `EXISTS` gives 1 or 0. An inner query with
+    more than one column gives the error `sub-select returns 2 columns -
+    expected 1`, or `row value misused` when it is an operand of a comparison.
+    A correlated subquery (it names a column of the outer query) gives the
+    error `unsupported: a correlated subquery`. A subquery in `INSERT`,
+    `UPDATE`, `DELETE` and `CHECK` gives the error `unsupported`.
   - Another name for the one table in `FROM`: `FROM t AS x` or `FROM t x`.
     The qualifier of a column is then `x`, and `t.a` is an error.
   - `WHERE` with `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NOT`,
@@ -196,7 +206,8 @@ for each line. The number is the issue that adds the feature.
 - `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN`, the schema
   name `temp` before a table name, `AUTOINCREMENT`, `CREATE TEMP TABLE` and
   `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
-- Subqueries, `WITH`, `CREATE TABLE ... AS SELECT` and `INSERT ... SELECT`
+- `IN (SELECT ...)`, a subquery in `FROM`, a correlated subquery, `WITH`,
+  `CREATE TABLE ... AS SELECT` and `INSERT ... SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER`,

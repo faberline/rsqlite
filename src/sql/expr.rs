@@ -365,6 +365,11 @@ impl Parser<'_> {
 
     fn brackets(&mut self) -> Result<Expr> {
         self.advance(1);
+        if self.keyword("SELECT") {
+            let select = self.select()?;
+            self.expect_symbol(")")?;
+            return Ok(Expr::Subquery(Box::new(select)));
+        }
         self.reject(&["SELECT", "WITH", "VALUES"], "a subquery")?;
         let expr = self.expr()?;
         if self.at_symbol(",") {
@@ -472,6 +477,21 @@ impl Parser<'_> {
                 .is_some_and(|t| t.token == Token::Symbol("("))
         {
             return self.cast_expr();
+        }
+        if !quoted
+            && self.at_keyword("EXISTS")
+            && self
+                .tokens
+                .get(self.at + 1)
+                .is_some_and(|t| t.token == Token::Symbol("("))
+        {
+            self.advance(2);
+            if !self.keyword("SELECT") {
+                return Err(unsupported("a subquery"));
+            }
+            let select = self.select()?;
+            self.expect_symbol(")")?;
+            return Ok(Expr::Exists(Box::new(select)));
         }
         if !quoted && self.at_any_keyword(&OTHER_EXPRESSIONS) {
             let word = self.token_text(self.at).to_ascii_uppercase();

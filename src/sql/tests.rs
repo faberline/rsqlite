@@ -1401,3 +1401,49 @@ fn a_compound_select_needs_a_select_after_its_operator() {
     assert!(parse("SELECT 1 UNION").is_err());
     assert!(parse("SELECT 1 UNION ALL VALUES (1)").is_err());
 }
+
+/// The expression of the first result column of `sql`.
+fn first_column(sql: &str) -> Expr {
+    match &select(sql).columns[0] {
+        ResultColumn::Expr { expr, .. } => expr.clone(),
+        other => panic!("not an expression: {other:?}"),
+    }
+}
+
+#[test]
+fn a_subquery_is_an_expression() {
+    assert!(matches!(
+        first_column("SELECT (SELECT 1)"),
+        Expr::Subquery(_)
+    ));
+    assert!(matches!(
+        first_column("SELECT (SELECT a FROM t ORDER BY a LIMIT 1) + 1"),
+        Expr::Binary(BinaryOp::Add, left, _) if matches!(*left, Expr::Subquery(_))
+    ));
+    assert_eq!(
+        unsupported("SELECT (WITH x AS (SELECT 1) SELECT 1)"),
+        "a subquery"
+    );
+    assert_eq!(
+        unsupported("SELECT (SELECT 1 UNION SELECT 2)"),
+        "a compound SELECT"
+    );
+}
+
+#[test]
+fn exists_is_an_expression() {
+    assert!(matches!(
+        first_column("SELECT EXISTS (SELECT 1)"),
+        Expr::Exists(_)
+    ));
+    assert!(matches!(
+        first_column("SELECT NOT EXISTS (SELECT 1)"),
+        Expr::Not(inner) if matches!(*inner, Expr::Exists(_))
+    ));
+    assert_eq!(
+        unsupported("SELECT EXISTS (WITH x AS (SELECT 1) SELECT 1)"),
+        "a subquery"
+    );
+    assert_eq!(unsupported("SELECT EXISTS (VALUES (1))"), "a subquery");
+    assert_eq!(unsupported("SELECT EXISTS (1)"), "a subquery");
+}

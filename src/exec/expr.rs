@@ -120,6 +120,10 @@ pub(crate) fn bind_with(
 ) -> Result<Bound> {
     Ok(match expr {
         Expr::Literal(value) => Bound::Literal(value.clone()),
+        // A `SELECT` replaces its subqueries before it binds its expressions.
+        Expr::Subquery(_) | Expr::Exists(_) => {
+            return Err(Error::Unsupported("a subquery in this place".to_string()))
+        }
         Expr::Function { name, args } => Bound::Function(
             name.to_ascii_lowercase(),
             args.iter()
