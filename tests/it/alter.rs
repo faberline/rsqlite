@@ -278,11 +278,25 @@ fn not_null_and_expression_defaults_on_an_empty_table() {
         "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT);",
     );
     assert!(twins.step("ALTER TABLE t ADD COLUMN c NOT NULL"));
-    assert!(twins.step("ALTER TABLE t ADD COLUMN d DEFAULT CURRENT_TIMESTAMP"));
     assert!(twins.step("ALTER TABLE t ADD COLUMN e DEFAULT (1+1)"));
     same_schema(&twins, &["t"]);
     assert!(twins.step("INSERT INTO t(a, b, c) VALUES (1, 'x', 5)"));
     same_query(&twins, "SELECT a, b, c, e FROM t ORDER BY a");
     // NOT NULL on `c` still holds for a new row.
     assert!(!twins.step("INSERT INTO t(a, b) VALUES (2, 'y')"));
+}
+
+#[test]
+fn current_timestamp_default_on_an_empty_table_is_read_only() {
+    // The reference accepts the column and the writes. rsqlite cannot
+    // calculate CURRENT_TIMESTAMP, so a write to the table is unsupported.
+    let twins = Twins::new(
+        "alter-add-current-timestamp",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT);",
+    );
+    assert!(twins.step("ALTER TABLE t ADD COLUMN d DEFAULT CURRENT_TIMESTAMP"));
+    same_schema(&twins, &["t"]);
+    let error = run(&twins.ours, "INSERT INTO t(a, b) VALUES (1, 'x')").unwrap_err();
+    assert!(error.to_string().starts_with("unsupported"), "{error}");
+    same_schema(&twins, &["t"]);
 }
