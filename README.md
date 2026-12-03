@@ -152,11 +152,18 @@ A statement text can have more than one statement, with `;` between them.
   first and then inserts them, so `INSERT INTO t SELECT * FROM t` copies the
   table once. A wrong number of columns gives the error of the reference
   version, and the statement changes nothing.
+- `INTEGER PRIMARY KEY AUTOINCREMENT`, and the table `sqlite_sequence(name,seq)`
+  that the first such table makes. A new rowid is `max(largest rowid, seq) + 1`.
+  `seq` is kept for each AUTOINCREMENT table: a rowid that is larger than `seq`
+  raises it, and a smaller one does not. `DELETE` does not lower it.
+  `UPDATE`, `INSERT` and `DELETE` on `sqlite_sequence` work as ordinary table
+  changes. A new rowid after 9223372036854775807 gives "database or disk is full".
 - `DELETE FROM ... WHERE`.
 - `DROP TABLE [IF EXISTS] name`: the pages of the table and of its indexes go to
   the free list, and the schema rows of the table, its indexes and its triggers
   are removed. `DROP TABLE` of a view, of `sqlite_schema` and of a name that
-  starts with `sqlite_` gives the error of the reference version.
+  starts with `sqlite_` gives the error of the reference version. A table with
+  `AUTOINCREMENT` gives "unsupported" ([#159](https://github.com/faberline/rsqlite/issues/159)).
 - `CREATE VIEW [IF NOT EXISTS] name [(columns)] AS SELECT ...` and
   `DROP VIEW [IF EXISTS] name`. A `SELECT` reads a view as a table, also a view
   over a view; the view runs when it is read. `INSERT`, `UPDATE` and `DELETE`
@@ -211,8 +218,10 @@ for each line. The number is the issue that adds the feature.
 - The `PRAGMA` statements other than `journal_mode` and `wal_checkpoint`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
 - `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN`, the schema
-  name `temp` before a table name, `AUTOINCREMENT`, `CREATE TEMP TABLE` and
-  `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
+  name `temp` before a table name, `CREATE TEMP TABLE` and
+  `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)). `DROP TABLE`
+  and `ALTER TABLE ... RENAME TO` of an `AUTOINCREMENT` table are not done yet
+  ([#159](https://github.com/faberline/rsqlite/issues/159)).
 - `IN (SELECT ...)`, a subquery in `FROM`, a correlated subquery, `WITH` and
   `CREATE TABLE ... AS SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
@@ -222,7 +231,7 @@ for each line. The number is the issue that adds the feature.
   `JOIN ... USING`, `VACUUM INTO` and `VACUUM` with a schema name.
 
 A table that has a trigger, a descending `PRIMARY KEY`
-or `UNIQUE`, `AUTOINCREMENT`, an `ON CONFLICT` clause, or a default that is
+or `UNIQUE`, an `ON CONFLICT` clause, or a default that is
 `CURRENT_TIME`, `CURRENT_DATE` or `CURRENT_TIMESTAMP` is read-only: `SELECT` reads it, and a change gives the
 error "unsupported". A database with auto-vacuum, a database with UTF-16 text
 and a rollback-journal database with a WAL file that is not empty are
@@ -286,7 +295,10 @@ These are the differences in the features that `rsqlite` has.
   SQL text of the table and of its indexes, but not a `REFERENCES` clause of
   another table. It gives the error "unsupported" in a database that has a
   view, a trigger or `AUTOINCREMENT`, because it does not rewrite a view or a
-  trigger and does not move the sequence of an `AUTOINCREMENT` table.
+  trigger and does not move the sequence of an `AUTOINCREMENT` table. Only
+  `DROP TABLE` and `ALTER TABLE ... RENAME TO` of an `AUTOINCREMENT` table are
+  not done yet ([#159](https://github.com/faberline/rsqlite/issues/159)): both
+  give the error "unsupported".
 - **Foreign keys.** `rsqlite` keeps a `REFERENCES` clause in the schema and
   does not enforce it. The reference version enforces it only after
   `PRAGMA foreign_keys = ON`.

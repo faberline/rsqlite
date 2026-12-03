@@ -56,6 +56,8 @@ pub(crate) struct Table {
     pub(crate) columns: Vec<Column>,
     /// The column that is another name of the rowid.
     pub(crate) rowid_alias: Option<usize>,
+    /// The table has an AUTOINCREMENT column.
+    pub(crate) autoincrement: bool,
     /// The indexes that a change keeps correct. `schema_table` has none.
     pub(crate) indexes: Vec<TableIndex>,
     /// The `CHECK` constraints that a change keeps correct.
@@ -113,6 +115,7 @@ fn schema_table(name: &str) -> Table {
             column("sql", Affinity::Text),
         ],
         rowid_alias: None,
+        autoincrement: false,
         indexes: Vec::new(),
         checks: Vec::new(),
         write_error: Some(Error::Sql(format!("table {name} may not be modified"))),
@@ -154,6 +157,7 @@ impl Table {
                 })
                 .collect(),
             rowid_alias: None,
+            autoincrement: false,
             indexes: Vec::new(),
             checks: Vec::new(),
             write_error: Some(Error::Sql(format!(
@@ -205,6 +209,7 @@ impl Table {
             root_page: entry.root_page,
             columns: columns_of(&create),
             rowid_alias: create.rowid_alias,
+            autoincrement: create.autoincrement,
             indexes: Vec::new(),
             checks: create.checks.clone(),
             write_error: None,
