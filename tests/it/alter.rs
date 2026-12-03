@@ -1,7 +1,7 @@
 //! `ALTER TABLE ... RENAME TO` and `ADD COLUMN`, compared with the reference program. Each
 //! test has two files (see `write::Twins`), and both get the same statements.
 
-use crate::differential::same_error;
+use crate::differential::{same, same_error};
 use crate::reference::{self, Val};
 use crate::write::{check, run, Twins};
 use rsqlite::{Database, Value};
@@ -116,14 +116,46 @@ fn a_database_with_a_view_is_unsupported() {
 }
 
 #[test]
-fn a_database_with_autoincrement_is_unsupported() {
+fn rename_of_an_autoincrement_table_works() {
     let twins = Twins::new(
         "alter-autoincrement",
-        "CREATE TABLE Foo(a INTEGER PRIMARY KEY AUTOINCREMENT, b); INSERT INTO Foo(b) VALUES (1)",
+        "CREATE TABLE Foo(a INTEGER PRIMARY KEY AUTOINCREMENT, b); INSERT INTO Foo(b) VALUES (1), (2)",
     );
-    let error = run(&twins.ours, "ALTER TABLE Foo RENAME TO Bar").unwrap_err();
-    assert!(error.to_string().starts_with("unsupported"), "{error}");
-    same_schema(&twins, &["Foo"]);
+    assert!(twins.step("ALTER TABLE Foo RENAME TO Bar"));
+    // The row of the table in sqlite_sequence has the new name, and seq 2.
+    same_schema(&twins, &["Bar", "sqlite_sequence"]);
+    assert!(twins.step("INSERT INTO Bar(b) VALUES (3)"));
+    same(
+        &twins.ours,
+        &[
+            "SELECT a FROM Bar ORDER BY a",
+            "SELECT rowid, name, seq FROM sqlite_sequence",
+        ],
+    );
+    // The sequence goes on under the new name: the rowid after a delete is 4.
+    assert!(twins.step("DELETE FROM Bar WHERE a = 3"));
+    assert!(twins.step("INSERT INTO Bar(b) VALUES (4)"));
+    same(
+        &twins.ours,
+        &[
+            "SELECT a FROM Bar ORDER BY a",
+            "SELECT rowid, name, seq FROM sqlite_sequence",
+        ],
+    );
+    twins.compare(&["Bar", "sqlite_sequence"]);
+}
+
+#[test]
+fn rename_in_a_database_with_two_autoincrement_tables() {
+    let twins = Twins::new(
+        "alter-two-autoincrement",
+        "CREATE TABLE t1(a INTEGER PRIMARY KEY AUTOINCREMENT, b); CREATE TABLE t2(a INTEGER PRIMARY KEY AUTOINCREMENT, b); CREATE TABLE p(x); INSERT INTO t1(b) VALUES (1); INSERT INTO t2(b) VALUES (2)",
+    );
+    assert!(twins.step("ALTER TABLE t1 RENAME TO t3"));
+    assert!(twins.step("ALTER TABLE p RENAME TO p2"));
+    assert!(twins.step("INSERT INTO t3(b) VALUES (9)"));
+    assert!(twins.step("INSERT INTO t2(b) VALUES (9)"));
+    same_schema(&twins, &["t3", "t2", "p2", "sqlite_sequence"]);
 }
 
 #[test]

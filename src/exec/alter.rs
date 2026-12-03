@@ -55,22 +55,13 @@ fn rename(pager: &mut Pager, old_name: &str, new_name: &str) -> Result<()> {
             "object name reserved for internal use: {new_name}"
         )));
     }
-    // rsqlite does not rewrite the text of a view or a trigger, and it does
-    // not keep the sequence of an AUTOINCREMENT table.
+    // rsqlite does not rewrite the text of a view or a trigger.
     if entries
         .iter()
         .any(|e| matches!(e.kind, ObjectKind::View | ObjectKind::Trigger))
     {
         return Err(Error::Unsupported(
             "ALTER TABLE RENAME TO in a database with a view or a trigger".into(),
-        ));
-    }
-    if entries
-        .iter()
-        .any(|e| e.kind == ObjectKind::Table && e.name.eq_ignore_ascii_case("sqlite_sequence"))
-    {
-        return Err(Error::Unsupported(
-            "ALTER TABLE RENAME TO in a database with AUTOINCREMENT".into(),
         ));
     }
 
@@ -88,6 +79,7 @@ fn rename(pager: &mut Pager, old_name: &str, new_name: &str) -> Result<()> {
         delete_row(pager, SCHEMA_ROOT_PAGE, row.rowid)?;
         insert_row(pager, SCHEMA_ROOT_PAGE, row.rowid, &values)?;
     }
+    super::insert::rename_sequence(pager, &table.name, new_name)?;
     pager.change_schema_cookie()
 }
 
@@ -213,7 +205,7 @@ fn is_schema_table(name: &str) -> bool {
 }
 
 /// The names that the reference keeps for itself: `sqlite_` and then anything.
-fn is_internal(name: &str) -> bool {
+pub(super) fn is_internal(name: &str) -> bool {
     name.as_bytes()
         .get(..7)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"sqlite_"))

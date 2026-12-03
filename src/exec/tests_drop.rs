@@ -69,6 +69,46 @@ fn a_reserved_name_is_refused() {
 }
 
 #[test]
+fn drop_of_an_autoincrement_table_removes_its_sequence_row() {
+    let scratch = Scratch::new("sequence");
+    let mut db = Database::open(&scratch.0).unwrap();
+    db.query("CREATE TABLE s(a INTEGER PRIMARY KEY AUTOINCREMENT); CREATE TABLE k(x); INSERT INTO s VALUES (1)")
+        .unwrap();
+    db.query("DROP TABLE s").unwrap();
+    let rows = db
+        .query("SELECT count(*) FROM sqlite_sequence")
+        .unwrap()
+        .rows;
+    assert_eq!(rows, vec![vec![Value::Integer(0)]]);
+    // `sqlite_sequence` stays, also when it is empty.
+    let rows = db
+        .query("SELECT count(*) FROM sqlite_schema WHERE name = 'sqlite_sequence'")
+        .unwrap()
+        .rows;
+    assert_eq!(rows, vec![vec![Value::Integer(1)]]);
+}
+
+#[test]
+fn dropping_the_sequence_table_is_refused() {
+    let scratch = Scratch::new("sequence-table");
+    let mut db = Database::open(&scratch.0).unwrap();
+    db.query("CREATE TABLE s(a INTEGER PRIMARY KEY AUTOINCREMENT); INSERT INTO s VALUES (1)")
+        .unwrap();
+    for name in ["sqlite_sequence", "SQLITE_SEQUENCE"] {
+        let error = db.query(&format!("DROP TABLE {name}")).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "table sqlite_sequence may not be dropped"
+        );
+    }
+    let rows = db
+        .query("SELECT count(*) FROM sqlite_sequence")
+        .unwrap()
+        .rows;
+    assert_eq!(rows, vec![vec![Value::Integer(1)]]);
+}
+
+#[test]
 fn drop_table_removes_its_indexes_and_triggers() {
     let scratch = Scratch::new("indexes");
     let mut db = Database::open(&scratch.0).unwrap();

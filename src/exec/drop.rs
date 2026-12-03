@@ -7,7 +7,7 @@ use crate::schema::{read_schema, ObjectKind, SCHEMA_ROOT_PAGE};
 use crate::sql::DropTable;
 use crate::storage::Pager;
 
-use super::table::Table;
+use super::alter::is_internal;
 
 /// Run a `DROP TABLE`. Its indexes and its triggers go with it.
 pub(crate) fn run_drop_table(pager: &mut Pager, drop: &DropTable) -> Result<()> {
@@ -32,11 +32,12 @@ pub(crate) fn run_drop_table(pager: &mut Pager, drop: &DropTable) -> Result<()> 
         }
         return Err(Error::Sql(format!("no such table: {name}")));
     };
-    // The sequence row of an AUTOINCREMENT table is not removed yet (#159).
-    if Table::find(&entries, &entry.name).is_ok_and(|t| t.autoincrement) {
-        return Err(Error::Unsupported(
-            "DROP TABLE of an AUTOINCREMENT table".into(),
-        ));
+    // The names that the reference keeps for itself, such as `sqlite_sequence`.
+    if is_internal(&entry.name) {
+        return Err(Error::Sql(format!(
+            "table {} may not be dropped",
+            entry.name
+        )));
     }
     free_table_tree(pager, entry.root_page)?;
     // An automatic index (of a UNIQUE constraint) has no SQL text. It goes too.
@@ -53,6 +54,8 @@ pub(crate) fn run_drop_table(pager: &mut Pager, drop: &DropTable) -> Result<()> 
     for trigger in triggers {
         delete_row(pager, SCHEMA_ROOT_PAGE, trigger.rowid)?;
     }
+    // The sequence row of an AUTOINCREMENT table goes with it.
+    super::insert::delete_sequence(pager, &entry.name)?;
     // The row of the table goes last.
     delete_row(pager, SCHEMA_ROOT_PAGE, entry.rowid)?;
     pager.change_schema_cookie()
