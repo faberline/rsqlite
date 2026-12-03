@@ -113,7 +113,6 @@ fn features_that_are_not_supported() {
             "a compound SELECT",
         ),
         ("SELECT a FROM t WHERE a IN (SELECT 1)", "a subquery"),
-        ("SELECT (SELECT 1)", "a subquery"),
         ("SELECT a FROM t WHERE a REGEXP 'x'", "the operator REGEXP"),
         (
             "SELECT a FROM t ORDER BY a COLLATE NOCASE",

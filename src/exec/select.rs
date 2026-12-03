@@ -211,7 +211,11 @@ fn expand_aliases(expr: &Expr, select: &Select, tables: &[Table]) -> Expr {
                 .map(|arg| expand_aliases(arg, select, tables))
                 .collect(),
         },
-        Expr::Literal(_) | Expr::Column { .. } | Expr::Aggregate { .. } => expr.clone(),
+        Expr::Literal(_)
+        | Expr::Column { .. }
+        | Expr::Aggregate { .. }
+        | Expr::Subquery(_)
+        | Expr::Exists(_) => expr.clone(),
     }
 }
 
@@ -623,6 +627,9 @@ pub(super) fn run_select_in(
         }
     }
     let tables = tables.as_slice();
+    // The subqueries run first, so the rest sees each one as its value.
+    let resolved = super::subquery::resolve_subqueries(pager, select, tables, stack)?;
+    let select = &resolved;
     let mut aggregates = Some(Vec::new());
     let (columns, exprs) = result_columns(select, tables, &mut aggregates)?;
     // How each source joins: the first one is the outer loop. The `ON` of a

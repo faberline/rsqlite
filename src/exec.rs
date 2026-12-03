@@ -18,6 +18,7 @@ mod lookup;
 mod pattern;
 mod pragma;
 mod select;
+mod subquery;
 mod table;
 mod vacuum;
 mod view;
