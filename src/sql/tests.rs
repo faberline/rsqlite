@@ -1346,3 +1346,36 @@ fn a_schema_name_before_a_view_name_is_unsupported() {
         }
     }
 }
+
+#[test]
+fn subquery_expressions() {
+    let first = |sql: &str| -> Expr {
+        let Statement::Select(select) = one(sql) else {
+            panic!("not a SELECT: {sql}");
+        };
+        match select.columns.into_iter().next() {
+            Some(ResultColumn::Expr { expr, .. }) => expr,
+            other => panic!("not an expression: {other:?}"),
+        }
+    };
+    assert!(matches!(first("SELECT (SELECT 1)"), Expr::Subquery(_)));
+    assert!(matches!(first("SELECT EXISTS (SELECT 1)"), Expr::Exists(_)));
+    let Expr::Not(inner) = first("SELECT NOT EXISTS (SELECT 1)") else {
+        panic!("NOT EXISTS is not NOT");
+    };
+    assert!(matches!(*inner, Expr::Exists(_)));
+    let Expr::Binary(BinaryOp::Add, left, _) =
+        first("SELECT (SELECT a FROM t ORDER BY a LIMIT 1) + 1")
+    else {
+        panic!("not an addition");
+    };
+    assert!(matches!(*left, Expr::Subquery(_)));
+    assert_eq!(
+        unsupported("SELECT EXISTS (WITH x AS (SELECT 1) SELECT 1)"),
+        "a subquery"
+    );
+    assert_eq!(
+        unsupported("SELECT (WITH x AS (SELECT 1) SELECT 1)"),
+        "a subquery"
+    );
+}

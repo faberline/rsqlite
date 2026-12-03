@@ -86,6 +86,10 @@ pub enum Expr {
         name: String,
         args: Vec<Expr>,
     },
+    /// `(SELECT ...)` as an expression: the first column of the first row.
+    Subquery(Box<Select>),
+    /// `EXISTS (SELECT ...)`. `NOT EXISTS` is `Not(Exists(..))`.
+    Exists(Box<Select>),
 }
 
 /// An aggregate function.

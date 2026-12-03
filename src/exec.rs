@@ -17,6 +17,7 @@ mod lookup;
 mod pattern;
 mod pragma;
 mod select;
+mod subquery;
 mod table;
 mod vacuum;
 mod view;
@@ -41,5 +42,7 @@ mod tests_drop;
 mod tests_index;
 #[cfg(test)]
 mod tests_lookup;
+#[cfg(test)]
+mod tests_subquery;
 #[cfg(test)]
 mod tests_view;
