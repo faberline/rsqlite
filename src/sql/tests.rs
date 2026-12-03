@@ -1424,3 +1424,57 @@ fn a_compound_select_needs_a_select_after_its_operator() {
     assert!(parse("SELECT 1 UNION").is_err());
     assert!(parse("SELECT 1 UNION ALL VALUES (1)").is_err());
 }
+
+#[test]
+fn subquery_expressions() {
+    let Statement::Select(select) = one("SELECT (SELECT 1)") else {
+        panic!("not a SELECT")
+    };
+    let ResultColumn::Expr { expr, .. } = &select.columns[0] else {
+        panic!("not an expression")
+    };
+    assert!(matches!(expr, Expr::Subquery(_)));
+
+    let Statement::Select(select) = one("SELECT EXISTS (SELECT 1)") else {
+        panic!("not a SELECT")
+    };
+    let ResultColumn::Expr { expr, .. } = &select.columns[0] else {
+        panic!("not an expression")
+    };
+    assert!(matches!(expr, Expr::Exists(_)));
+
+    let Statement::Select(select) = one("SELECT NOT EXISTS (SELECT 1)") else {
+        panic!("not a SELECT")
+    };
+    let ResultColumn::Expr { expr, .. } = &select.columns[0] else {
+        panic!("not an expression")
+    };
+    assert!(matches!(expr, Expr::Not(inner) if matches!(**inner, Expr::Exists(_))));
+
+    let Statement::Select(select) = one("SELECT (SELECT a FROM t ORDER BY a LIMIT 1) + 1") else {
+        panic!("not a SELECT")
+    };
+    let ResultColumn::Expr { expr, .. } = &select.columns[0] else {
+        panic!("not an expression")
+    };
+    assert!(matches!(
+        expr,
+        Expr::Binary(BinaryOp::Add, left, _) if matches!(**left, Expr::Subquery(_))
+    ));
+}
+
+#[test]
+fn a_subquery_that_is_not_a_plain_select_is_unsupported() {
+    assert_eq!(
+        unsupported("SELECT EXISTS (WITH x AS (SELECT 1) SELECT 1)"),
+        "a subquery"
+    );
+    assert_eq!(
+        unsupported("SELECT (WITH x AS (SELECT 1) SELECT 1)"),
+        "a subquery"
+    );
+    assert_eq!(
+        unsupported("SELECT (SELECT 1 UNION SELECT 2)"),
+        "a compound SELECT"
+    );
+}
