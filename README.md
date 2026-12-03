@@ -139,6 +139,14 @@ A statement text can have more than one statement, with `;` between them.
   name. The errors are the errors of the reference version. A database with
   a view, a trigger or `AUTOINCREMENT` gives "unsupported" (see "Known
   differences").
+- `ALTER TABLE name ADD [COLUMN] column_def`: the new column goes at the end
+  of the table. The old rows are not rewritten: a missing value is the default
+  of the column. The errors are the errors of the reference version, for
+  example a duplicate name, `PRIMARY KEY`, `UNIQUE`, `NOT NULL` with the
+  default NULL, and a default that is not constant. The last two errors apply
+  only when the table has rows. A `CHECK` in the added
+  column, or a collation other than BINARY or a generated column, gives
+  "unsupported".
 - `VACUUM`: each table and index gets new pages in the order of the schema,
   the free list is empty, and the file is cut to the pages in use. The rows
   and the schema rows stay the same. `VACUUM` in a transaction gives the error
@@ -174,7 +182,7 @@ for each line. The number is the issue that adds the feature.
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - The `PRAGMA` statements other than `journal_mode` and `wal_checkpoint`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
-- `ALTER TABLE ... ADD COLUMN`, `DROP COLUMN` and `RENAME COLUMN`, the schema
+- `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN`, the schema
   name `temp` before a table name, `AUTOINCREMENT`, `CREATE TEMP TABLE` and
   `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
 - Subqueries, `UNION` and the other compound operators, `WITH`,
