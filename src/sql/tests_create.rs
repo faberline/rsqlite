@@ -1,6 +1,7 @@
 //! Tests of the parser of `CREATE TABLE`.
 
 use super::*;
+use crate::error::Error;
 use crate::value::Value;
 
 fn create(sql: &str) -> CreateTable {
@@ -37,6 +38,7 @@ fn a_plain_table() {
             column("d", "DECIMAL"),
         ],
         rowid_alias: Some(0),
+        autoincrement: false,
         unique_keys: Vec::new(),
         checks: Vec::new(),
         read_limits: Vec::new(),
@@ -144,14 +146,40 @@ fn the_rowid_alias() {
     );
     assert_eq!(
         alias("CREATE TABLE t(a INTEGER PRIMARY KEY ON CONFLICT REPLACE AUTOINCREMENT)"),
-        (
-            Some(0),
-            vec![
-                "an ON CONFLICT clause".to_string(),
-                "AUTOINCREMENT".to_string()
-            ]
-        )
+        (Some(0), vec!["an ON CONFLICT clause".to_string()])
     );
+}
+
+#[test]
+fn autoincrement_on_an_integer_primary_key() {
+    let table = create("CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT, b)");
+    assert!(table.autoincrement);
+    assert_eq!(table.rowid_alias, Some(0));
+    assert_eq!(table.write_limits, Vec::<String>::new());
+}
+
+#[test]
+fn a_table_without_autoincrement_has_no_flag() {
+    let table = create("CREATE TABLE t(a INTEGER PRIMARY KEY, b)");
+    assert!(!table.autoincrement);
+}
+
+#[test]
+fn autoincrement_on_another_key_is_an_error() {
+    for sql in [
+        "CREATE TABLE t(a INT PRIMARY KEY AUTOINCREMENT)",
+        "CREATE TABLE t(a TEXT PRIMARY KEY AUTOINCREMENT)",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY DESC AUTOINCREMENT)",
+    ] {
+        match parse(sql) {
+            Err(Error::Sql(message)) => assert_eq!(
+                message,
+                "AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY"
+            ),
+            Err(error) => panic!("{sql}: {error}"),
+            Ok(_) => panic!("{sql}: no error"),
+        }
+    }
 }
 
 #[test]

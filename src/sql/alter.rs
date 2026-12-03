@@ -108,6 +108,7 @@ impl Parser<'_> {
             if_not_exists: false,
             columns: Vec::new(),
             rowid_alias: None,
+            autoincrement: false,
             unique_keys: Vec::new(),
             checks: Vec::new(),
             read_limits: Vec::new(),

@@ -4,10 +4,10 @@ use super::compare::{apply_affinity, truth};
 use super::expr::{bind, eval, Row, ROWID_NAMES};
 use super::keys::insert_keys;
 use super::table::Table;
-use crate::btree::{insert_row, max_rowid};
+use crate::btree::{delete_row, insert_row, max_rowid, TableCursor};
 use crate::error::{Error, Result};
-use crate::format::encode_record;
-use crate::schema::read_schema;
+use crate::format::{decode_record, encode_record};
+use crate::schema::{read_schema, ObjectKind};
 use crate::sql::{Affinity, Insert};
 use crate::storage::Pager;
 use crate::value::Value;
@@ -126,8 +126,21 @@ pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<()> {
             }
             record.push(value);
         }
+        // The `seq` of an AUTOINCREMENT table is read before the row, also when the rowid is explicit.
+        let seq_before = match table.autoincrement {
+            true => sequence(pager, &table.name)?,
+            false => 0,
+        };
         let rowid = match explicit_rowid(rowid.unwrap_or(Value::Null))? {
             Some(rowid) => rowid,
+            None if table.autoincrement => {
+                let max = max_rowid(pager, table.root_page)?
+                    .map_or(seq_before, |max| max.max(seq_before));
+                if max == i64::MAX {
+                    return Err(Error::Sql("database or disk is full".into()));
+                }
+                max + 1
+            }
             None => match max_rowid(pager, table.root_page)? {
                 None => 1,
                 Some(i64::MAX) => {
@@ -149,6 +162,66 @@ pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<()> {
         }
         if !table.indexes.is_empty() {
             insert_keys(pager, &table, &row, rowid)?;
+        }
+        if table.autoincrement && rowid > seq_before {
+            set_sequence(pager, &table.name, rowid)?;
+        }
+    }
+    Ok(())
+}
+
+/// The table `sqlite_sequence`, which keeps the last rowid of each
+/// AUTOINCREMENT table.
+fn sequence_table(pager: &mut Pager) -> Result<Table> {
+    let entries = read_schema(pager)?;
+    let found = entries
+        .iter()
+        .any(|e| e.kind == ObjectKind::Table && e.name.eq_ignore_ascii_case("sqlite_sequence"));
+    if !found {
+        return Err(Error::Corrupt(
+            "the table sqlite_sequence is missing".into(),
+        ));
+    }
+    Table::find(&entries, "sqlite_sequence")
+}
+
+/// The row of the table `name` in `sqlite_sequence`: its rowid and its
+/// `seq`. A `seq` that is not an integer counts as 0.
+fn sequence_row(pager: &mut Pager, root: u32, name: &str) -> Result<Option<(i64, i64)>> {
+    let encoding = pager.header().text_encoding;
+    let mut cursor = TableCursor::new(root);
+    while let Some((rowid, payload)) = cursor.next_row(pager)? {
+        let values = decode_record(&payload, encoding)?;
+        if matches!(values.first(), Some(Value::Text(text)) if text.as_str() == name) {
+            let seq = match values.get(1) {
+                Some(Value::Integer(seq)) => *seq,
+                _ => 0,
+            };
+            return Ok(Some((rowid, seq)));
+        }
+    }
+    Ok(None)
+}
+
+/// The `seq` of the table `name`: 0 when `sqlite_sequence` has no row for it.
+fn sequence(pager: &mut Pager, name: &str) -> Result<i64> {
+    let root = sequence_table(pager)?.root_page;
+    Ok(sequence_row(pager, root, name)?.map_or(0, |(_, seq)| seq))
+}
+
+/// Set the `seq` of the table `name` in `sqlite_sequence`, and add its row
+/// when it has none.
+fn set_sequence(pager: &mut Pager, name: &str, seq: i64) -> Result<()> {
+    let root = sequence_table(pager)?.root_page;
+    let payload = encode_record(&[Value::Text(name.to_string()), Value::Integer(seq)]);
+    match sequence_row(pager, root, name)? {
+        Some((rowid, _)) => {
+            delete_row(pager, root, rowid)?;
+            insert_row(pager, root, rowid, &payload)?;
+        }
+        None => {
+            let rowid = max_rowid(pager, root)?.map_or(1, |max| max + 1);
+            insert_row(pager, root, rowid, &payload)?;
         }
     }
     Ok(())

@@ -134,6 +134,11 @@ A statement text can have more than one statement, with `;` between them.
   over a view; the view runs when it is read. `INSERT`, `UPDATE` and `DELETE`
   of a view give the error `cannot modify <name> because it is a view`. A view
   column has no type affinity in rsqlite. `CREATE TEMP VIEW` is not supported.
+- `INTEGER PRIMARY KEY AUTOINCREMENT` and the table `sqlite_sequence`: a new
+  rowid is `max(largest rowid, seq) + 1`, and `seq` is kept for each
+  AUTOINCREMENT table. `DELETE` does not lower `seq`. `INSERT`, `UPDATE` and
+  `DELETE` on `sqlite_sequence` work as ordinary table changes. A new rowid
+  after 9223372036854775807 gives the error `database or disk is full`.
 - `ALTER TABLE name RENAME TO new_name`: the schema rows of the table and of
   its indexes get the new name, and the SQL text of each one names the new
   name. The errors are the errors of the reference version. A database with
@@ -183,8 +188,10 @@ for each line. The number is the issue that adds the feature.
 - The `PRAGMA` statements other than `journal_mode` and `wal_checkpoint`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
 - `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN`, the schema
-  name `temp` before a table name, `AUTOINCREMENT`, `CREATE TEMP TABLE` and
-  `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
+  name `temp` before a table name, `CREATE TEMP TABLE` and
+  `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)). `DROP TABLE`
+  and `ALTER TABLE ... RENAME TO` of an `AUTOINCREMENT` table are not done yet
+  ([#159](https://github.com/faberline/rsqlite/issues/159)).
 - Subqueries, `UNION` and the other compound operators, `WITH`,
   `CREATE TABLE ... AS SELECT` and `INSERT ... SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
@@ -194,7 +201,7 @@ for each line. The number is the issue that adds the feature.
   `JOIN ... USING`, `VACUUM INTO` and `VACUUM` with a schema name.
 
 A table that has a trigger, a descending `PRIMARY KEY`
-or `UNIQUE`, `AUTOINCREMENT`, an `ON CONFLICT` clause, or a default that is
+or `UNIQUE`, an `ON CONFLICT` clause, or a default that is
 `CURRENT_TIME`, `CURRENT_DATE` or `CURRENT_TIMESTAMP` is read-only: `SELECT` reads it, and a change gives the
 error "unsupported". A database with auto-vacuum, a database with UTF-16 text
 and a rollback-journal database with a WAL file that is not empty are

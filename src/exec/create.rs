@@ -60,6 +60,7 @@ pub(crate) fn run_create_table(pager: &mut Pager, create: &CreateTable) -> Resul
         root_page: 0,
         columns: columns_of(create),
         rowid_alias: create.rowid_alias,
+        autoincrement: create.autoincrement,
         indexes: Vec::new(),
         checks: Vec::new(),
         write_error: None,
@@ -105,5 +106,31 @@ pub(crate) fn run_create_table(pager: &mut Pager, create: &CreateTable) -> Resul
         let rowid = max_rowid(pager, SCHEMA_ROOT_PAGE)?.map_or(1, |max| max + 1);
         insert_row(pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row))?;
     }
+    let has_sequence = entries
+        .iter()
+        .any(|e| e.kind == ObjectKind::Table && e.name.eq_ignore_ascii_case("sqlite_sequence"));
+    if create.autoincrement && !has_sequence {
+        make_sequence_table(pager)?;
+    }
     pager.change_schema_cookie()
+}
+
+/// Make the table `sqlite_sequence(name,seq)`, which keeps the last rowid of
+/// each AUTOINCREMENT table. It has no automatic index.
+fn make_sequence_table(pager: &mut Pager) -> Result<()> {
+    let (size, usable) = (pager.header().page_size as usize, pager.usable_size());
+    let root = pager.allocate_page()?;
+    let empty = TablePage::Leaf(Vec::new()).encode(root, size, usable);
+    pager.write_page(root, empty.unwrap_or_default())?;
+    let text = |text: &str| Value::Text(text.to_string());
+    let row = [
+        text("table"),
+        text("sqlite_sequence"),
+        text("sqlite_sequence"),
+        Value::Integer(i64::from(root)),
+        text("CREATE TABLE sqlite_sequence(name,seq)"),
+    ];
+    let rowid = max_rowid(pager, SCHEMA_ROOT_PAGE)?.map_or(1, |max| max + 1);
+    insert_row(pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row))?;
+    Ok(())
 }
