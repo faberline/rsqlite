@@ -358,6 +358,62 @@ mod tests {
     }
 
     #[test]
+    fn a_subquery_in_from_is_a_table_of_its_rows() {
+        let mut db = database(
+            "CREATE TABLE t(a, b); INSERT INTO t VALUES (1, 'x'), (2, 'y'), (3, 'z'); CREATE TABLE e(n);",
+        );
+        let rows = |db: &mut Database, sql: &str| db.query(sql).unwrap().rows;
+        let ints = |values: &[i64]| -> Vec<Vec<Value>> {
+            values.iter().map(|v| vec![Value::Integer(*v)]).collect()
+        };
+        assert_eq!(
+            rows(&mut db, "SELECT a FROM (SELECT a FROM t) s ORDER BY a"),
+            ints(&[1, 2, 3])
+        );
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT s.c FROM (SELECT a AS c FROM t ORDER BY a DESC LIMIT 2) AS s ORDER BY c"
+            ),
+            ints(&[2, 3])
+        );
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT x.a FROM t JOIN (SELECT max(a) AS a FROM t) x ON t.a = x.a"
+            ),
+            ints(&[3])
+        );
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT count(*) FROM (SELECT a FROM (SELECT a FROM t WHERE a > 1))"
+            ),
+            ints(&[2])
+        );
+        assert_eq!(
+            rows(&mut db, "SELECT n FROM (SELECT n FROM e)"),
+            Vec::<Vec<Value>>::new()
+        );
+        let both = db
+            .query("SELECT * FROM (SELECT a, b FROM t WHERE a = 1)")
+            .unwrap();
+        assert_eq!(both.columns, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(
+            both.rows,
+            vec![vec![Value::Integer(1), Value::Text("x".into())]]
+        );
+        assert_eq!(
+            sql_error(&mut db, "SELECT x FROM (SELECT a FROM t) s"),
+            "no such column: x"
+        );
+        assert_eq!(
+            sql_error(&mut db, "SELECT q.a FROM (SELECT a FROM t)"),
+            "no such column: q.a"
+        );
+    }
+
+    #[test]
     fn a_one_column_subquery_is_a_comparison_value() {
         let mut db = database("CREATE TABLE t(a); INSERT INTO t VALUES (5);");
         let rows = db

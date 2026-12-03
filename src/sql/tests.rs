@@ -98,6 +98,7 @@ fn a_select_with_every_clause() {
             first: TableRef {
                 name: "t".into(),
                 alias: None,
+                subquery: None,
             },
             joins: vec![],
         }),
@@ -115,6 +116,7 @@ fn table_ref(name: &str, alias: Option<&str>) -> TableRef {
     TableRef {
         name: name.into(),
         alias: alias.map(Into::into),
+        subquery: None,
     }
 }
 
@@ -1461,6 +1463,33 @@ fn subquery_expressions() {
         expr,
         Expr::Binary(BinaryOp::Add, left, _) if matches!(**left, Expr::Subquery(_))
     ));
+}
+
+#[test]
+fn a_subquery_in_from_parses() {
+    for (sql, alias) in [
+        ("SELECT a FROM (SELECT a FROM t) s", Some("s")),
+        ("SELECT a FROM (SELECT a FROM t) AS s", Some("s")),
+        ("SELECT a FROM (SELECT a FROM t)", None),
+    ] {
+        let from = select(sql).from.unwrap();
+        assert_eq!(from.first.name, "(subquery)", "{sql}");
+        assert_eq!(from.first.alias.as_deref(), alias, "{sql}");
+        assert!(from.first.subquery.is_some(), "{sql}");
+    }
+    let from = select("SELECT 1 FROM t JOIN (SELECT 1) u ON 1")
+        .from
+        .unwrap();
+    assert!(from.first.subquery.is_none());
+    assert!(from.joins[0].table.subquery.is_some());
+    assert_eq!(
+        unsupported("SELECT 1 FROM (WITH x AS (SELECT 1) SELECT 1)"),
+        "a subquery in FROM"
+    );
+    assert_eq!(
+        unsupported("SELECT 1 FROM (VALUES (1))"),
+        "a subquery in FROM"
+    );
 }
 
 #[test]

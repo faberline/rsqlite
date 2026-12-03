@@ -150,3 +150,96 @@ fn a_subquery_in_insert_select() {
     twins.compare(&["e"]);
     check(&twins.ours);
 }
+
+#[test]
+fn a_subquery_in_from() {
+    let twins = Twins::new("subquery-from", SETUP);
+    same(
+        &twins.ours,
+        &[
+            "SELECT a FROM (SELECT a FROM t) s ORDER BY a",
+            "SELECT a FROM (SELECT a FROM t) AS s ORDER BY a",
+            "SELECT a FROM (SELECT a FROM t) ORDER BY a",
+            "SELECT * FROM (SELECT id, a FROM t) ORDER BY id",
+            "SELECT s.id, s.a FROM (SELECT id, a FROM t) s ORDER BY s.id",
+            "SELECT c FROM (SELECT a AS c FROM t) s ORDER BY c",
+            "SELECT s.c, s.d FROM (SELECT id AS c, b AS d FROM t WHERE id < 3) s ORDER BY s.c",
+            "SELECT a FROM (SELECT a FROM t ORDER BY a DESC LIMIT 2) s ORDER BY a",
+            "SELECT a FROM (SELECT a FROM t ORDER BY id LIMIT 2 OFFSET 1) s ORDER BY a",
+            "SELECT m FROM (SELECT max(a) AS m FROM t)",
+            "SELECT count(*) FROM (SELECT a FROM t WHERE a > 15)",
+            "SELECT m FROM (SELECT a, max(id) AS m FROM t GROUP BY a) ORDER BY m",
+            "SELECT n FROM (SELECT n FROM e)",
+        ],
+    );
+    same(
+        &twins.ours,
+        &[
+            "SELECT a FROM (SELECT a FROM (SELECT a FROM t WHERE a > 10) WHERE a < 30) ORDER BY a",
+            "SELECT count(*) FROM (SELECT a FROM (SELECT a FROM t))",
+            "SELECT id, v FROM (SELECT id, a + 1 AS v FROM t) WHERE v > 20 ORDER BY id",
+            "SELECT id FROM t WHERE a IN (SELECT 20) ORDER BY id",
+            "SELECT (SELECT max(m) FROM (SELECT a AS m FROM t))",
+        ],
+    );
+    check(&twins.ours);
+}
+
+#[test]
+fn a_subquery_in_from_in_a_join() {
+    let twins = Twins::new("subquery-from-join", SETUP);
+    same(
+        &twins.ours,
+        &[
+            "SELECT t.id, s.m FROM t JOIN (SELECT max(a) AS m FROM t) s ON t.a = s.m ORDER BY t.id",
+            "SELECT t.id, s.m FROM t LEFT JOIN (SELECT max(a) AS m FROM t WHERE a > 100) s ON t.a = s.m ORDER BY t.id",
+            "SELECT x.id, y.id FROM (SELECT id, a FROM t) x JOIN (SELECT id, a FROM t) y ON x.a = y.a AND x.id < y.id ORDER BY x.id, y.id",
+            "SELECT t.id, s.n FROM t JOIN (SELECT n FROM e) s ON 1 ORDER BY t.id",
+            "SELECT t.id, s.c FROM t, (SELECT 5 AS c) s ORDER BY t.id",
+            "SELECT t.id FROM t JOIN (SELECT id FROM t WHERE a = 20) s ON s.id = t.id ORDER BY t.id",
+        ],
+    );
+    check(&twins.ours);
+}
+
+#[test]
+fn the_column_names_of_a_subquery_in_from() {
+    let twins = Twins::new("subquery-from-names", SETUP);
+    same_names(&twins.ours, "SELECT * FROM (SELECT id AS x, a AS y FROM t)");
+    same_names(
+        &twins.ours,
+        "SELECT s.x, y AS z FROM (SELECT id AS x, a AS y FROM t) s",
+    );
+    check(&twins.ours);
+}
+
+#[test]
+fn a_wrong_name_over_a_subquery_in_from_is_an_error() {
+    let twins = Twins::new("subquery-from-errors", SETUP);
+    same_error(&twins.ours, "SELECT x FROM (SELECT a FROM t) s");
+    same_error(&twins.ours, "SELECT s.zzz FROM (SELECT a FROM t) s");
+    same_error(&twins.ours, "SELECT t.a FROM (SELECT a FROM t) s");
+    same_error(&twins.ours, "SELECT a FROM (SELECT zzz FROM t)");
+    same_error(&twins.ours, "SELECT a FROM (SELECT a FROM nosuch)");
+    check(&twins.ours);
+}
+
+#[test]
+fn a_correlated_subquery_in_from_is_unsupported() {
+    let twins = Twins::new("subquery-from-correlated", SETUP);
+    let error = rsqlite_rows(
+        &twins.ours,
+        "SELECT id FROM t WHERE EXISTS (SELECT 1 FROM (SELECT n FROM e WHERE n = a) s)",
+    )
+    .unwrap_err();
+    assert_eq!(error, "unsupported: a correlated subquery");
+    check(&twins.ours);
+}
+
+#[test]
+fn a_subquery_in_from_in_insert_select() {
+    let twins = Twins::new("subquery-from-insert-select", SETUP);
+    assert!(twins.step("INSERT INTO e SELECT a FROM (SELECT a FROM t WHERE id > 2)"));
+    twins.compare(&["e"]);
+    check(&twins.ours);
+}

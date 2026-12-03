@@ -105,7 +105,6 @@ fn features_that_are_not_supported() {
             "RIGHT, FULL and NATURAL joins",
         ),
         ("SELECT * FROM a JOIN b USING (a)", "JOIN ... USING"),
-        ("SELECT * FROM (SELECT 1)", "a subquery in FROM"),
         ("SELECT * FROM temp.t", "a schema name before a table name"),
         ("SELECT a FROM t WINDOW w AS ()", "a window definition"),
         (

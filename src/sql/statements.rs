@@ -2,7 +2,7 @@
 
 use super::ast::{
     Compound, Delete, Expr, FromClause, Insert, InsertSource, Join, JoinKind, OrderTerm,
-    ResultColumn, Select, SetOp, Statement, TableRef, Update,
+    ResultColumn, Select, SetOp, Statement, TableRef, Update, SUBQUERY_NAME,
 };
 use super::parser::{unsupported, Parser};
 use super::token::Token;
@@ -212,10 +212,17 @@ impl Parser<'_> {
 
     /// A table with its other name: `t`, `t AS x` or `t x`.
     fn table_ref(&mut self) -> Result<TableRef> {
-        if self.at_symbol("(") {
-            return Err(unsupported("a subquery in FROM"));
-        }
-        let name = self.table_name()?;
+        let (name, subquery) = if self.at_symbol("(") {
+            self.advance(1);
+            if !self.keyword("SELECT") {
+                return Err(unsupported("a subquery in FROM"));
+            }
+            let select = self.select()?;
+            self.expect_symbol(")")?;
+            (SUBQUERY_NAME.to_string(), Some(Box::new(select)))
+        } else {
+            (self.table_name()?, None)
+        };
         // `AS` makes the name required; without it, a name that is not a word
         // of the table's end is another name.
         let has_alias = self.keyword("AS") || (self.at_name() && !self.at_any_keyword(&ALIAS_STOP));
@@ -223,7 +230,11 @@ impl Parser<'_> {
             true => Some(self.name()?),
             false => None,
         };
-        Ok(TableRef { name, alias })
+        Ok(TableRef {
+            name,
+            alias,
+            subquery,
+        })
     }
 
     fn where_clause(&mut self) -> Result<Option<Expr>> {
