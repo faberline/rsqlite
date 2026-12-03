@@ -264,12 +264,14 @@ fn run_inner(
     stack: &mut Vec<String>,
 ) -> Result<QueryResult> {
     let result = run_select_in(pager, inner, stack);
-    if let Err(Error::Sql(message)) = &result {
-        if let Some(name) = message.strip_prefix("no such column: ") {
-            if outer_has_column(tables, name) {
-                return Err(Error::Unsupported("a correlated subquery".to_string()));
-            }
-        }
+    let correlated = match &result {
+        Err(Error::Sql(message)) => message
+            .strip_prefix("no such column: ")
+            .is_some_and(|name| outer_has_column(tables, name)),
+        _ => false,
+    };
+    if correlated {
+        return Err(Error::Unsupported("a correlated subquery".to_string()));
     }
     result
 }
@@ -298,10 +300,7 @@ mod tests {
     }
 
     fn sql_error(db: &mut Database, sql: &str) -> String {
-        match db.query(sql) {
-            Err(Error::Sql(message)) => message,
-            other => panic!("not an SQL error for `{sql}`: {other:?}"),
-        }
+        db.query(sql).unwrap_err().to_string()
     }
 
     #[test]
@@ -355,6 +354,37 @@ mod tests {
         assert_eq!(
             sql_error(&mut db, "SELECT (SELECT b FROM u WHERE b = zzz) FROM t"),
             "no such column: zzz"
+        );
+    }
+
+    #[test]
+    fn a_one_column_subquery_is_a_comparison_value() {
+        let mut db = database("CREATE TABLE t(a); INSERT INTO t VALUES (5);");
+        let rows = db
+            .query("SELECT a FROM t WHERE a = (SELECT max(a) FROM t)")
+            .unwrap()
+            .rows;
+        assert_eq!(rows, vec![vec![Value::Integer(5)]]);
+    }
+
+    #[test]
+    fn a_qualified_outer_name_is_correlated() {
+        let mut db = database("CREATE TABLE t(a); CREATE TABLE u(b);");
+        let error = db
+            .query("SELECT (SELECT b FROM u WHERE b = t.a) FROM t")
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Unsupported(ref message) if message == "a correlated subquery"
+        ));
+    }
+
+    #[test]
+    fn a_subquery_in_update_is_unsupported() {
+        let mut db = database("CREATE TABLE t(a); INSERT INTO t VALUES (5);");
+        assert_eq!(
+            sql_error(&mut db, "UPDATE t SET a = (SELECT 1)"),
+            "unsupported: a subquery in this place"
         );
     }
 
