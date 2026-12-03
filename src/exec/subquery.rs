@@ -276,14 +276,13 @@ fn outer_has_column(pager: &mut Pager, outer: &Select, name: &str) -> Result<boo
     };
     let schema = read_schema(pager)?;
     let refs = std::iter::once(&from.first).chain(from.joins.iter().map(|join| &join.table));
+    // A view or a missing table has no columns here: `is_ok_and` is false
+    // for it, and the outer query reports its own error.
     Ok(refs.into_iter().any(|table_ref| {
-        // A view or a missing table has no columns here; the outer query
-        // reports its own error for it.
-        let Ok(table) = Table::find(&schema, &table_ref.name) else {
-            return false;
-        };
         let visible = table_ref.alias.as_deref().unwrap_or(&table_ref.name);
-        qualifier.is_none_or(|q| visible.eq_ignore_ascii_case(q))
-            && table.column_index(column).is_some()
+        Table::find(&schema, &table_ref.name).is_ok_and(|table| {
+            qualifier.is_none_or(|q| visible.eq_ignore_ascii_case(q))
+                && table.column_index(column).is_some()
+        })
     }))
 }

@@ -86,3 +86,42 @@ fn a_wrong_column_name_is_not_correlated() {
         "no such column: zzz"
     );
 }
+
+#[test]
+fn a_view_in_the_outer_query_has_no_columns_for_the_check() {
+    let mut db =
+        database("CREATE TABLE t(a); CREATE TABLE e(n); CREATE VIEW v AS SELECT a FROM t;");
+    assert_eq!(
+        sql_error(&mut db, "SELECT (SELECT zzz FROM e) FROM v"),
+        "no such column: zzz"
+    );
+}
+
+#[test]
+fn a_subquery_works_in_every_expression_form() {
+    let mut db = database("CREATE TABLE t(a); INSERT INTO t VALUES (1), (2);");
+    let row = db
+        .query(
+            "SELECT -(SELECT 1), ~(SELECT 1), NOT (SELECT 0), 'a' LIKE (SELECT 'a') ESCAPE (SELECT '!'), \
+             CASE (SELECT 1) WHEN 1 THEN (SELECT 'y') ELSE (SELECT 'n') END, \
+             (SELECT 2) IN (1, (SELECT 2)), CAST((SELECT '7') AS INTEGER), (SELECT 1) BETWEEN 0 AND 2",
+        )
+        .unwrap()
+        .rows;
+    let want = [
+        crate::Value::Integer(-1),
+        crate::Value::Integer(-2),
+        crate::Value::Integer(1),
+        crate::Value::Integer(1),
+        crate::Value::Text("y".into()),
+        crate::Value::Integer(1),
+        crate::Value::Integer(7),
+        crate::Value::Integer(1),
+    ];
+    assert_eq!(row, [want.to_vec()]);
+    let concat = db
+        .query("SELECT group_concat(a, (SELECT '-')) FROM t")
+        .unwrap()
+        .rows;
+    assert_eq!(concat, [vec![crate::Value::Text("1-2".into())]]);
+}
