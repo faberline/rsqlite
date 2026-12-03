@@ -6,6 +6,7 @@ mod arith;
 mod cast;
 mod change;
 mod compare;
+mod compound;
 mod create;
 mod drop;
 mod expr;
@@ -25,6 +26,7 @@ pub(crate) use alter::run_alter_table;
 pub(crate) use change::{run_delete, run_update};
 pub(crate) use compare::number_to_text;
 pub(crate) use compare::{compare_values, convert_for_affinity};
+pub(crate) use compound::run_compound;
 pub(crate) use create::run_create_table;
 pub(crate) use drop::run_drop_table;
 pub(crate) use index::{run_create_index, run_drop_index};
@@ -35,6 +37,8 @@ pub use select::QueryResult;
 pub(crate) use vacuum::run_vacuum;
 pub(crate) use view::{run_create_view, run_drop_view};
 
+#[cfg(test)]
+mod tests_compound;
 #[cfg(test)]
 mod tests_drop;
 #[cfg(test)]

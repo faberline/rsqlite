@@ -1,4 +1,4 @@
-//! `ALTER TABLE ... RENAME TO`, compared with the reference program. Each
+//! `ALTER TABLE ... RENAME TO` and `ADD COLUMN`, compared with the reference program. Each
 //! test has two files (see `write::Twins`), and both get the same statements.
 
 use crate::differential::same_error;
@@ -139,4 +139,164 @@ fn a_reference_to_the_table_inside_its_own_text_is_renamed() {
         assert!(twins.step(&format!("ALTER TABLE {from} RENAME TO {to}")));
     }
     same_schema(&twins, &["d1", "d2", "d3", "d4"]);
+}
+
+// ---- ALTER TABLE ... ADD COLUMN ----
+
+/// A table with an integer key, a text column, and an index on the text column.
+const ADD_SETUP: &str = "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT); \
+    INSERT INTO t VALUES (1, 'x'), (2, 'y'); CREATE INDEX ib ON t(b);";
+
+/// The same query gives the same rows in both files.
+fn same_query(twins: &Twins, sql: &str) {
+    let ours = reference::query(&twins.ours, sql).unwrap();
+    let theirs = reference::query(&twins.theirs, sql).unwrap();
+    assert_eq!(ours, theirs, "{sql}");
+}
+
+#[test]
+fn add_column_without_default() {
+    let twins = Twins::new("alter-add-plain", ADD_SETUP);
+    assert!(twins.step("ALTER TABLE t ADD COLUMN c"));
+    same_schema(&twins, &["t"]);
+    same_query(&twins, "SELECT a, c FROM t ORDER BY a");
+}
+
+#[test]
+fn add_column_with_defaults() {
+    for (i, def) in [
+        "d INTEGER DEFAULT 7",
+        "d TEXT DEFAULT 'hi'",
+        "d REAL DEFAULT 1",
+        "d DEFAULT -3",
+        "d NOT NULL DEFAULT 0",
+        "\"q q\" INT DEFAULT 2",
+        "d   INTEGER   DEFAULT 7",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let twins = Twins::new(&format!("alter-add-default-{i}"), ADD_SETUP);
+        assert!(
+            twins.step(&format!("ALTER TABLE t ADD COLUMN {def}")),
+            "{def}"
+        );
+        same_schema(&twins, &["t"]);
+    }
+}
+
+#[test]
+fn new_and_old_rows() {
+    let twins = Twins::new("alter-add-rows", ADD_SETUP);
+    assert!(twins.step("ALTER TABLE t ADD COLUMN c INTEGER DEFAULT 7"));
+    assert!(twins.step("INSERT INTO t VALUES (3, 'z', 9)"));
+    assert!(twins.step("INSERT INTO t(a, b) VALUES (4, 'w')"));
+    // An UPDATE of the new column of an old row, and of an old column of an old row.
+    assert!(twins.step("UPDATE t SET c = c + 1 WHERE a = 1"));
+    assert!(twins.step("UPDATE t SET b = 'q' WHERE a = 2"));
+    assert!(twins.step("DELETE FROM t WHERE a = 2"));
+    same_schema(&twins, &["t"]);
+    same_query(&twins, "SELECT a, b, c FROM t WHERE c = 7 ORDER BY a");
+    same_query(&twins, "SELECT count(*) FROM t WHERE c IS NULL");
+    same_query(&twins, "SELECT a FROM t WHERE b = 'x'");
+}
+
+#[test]
+fn add_column_errors_are_the_same_as_the_reference() {
+    let twins = Twins::new(
+        "alter-add-errors",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT); INSERT INTO t VALUES (1, 'x'); \
+         CREATE VIEW v AS SELECT 1 AS x;",
+    );
+    for sql in [
+        "ALTER TABLE t ADD COLUMN b",
+        "ALTER TABLE t ADD COLUMN B",
+        "ALTER TABLE t ADD COLUMN c PRIMARY KEY",
+        "ALTER TABLE t ADD COLUMN c INTEGER PRIMARY KEY",
+        "ALTER TABLE t ADD COLUMN c UNIQUE",
+        "ALTER TABLE t ADD COLUMN c NOT NULL",
+        "ALTER TABLE t ADD COLUMN c DEFAULT (1+1)",
+        "ALTER TABLE t ADD COLUMN c DEFAULT CURRENT_TIMESTAMP",
+        "ALTER TABLE nope ADD COLUMN c",
+        "ALTER TABLE sqlite_schema ADD COLUMN c",
+        "ALTER TABLE v ADD COLUMN c",
+    ] {
+        same_error(&twins.ours, sql);
+    }
+    // A refused statement changes nothing.
+    same_schema(&twins, &["t"]);
+}
+
+#[test]
+fn add_column_with_an_existing_name_fails() {
+    let twins = Twins::new("alter-add-existing", ADD_SETUP);
+    let before = rows(&twins.ours);
+    let error = run(&twins.ours, "ALTER TABLE t ADD COLUMN b").unwrap_err();
+    assert!(
+        error.to_string().contains("duplicate column name: b"),
+        "{error}"
+    );
+    assert_eq!(rows(&twins.ours), before);
+    same_schema(&twins, &["t"]);
+}
+
+#[test]
+fn add_column_in_a_database_with_a_view() {
+    let twins = Twins::new(
+        "alter-add-view",
+        "CREATE TABLE t(a); INSERT INTO t VALUES (1); CREATE VIEW v AS SELECT * FROM t;",
+    );
+    assert!(twins.step("ALTER TABLE t ADD COLUMN c DEFAULT 1"));
+    same_schema(&twins, &["t"]);
+}
+
+#[test]
+fn add_two_columns() {
+    let twins = Twins::new("alter-add-two", ADD_SETUP);
+    assert!(twins.step("ALTER TABLE t ADD COLUMN c"));
+    assert!(twins.step("ALTER TABLE t ADD COLUMN d DEFAULT 'x'"));
+    same_schema(&twins, &["t"]);
+    same_query(&twins, "SELECT a, c, d FROM t ORDER BY a");
+}
+
+#[test]
+fn add_column_to_an_internal_table_is_refused() {
+    let twins = Twins::new(
+        "alter-add-sequence",
+        "CREATE TABLE s(a INTEGER PRIMARY KEY AUTOINCREMENT); INSERT INTO s VALUES (1);",
+    );
+    same_error(&twins.ours, "ALTER TABLE sqlite_sequence ADD COLUMN c");
+    same_schema(&twins, &["s"]);
+}
+
+#[test]
+fn not_null_and_expression_defaults_on_an_empty_table() {
+    // The reference accepts these on a table without rows: the two errors
+    // only apply when the table has a row.
+    let twins = Twins::new(
+        "alter-add-empty",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT);",
+    );
+    assert!(twins.step("ALTER TABLE t ADD COLUMN c NOT NULL"));
+    assert!(twins.step("ALTER TABLE t ADD COLUMN e DEFAULT (1+1)"));
+    same_schema(&twins, &["t"]);
+    assert!(twins.step("INSERT INTO t(a, b, c) VALUES (1, 'x', 5)"));
+    same_query(&twins, "SELECT a, b, c, e FROM t ORDER BY a");
+    // NOT NULL on `c` still holds for a new row.
+    assert!(!twins.step("INSERT INTO t(a, b) VALUES (2, 'y')"));
+}
+
+#[test]
+fn current_timestamp_default_on_an_empty_table_is_read_only() {
+    // The reference accepts the column and the writes. rsqlite cannot
+    // calculate CURRENT_TIMESTAMP, so a write to the table is unsupported.
+    let twins = Twins::new(
+        "alter-add-current-timestamp",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT);",
+    );
+    assert!(twins.step("ALTER TABLE t ADD COLUMN d DEFAULT CURRENT_TIMESTAMP"));
+    same_schema(&twins, &["t"]);
+    let error = run(&twins.ours, "INSERT INTO t(a, b) VALUES (1, 'x')").unwrap_err();
+    assert!(error.to_string().starts_with("unsupported"), "{error}");
+    same_schema(&twins, &["t"]);
 }

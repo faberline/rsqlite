@@ -2,7 +2,7 @@
 
 use crate::differential::{same, same_error};
 use crate::reference;
-use crate::write::{check, Twins};
+use crate::write::{check, run, Twins};
 
 const SCHEMA_ROWS: &str =
     "SELECT rowid, type, name, tbl_name, rootpage, sql FROM sqlite_schema ORDER BY rowid";
@@ -148,6 +148,39 @@ fn a_seq_that_is_not_an_integer_counts_as_zero() {
     assert!(twins.step("CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT, b)"));
     assert!(twins.step("INSERT INTO t(b) VALUES ('x')"));
     assert!(twins.step("UPDATE sqlite_sequence SET seq = 'abc' WHERE name = 't'"));
+    assert!(twins.step("INSERT INTO t(b) VALUES ('y')"));
+    twins.compare(&["t", "sqlite_sequence"]);
+}
+
+#[test]
+fn drop_table_of_an_autoincrement_table_is_unsupported() {
+    let twins = Twins::new(
+        "ai-drop",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT, b); INSERT INTO t(b) VALUES ('x'), ('y'), ('z')",
+    );
+    let error = run(&twins.ours, "DROP TABLE t").unwrap_err();
+    assert!(error.to_string().starts_with("unsupported"), "{error}");
+    same(&twins.ours, &["SELECT a, b FROM t ORDER BY a"]);
+    check(&twins.ours);
+}
+
+#[test]
+fn drop_table_of_a_plain_table_still_works_next_to_sequence() {
+    let twins = Twins::new(
+        "ai-drop-plain",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT, b); CREATE TABLE u(x); INSERT INTO t(b) VALUES ('x')",
+    );
+    assert!(twins.step("DROP TABLE u"));
+    twins.compare(&["t", "sqlite_sequence"]);
+}
+
+#[test]
+fn add_column_on_an_autoincrement_table_works() {
+    let twins = Twins::new(
+        "ai-add-column",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT, b); INSERT INTO t(b) VALUES ('x')",
+    );
+    assert!(twins.step("ALTER TABLE t ADD COLUMN c DEFAULT 5"));
     assert!(twins.step("INSERT INTO t(b) VALUES ('y')"));
     twins.compare(&["t", "sqlite_sequence"]);
 }

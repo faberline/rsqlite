@@ -1,8 +1,8 @@
 //! The parsers of `SELECT`, `INSERT`, `DELETE` and `UPDATE`.
 
 use super::ast::{
-    Delete, Expr, FromClause, Insert, Join, JoinKind, OrderTerm, ResultColumn, Select, Statement,
-    TableRef, Update,
+    Compound, Delete, Expr, FromClause, Insert, Join, JoinKind, OrderTerm, ResultColumn, Select,
+    SetOp, Statement, TableRef, Update,
 };
 use super::parser::{unsupported, Parser};
 use super::token::Token;
@@ -33,7 +33,61 @@ const ALIAS_STOP: [&str; 19] = [
 ];
 
 impl Parser<'_> {
+    /// A statement that starts with `SELECT`: one select, or a compound of
+    /// selects with one `ORDER BY` and one `LIMIT` for the whole result.
+    pub(super) fn select_statement(&mut self) -> Result<Statement> {
+        let first = self.select_core()?;
+        let mut rest = Vec::new();
+        loop {
+            let op = if self.keyword("UNION") {
+                match self.keyword("ALL") {
+                    true => SetOp::UnionAll,
+                    false => SetOp::Union,
+                }
+            } else if self.keyword("INTERSECT") {
+                SetOp::Intersect
+            } else if self.keyword("EXCEPT") {
+                SetOp::Except
+            } else {
+                break;
+            };
+            self.expect_keyword("SELECT")?;
+            rest.push((op, self.select_core()?));
+        }
+        let (order_by, limit, offset) = self.select_tail()?;
+        if rest.is_empty() {
+            return Ok(Statement::Select(Select {
+                order_by,
+                limit,
+                offset,
+                ..first
+            }));
+        }
+        Ok(Statement::Compound(Compound {
+            first,
+            rest,
+            order_by,
+            limit,
+            offset,
+        }))
+    }
+
+    /// A `SELECT` that a view body or a view must not extend with `UNION`.
+    /// The compound operators are refused here.
     pub(super) fn select(&mut self) -> Result<Select> {
+        let mut select = self.select_core()?;
+        self.reject(&["UNION", "EXCEPT", "INTERSECT"], "a compound SELECT")?;
+        let (order_by, limit, offset) = self.select_tail()?;
+        select.order_by = order_by;
+        select.limit = limit;
+        select.offset = offset;
+        Ok(select)
+    }
+
+    /// One `SELECT` up to, not including, `ORDER BY` and `LIMIT`. Its
+    /// `order_by`, `limit` and `offset` are empty: `select_tail` fills them
+    /// for the statement.
+    fn select_core(&mut self) -> Result<Select> {
         let distinct = self.keyword("DISTINCT");
         if !distinct {
             let _ = self.keyword("ALL");
@@ -60,7 +114,21 @@ impl Parser<'_> {
             false => None,
         };
         self.reject(&["WINDOW"], "a window definition")?;
-        self.reject(&["UNION", "EXCEPT", "INTERSECT"], "a compound SELECT")?;
+        Ok(Select {
+            distinct,
+            columns,
+            from,
+            where_clause,
+            group_by,
+            having,
+            order_by: Vec::new(),
+            limit: None,
+            offset: 0,
+        })
+    }
+
+    /// `ORDER BY` and `LIMIT`, the end of a statement or of a compound.
+    fn select_tail(&mut self) -> Result<(Vec<OrderTerm>, Option<i64>, i64)> {
         let mut order_by = Vec::new();
         if self.keyword("ORDER") {
             self.expect_keyword("BY")?;
@@ -70,17 +138,7 @@ impl Parser<'_> {
             }
         }
         let (limit, offset) = self.limit()?;
-        Ok(Select {
-            distinct,
-            columns,
-            from,
-            where_clause,
-            group_by,
-            having,
-            order_by,
-            limit,
-            offset,
-        })
+        Ok((order_by, limit, offset))
     }
 
     fn result_column(&mut self) -> Result<ResultColumn> {

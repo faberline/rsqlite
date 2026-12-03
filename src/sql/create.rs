@@ -93,7 +93,7 @@ impl Parser<'_> {
         Ok(table)
     }
 
-    fn column_def(&mut self, table: &mut CreateTable) -> Result<()> {
+    pub(super) fn column_def(&mut self, table: &mut CreateTable) -> Result<()> {
         let name = self.name()?;
         let mut type_words = Vec::new();
         while let Some(Token::Word(word)) = self.peek() {

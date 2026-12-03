@@ -7,6 +7,8 @@ use crate::schema::{read_schema, ObjectKind, SCHEMA_ROOT_PAGE};
 use crate::sql::DropTable;
 use crate::storage::Pager;
 
+use super::table::Table;
+
 /// Run a `DROP TABLE`. Its indexes and its triggers go with it.
 pub(crate) fn run_drop_table(pager: &mut Pager, drop: &DropTable) -> Result<()> {
     let name = &drop.name;
@@ -30,6 +32,12 @@ pub(crate) fn run_drop_table(pager: &mut Pager, drop: &DropTable) -> Result<()> 
         }
         return Err(Error::Sql(format!("no such table: {name}")));
     };
+    // The sequence row of an AUTOINCREMENT table is not removed yet (#159).
+    if Table::find(&entries, &entry.name).is_ok_and(|t| t.autoincrement) {
+        return Err(Error::Unsupported(
+            "DROP TABLE of an AUTOINCREMENT table".into(),
+        ));
+    }
     free_table_tree(pager, entry.root_page)?;
     // An automatic index (of a UNIQUE constraint) has no SQL text. It goes too.
     let indexes = entries

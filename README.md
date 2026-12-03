@@ -80,6 +80,17 @@ A statement text can have more than one statement, with `;` between them.
     `GROUP BY`, `HAVING` on an aggregate select filters its one group; on a
     select that is not an aggregate it gives the error
     `HAVING clause on a non-aggregate query`.
+  - Compound `SELECT`: `UNION`, `UNION ALL`, `INTERSECT` and `EXCEPT`, run
+    left to right. The parts must have the same number of result columns, or
+    the error names the operator:
+    `SELECTs to the left and right of UNION do not have the same number of result columns`.
+    One `ORDER BY` and one `LIMIT` (with `OFFSET`) apply to the whole result.
+    An `ORDER BY` term is a position of a result column, or a name that the
+    first part with that name has, as a result name or as a column. The
+    names of the result are the names of the first `SELECT`. `UNION`,
+    `INTERSECT` and `EXCEPT` remove duplicate rows, with NULL equal to NULL.
+    Without `ORDER BY` the rows of these operators can come in another order
+    than in the reference version.
   - Another name for the one table in `FROM`: `FROM t AS x` or `FROM t x`.
     The qualifier of a column is then `x`, and `t.a` is an error.
   - `WHERE` with `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NOT`,
@@ -134,7 +145,8 @@ A statement text can have more than one statement, with `;` between them.
 - `DROP TABLE [IF EXISTS] name`: the pages of the table and of its indexes go to
   the free list, and the schema rows of the table, its indexes and its triggers
   are removed. `DROP TABLE` of a view, of `sqlite_schema` and of a name that
-  starts with `sqlite_` gives the error of the reference version.
+  starts with `sqlite_` gives the error of the reference version. A table with
+  `AUTOINCREMENT` gives "unsupported" ([#159](https://github.com/faberline/rsqlite/issues/159)).
 - `CREATE VIEW [IF NOT EXISTS] name [(columns)] AS SELECT ...` and
   `DROP VIEW [IF EXISTS] name`. A `SELECT` reads a view as a table, also a view
   over a view; the view runs when it is read. `INSERT`, `UPDATE` and `DELETE`
@@ -145,6 +157,14 @@ A statement text can have more than one statement, with `;` between them.
   name. The errors are the errors of the reference version. A database with
   a view, a trigger or `AUTOINCREMENT` gives "unsupported" (see "Known
   differences").
+- `ALTER TABLE name ADD [COLUMN] column_def`: the new column goes at the end
+  of the table. The old rows are not rewritten: a missing value is the default
+  of the column. The errors are the errors of the reference version, for
+  example a duplicate name, `PRIMARY KEY`, `UNIQUE`, `NOT NULL` with the
+  default NULL, and a default that is not constant. The last two errors apply
+  only when the table has rows. A `CHECK` in the added
+  column, or a collation other than BINARY or a generated column, gives
+  "unsupported".
 - `VACUUM`: each table and index gets new pages in the order of the schema,
   the free list is empty, and the file is cut to the pages in use. The rows
   and the schema rows stay the same. `VACUUM` in a transaction gives the error
@@ -180,13 +200,12 @@ for each line. The number is the issue that adds the feature.
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - The `PRAGMA` statements other than `journal_mode` and `wal_checkpoint`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
-- `ALTER TABLE ... ADD COLUMN`, `DROP COLUMN` and `RENAME COLUMN`, the schema
+- `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN`, the schema
   name `temp` before a table name, `CREATE TEMP TABLE` and `STRICT`
   ([#34](https://github.com/faberline/rsqlite/issues/34)). `DROP TABLE` and
   `ALTER TABLE ... RENAME TO` of an `AUTOINCREMENT` table are not done yet
   ([#159](https://github.com/faberline/rsqlite/issues/159)).
-- Subqueries, `UNION` and the other compound operators, `WITH`,
-  `CREATE TABLE ... AS SELECT` and `INSERT ... SELECT`
+- Subqueries, `WITH`, `CREATE TABLE ... AS SELECT` and `INSERT ... SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER`,
@@ -260,9 +279,8 @@ These are the differences in the features that `rsqlite` has.
   view, a trigger or `AUTOINCREMENT`, because it does not rewrite a view or a
   trigger and does not move the sequence of an `AUTOINCREMENT` table. Only
   `DROP TABLE` and `ALTER TABLE ... RENAME TO` of an `AUTOINCREMENT` table are
-  not done yet ([#159](https://github.com/faberline/rsqlite/issues/159)):
-  `DROP TABLE` removes the table but not its row in `sqlite_sequence`, so a
-  table of the same name created later starts from the old `seq`.
+  not done yet ([#159](https://github.com/faberline/rsqlite/issues/159)): both
+  give the error "unsupported".
 - **Foreign keys.** `rsqlite` keeps a `REFERENCES` clause in the schema and
   does not enforce it. The reference version enforces it only after
   `PRAGMA foreign_keys = ON`.

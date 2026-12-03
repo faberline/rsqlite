@@ -1,9 +1,10 @@
 //! The parser of `ALTER TABLE`.
 //!
-//! Only `ALTER TABLE name RENAME TO new_name` is parsed. Every other form is
-//! "unsupported", and a statement cut short is a syntax error.
+//! Only `ALTER TABLE name RENAME TO new_name` and `ALTER TABLE name ADD
+//! [COLUMN] column_def` are parsed. Every other form is "unsupported", and a
+//! statement cut short is a syntax error.
 
-use super::ast::{AlterAction, AlterTable};
+use super::ast::{AddColumn, AlterAction, AlterTable, CreateTable};
 use super::parser::{unsupported, Parser};
 use super::token::{tokenize_statement, Spanned, Token};
 use crate::error::{Error, Result};
@@ -67,6 +68,9 @@ impl Parser<'_> {
     pub(super) fn alter_table(&mut self) -> Result<AlterTable> {
         self.expect_keyword("TABLE")?;
         let table = self.table_name()?;
+        if self.keyword("ADD") {
+            return self.add_column(table);
+        }
         if self.keyword("RENAME") {
             if self.keyword("TO") {
                 // The reference rejects a schema name on the new name.
@@ -88,5 +92,57 @@ impl Parser<'_> {
             return Err(self.syntax_error());
         }
         Err(unsupported("this form of ALTER TABLE"))
+    }
+
+    /// The column definition after `ADD` (the word `COLUMN` is optional).
+    /// The definition is parsed as in `CREATE TABLE`; the parts that rsqlite
+    /// cannot keep in an added column are "unsupported".
+    fn add_column(&mut self, table: String) -> Result<AlterTable> {
+        let _ = self.keyword("COLUMN");
+        let start = self.at;
+        if self.peek().is_none() {
+            return Err(self.syntax_error());
+        }
+        let mut scratch = CreateTable {
+            name: String::new(),
+            if_not_exists: false,
+            columns: Vec::new(),
+            rowid_alias: None,
+            autoincrement: false,
+            unique_keys: Vec::new(),
+            checks: Vec::new(),
+            read_limits: Vec::new(),
+            write_limits: Vec::new(),
+            sql: String::new(),
+        };
+        self.column_def(&mut scratch)?;
+        if self.peek().is_some() {
+            return Err(self.syntax_error());
+        }
+        let text = self.sql[self.tokens[start].start..self.tokens[self.at - 1].end].to_string();
+        let definition = &self.tokens[start + 1..self.at];
+        let has_word = |word: &str| {
+            definition
+                .iter()
+                .any(|t| matches!(&t.token, Token::Word(w) if w.eq_ignore_ascii_case(word)))
+        };
+        let (primary_key, unique) = (has_word("PRIMARY"), has_word("UNIQUE"));
+        if let Some(read_limit) = scratch.read_limits.first() {
+            return Err(unsupported(read_limit));
+        }
+        if !scratch.checks.is_empty() {
+            return Err(unsupported("a CHECK constraint on an added column"));
+        }
+        // `column_def` adds exactly one column when it succeeds.
+        let column = scratch.columns.remove(0);
+        Ok(AlterTable {
+            table,
+            action: AlterAction::AddColumn(AddColumn {
+                column,
+                text,
+                primary_key,
+                unique,
+            }),
+        })
     }
 }
