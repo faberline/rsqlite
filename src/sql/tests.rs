@@ -601,26 +601,49 @@ fn insert_statements() {
     let want = Insert {
         table: "t".into(),
         columns: Some(vec!["a".into(), "b c".into()]),
-        rows: vec![
+        source: InsertSource::Values(vec![
             vec![int(1), Expr::Literal(Value::Text("x".into()))],
             vec![int(-2), Expr::Literal(Value::Null)],
-        ],
+        ]),
     };
     assert_eq!(got, Statement::Insert(want));
     let got = one("insert into t values (1)");
     let want = Insert {
         table: "t".into(),
         columns: None,
-        rows: vec![vec![int(1)]],
+        source: InsertSource::Values(vec![vec![int(1)]]),
     };
     assert_eq!(got, Statement::Insert(want));
     let got = one("INSERT INTO t DEFAULT VALUES");
     let want = Insert {
         table: "t".into(),
         columns: Some(Vec::new()),
-        rows: vec![Vec::new()],
+        source: InsertSource::Values(vec![Vec::new()]),
     };
     assert_eq!(got, Statement::Insert(want));
+}
+
+#[test]
+fn insert_select_statement() {
+    let Statement::Select(sel) = one("SELECT 1") else {
+        panic!()
+    };
+    let got = one("INSERT INTO t (a) SELECT 1");
+    let want = Insert {
+        table: "t".into(),
+        columns: Some(vec!["a".into()]),
+        source: InsertSource::Select(Box::new(sel)),
+    };
+    assert_eq!(got, Statement::Insert(want));
+    let Statement::Insert(insert) = one("INSERT INTO t SELECT a FROM u ORDER BY a LIMIT 2") else {
+        panic!()
+    };
+    assert_eq!(insert.columns, None);
+    let InsertSource::Select(select) = insert.source else {
+        panic!()
+    };
+    assert_eq!(select.order_by.len(), 1);
+    assert_eq!(select.limit, Some(2));
 }
 
 #[test]

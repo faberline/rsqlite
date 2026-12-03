@@ -135,6 +135,12 @@ A statement text can have more than one statement, with `;` between them.
   "CHECK constraint failed", and the statement changes nothing.
 - `INSERT INTO ... VALUES` with one or more rows, a column list, and
   `DEFAULT VALUES`. A row without a rowid gets the next rowid.
+- `INSERT INTO t [(columns)] SELECT ...`: the `SELECT` can be any `SELECT` that
+  rsqlite runs (with `WHERE`, `ORDER BY`, `LIMIT`, joins and `GROUP BY`; not a
+  compound `SELECT` and not `WITH`). rsqlite reads all rows of the `SELECT`
+  first and then inserts them, so `INSERT INTO t SELECT * FROM t` copies the
+  table once. A wrong number of columns gives the error of the reference
+  version, and the statement changes nothing.
 - `DELETE FROM ... WHERE`.
 - `DROP TABLE [IF EXISTS] name`: the pages of the table and of its indexes go to
   the free list, and the schema rows of the table, its indexes and its triggers
@@ -196,7 +202,7 @@ for each line. The number is the issue that adds the feature.
 - `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN`, the schema
   name `temp` before a table name, `AUTOINCREMENT`, `CREATE TEMP TABLE` and
   `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
-- Subqueries, `WITH`, `CREATE TABLE ... AS SELECT` and `INSERT ... SELECT`
+- Subqueries, `WITH` and `CREATE TABLE ... AS SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER`,

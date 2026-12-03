@@ -234,7 +234,6 @@ fn each_unsupported_statement_says_so() {
         "CREATE TABLE n(a PRIMARY KEY DESC)",
         "CREATE TABLE n(a INTEGER PRIMARY KEY AUTOINCREMENT)",
         "CREATE TABLE n(a COLLATE NOCASE)",
-        "INSERT INTO plain SELECT 1, 2, 3",
         "INSERT OR REPLACE INTO plain VALUES (1, 2, 3)",
         "REPLACE INTO plain VALUES (1, 2, 3)",
         "UPDATE OR IGNORE plain SET a = 1",

@@ -135,7 +135,6 @@ fn features_that_are_not_supported() {
             "INSERT OR REPLACE INTO t VALUES (1)",
             "INSERT OR with a conflict action",
         ),
-        ("INSERT INTO t SELECT 1", "INSERT with a SELECT"),
         (
             "UPDATE OR IGNORE t SET a = 1",
             "UPDATE OR with a conflict action",

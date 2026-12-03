@@ -260,12 +260,21 @@ pub struct Compound {
     pub offset: i64,
 }
 
+/// Where the rows of an `INSERT` come from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InsertSource {
+    /// `VALUES (...), (...)`, or `DEFAULT VALUES` (one empty row).
+    Values(Vec<Vec<Expr>>),
+    /// `SELECT ...`.
+    Select(Box<Select>),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Insert {
     pub table: String,
     /// The column list. `None` when the SQL gives none.
     pub columns: Option<Vec<String>>,
-    pub rows: Vec<Vec<Expr>>,
+    pub source: InsertSource,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -1,8 +1,8 @@
 //! The parsers of `SELECT`, `INSERT`, `DELETE` and `UPDATE`.
 
 use super::ast::{
-    Compound, Delete, Expr, FromClause, Insert, Join, JoinKind, OrderTerm, ResultColumn, Select,
-    SetOp, Statement, TableRef, Update,
+    Compound, Delete, Expr, FromClause, Insert, InsertSource, Join, JoinKind, OrderTerm,
+    ResultColumn, Select, SetOp, Statement, TableRef, Update,
 };
 use super::parser::{unsupported, Parser};
 use super::token::Token;
@@ -274,10 +274,18 @@ impl Parser<'_> {
             return Ok(Insert {
                 table,
                 columns: Some(Vec::new()),
-                rows: vec![Vec::new()],
+                source: InsertSource::Values(vec![Vec::new()]),
             });
         }
-        self.reject(&["SELECT", "WITH"], "INSERT with a SELECT")?;
+        if self.keyword("SELECT") {
+            let select = self.select()?;
+            return Ok(Insert {
+                table,
+                columns,
+                source: InsertSource::Select(Box::new(select)),
+            });
+        }
+        self.reject(&["WITH"], "INSERT with a WITH clause")?;
         self.expect_keyword("VALUES")?;
         let mut rows = Vec::new();
         loop {
@@ -292,7 +300,7 @@ impl Parser<'_> {
                 return Ok(Insert {
                     table,
                     columns,
-                    rows,
+                    source: InsertSource::Values(rows),
                 });
             }
         }

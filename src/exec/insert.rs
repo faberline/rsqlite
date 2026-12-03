@@ -3,12 +3,13 @@
 use super::compare::{apply_affinity, truth};
 use super::expr::{bind, eval, Row, ROWID_NAMES};
 use super::keys::insert_keys;
+use super::select::run_select;
 use super::table::Table;
 use crate::btree::{insert_row, max_rowid};
 use crate::error::{Error, Result};
 use crate::format::encode_record;
 use crate::schema::read_schema;
-use crate::sql::{Affinity, Insert};
+use crate::sql::{Affinity, Insert, InsertSource};
 use crate::storage::Pager;
 use crate::value::Value;
 
@@ -38,13 +39,9 @@ fn targets(table: &Table, insert: &Insert) -> Result<Vec<Target>> {
     Ok(targets)
 }
 
-/// The number of values in each row must agree with the targets.
-fn check_counts(table: &Table, insert: &Insert, targets: usize) -> Result<()> {
-    let count = insert.rows[0].len();
-    if insert.rows.iter().any(|row| row.len() != count) {
-        let message = "all VALUES must have the same number of terms";
-        return Err(Error::Sql(message.to_string()));
-    }
+/// The number of values of a row (or of the result columns of a `SELECT`)
+/// must agree with the targets.
+fn check_counts(table: &Table, insert: &Insert, count: usize, targets: usize) -> Result<()> {
     // `DEFAULT VALUES` has an empty column list and no values.
     let message = match &insert.columns {
         _ if count == targets => return Ok(()),
@@ -92,64 +89,99 @@ pub(super) fn check_constraints(table: &Table, rowid: i64, values: &[Value]) -> 
     Ok(())
 }
 
-/// Run an `INSERT`.
+/// Run an `INSERT`. The rows come first, all of them: a `SELECT` is read
+/// to the end before the first row is written, so `INSERT INTO t SELECT * FROM t`
+/// does not see its own rows.
 pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<()> {
     let table = Table::find_for_change(&read_schema(pager)?, &insert.table)?;
     table.check_writable()?;
     let targets = targets(&table, insert)?;
-    check_counts(&table, insert, targets.len())?;
-    let no_row = Row {
-        rowids: &[],
-        values: &[],
-    };
-    for exprs in &insert.rows {
-        let mut values: Vec<Option<Value>> = vec![None; table.columns.len()];
-        let mut rowid = None;
-        for (target, expr) in targets.iter().zip(exprs) {
-            let value = eval(&bind(expr, &[])?, &no_row)?;
-            match target {
-                Target::Column(index) if table.rowid_alias == Some(*index) => rowid = Some(value),
-                Target::Column(index) => values[*index] = Some(value),
-                Target::Rowid => rowid = Some(value),
+    let rows = match &insert.source {
+        InsertSource::Values(lists) => {
+            let count = lists.first().map_or(0, Vec::len);
+            if lists.iter().any(|exprs| exprs.len() != count) {
+                let message = "all VALUES must have the same number of terms";
+                return Err(Error::Sql(message.to_string()));
             }
-        }
-        let mut record = Vec::new();
-        for (value, column) in values.into_iter().zip(&table.columns) {
-            let value = match value {
-                Some(value) => apply_affinity(value, column.affinity),
-                None => column.default_value()?,
+            check_counts(&table, insert, count, targets.len())?;
+            let no_row = Row {
+                rowids: &[],
+                values: &[],
             };
-            let is_alias = table.rowid_alias == Some(record.len());
-            if value == Value::Null && column.not_null && !is_alias {
-                let message = format!("NOT NULL constraint failed: {}.{}", table.name, column.name);
-                return Err(Error::Sql(message));
-            }
-            record.push(value);
-        }
-        let rowid = match explicit_rowid(rowid.unwrap_or(Value::Null))? {
-            Some(rowid) => rowid,
-            None => match max_rowid(pager, table.root_page)? {
-                None => 1,
-                Some(i64::MAX) => {
-                    return Err(Error::Unsupported(
-                        "a new rowid after the largest rowid".into(),
-                    ))
+            let mut rows = Vec::with_capacity(lists.len());
+            for exprs in lists {
+                let mut row = Vec::with_capacity(count);
+                for expr in exprs {
+                    row.push(eval(&bind(expr, &[])?, &no_row)?);
                 }
-                Some(max) => max + 1,
-            },
+                rows.push(row);
+            }
+            rows
+        }
+        InsertSource::Select(select) => {
+            let result = run_select(pager, select)?;
+            check_counts(&table, insert, result.columns.len(), targets.len())?;
+            result.rows
+        }
+    };
+    for row in rows {
+        insert_values(pager, &table, &targets, row)?;
+    }
+    Ok(())
+}
+
+/// Write one row. `row` has one value for each target, in order.
+fn insert_values(
+    pager: &mut Pager,
+    table: &Table,
+    targets: &[Target],
+    row: Vec<Value>,
+) -> Result<()> {
+    let mut values: Vec<Option<Value>> = vec![None; table.columns.len()];
+    let mut rowid = None;
+    for (target, value) in targets.iter().zip(row) {
+        match target {
+            Target::Column(index) if table.rowid_alias == Some(*index) => rowid = Some(value),
+            Target::Column(index) => values[*index] = Some(value),
+            Target::Rowid => rowid = Some(value),
+        }
+    }
+    let mut record = Vec::new();
+    for (value, column) in values.into_iter().zip(&table.columns) {
+        let value = match value {
+            Some(value) => apply_affinity(value, column.affinity),
+            None => column.default_value()?,
         };
-        // The alias column holds the rowid in the row that the checks and the keys see.
-        let mut row = record.clone();
-        if let Some(alias) = table.rowid_alias {
-            row[alias] = Value::Integer(rowid);
+        let is_alias = table.rowid_alias == Some(record.len());
+        if value == Value::Null && column.not_null && !is_alias {
+            let message = format!("NOT NULL constraint failed: {}.{}", table.name, column.name);
+            return Err(Error::Sql(message));
         }
-        check_constraints(&table, rowid, &row)?;
-        if !insert_row(pager, table.root_page, rowid, &encode_record(&record))? {
-            return Err(unique_error(&table));
-        }
-        if !table.indexes.is_empty() {
-            insert_keys(pager, &table, &row, rowid)?;
-        }
+        record.push(value);
+    }
+    let rowid = match explicit_rowid(rowid.unwrap_or(Value::Null))? {
+        Some(rowid) => rowid,
+        None => match max_rowid(pager, table.root_page)? {
+            None => 1,
+            Some(i64::MAX) => {
+                return Err(Error::Unsupported(
+                    "a new rowid after the largest rowid".into(),
+                ))
+            }
+            Some(max) => max + 1,
+        },
+    };
+    // The alias column holds the rowid in the row that the checks and the keys see.
+    let mut row = record.clone();
+    if let Some(alias) = table.rowid_alias {
+        row[alias] = Value::Integer(rowid);
+    }
+    check_constraints(table, rowid, &row)?;
+    if !insert_row(pager, table.root_page, rowid, &encode_record(&record))? {
+        return Err(unique_error(table));
+    }
+    if !table.indexes.is_empty() {
+        insert_keys(pager, table, &row, rowid)?;
     }
     Ok(())
 }
