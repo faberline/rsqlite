@@ -143,7 +143,8 @@ A statement text can have more than one statement, with `;` between them.
   of the table. The old rows are not rewritten: a missing value is the default
   of the column. The errors are the errors of the reference version, for
   example a duplicate name, `PRIMARY KEY`, `UNIQUE`, `NOT NULL` with the
-  default NULL, and a default that is not constant. A `CHECK` in the added
+  default NULL, and a default that is not constant. The last two errors apply
+  only when the table has rows. A `CHECK` in the added
   column, or a collation other than BINARY or a generated column, gives
   "unsupported".
 - `VACUUM`: each table and index gets new pages in the order of the schema,

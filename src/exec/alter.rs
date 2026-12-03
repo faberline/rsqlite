@@ -4,7 +4,7 @@
 //! the schema row of the table gets its text. The old rows are not rewritten.
 
 use super::table::Table;
-use crate::btree::{delete_row, insert_row};
+use crate::btree::{delete_row, insert_row, TableCursor};
 use crate::error::{Error, Result};
 use crate::format::encode_record;
 use crate::schema::{read_schema, ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
@@ -132,17 +132,20 @@ fn add_column(pager: &mut Pager, table_name: &str, add: &AddColumn) -> Result<()
     if add.unique {
         return Err(Error::Sql("Cannot add a UNIQUE column".into()));
     }
-    match &add.column.default {
+    // The reference refuses these two defaults only when the table has a row.
+    // On an empty table the statement succeeds.
+    let refused = match &add.column.default {
         ColumnDefault::Value(Value::Null) if add.column.not_null => {
-            return Err(Error::Sql(
-                "Cannot add a NOT NULL column with default value NULL".into(),
-            ));
+            Some("Cannot add a NOT NULL column with default value NULL")
         }
-        ColumnDefault::Value(_) => {}
+        ColumnDefault::Value(_) => None,
         ColumnDefault::Expression | ColumnDefault::Computed(_) => {
-            return Err(Error::Sql(
-                "Cannot add a column with non-constant default".into(),
-            ));
+            Some("Cannot add a column with non-constant default")
+        }
+    };
+    if let Some(message) = refused {
+        if has_rows(pager, table.root_page)? {
+            return Err(Error::Sql(message.into()));
         }
     }
 
@@ -159,6 +162,11 @@ fn add_column(pager: &mut Pager, table_name: &str, add: &AddColumn) -> Result<()
     delete_row(pager, SCHEMA_ROOT_PAGE, row.rowid)?;
     insert_row(pager, SCHEMA_ROOT_PAGE, row.rowid, &values)?;
     pager.change_schema_cookie()
+}
+
+/// Whether the table with the root page `root` has a row.
+fn has_rows(pager: &mut Pager, root: u32) -> Result<bool> {
+    Ok(TableCursor::new(root).next_row(pager)?.is_some())
 }
 
 /// The schema row of `entry` after the table `old` is renamed to `new`.

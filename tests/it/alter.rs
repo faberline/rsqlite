@@ -268,3 +268,21 @@ fn add_column_to_an_internal_table_is_refused() {
     same_error(&twins.ours, "ALTER TABLE sqlite_sequence ADD COLUMN c");
     same_schema(&twins, &["s"]);
 }
+
+#[test]
+fn not_null_and_expression_defaults_on_an_empty_table() {
+    // The reference accepts these on a table without rows: the two errors
+    // only apply when the table has a row.
+    let twins = Twins::new(
+        "alter-add-empty",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT);",
+    );
+    assert!(twins.step("ALTER TABLE t ADD COLUMN c NOT NULL"));
+    assert!(twins.step("ALTER TABLE t ADD COLUMN d DEFAULT CURRENT_TIMESTAMP"));
+    assert!(twins.step("ALTER TABLE t ADD COLUMN e DEFAULT (1+1)"));
+    same_schema(&twins, &["t"]);
+    assert!(twins.step("INSERT INTO t(a, b, c) VALUES (1, 'x', 5)"));
+    same_query(&twins, "SELECT a, b, c, e FROM t ORDER BY a");
+    // NOT NULL on `c` still holds for a new row.
+    assert!(!twins.step("INSERT INTO t(a, b) VALUES (2, 'y')"));
+}
