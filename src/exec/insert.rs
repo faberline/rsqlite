@@ -5,9 +5,9 @@ use super::expr::{bind, eval, Row, ROWID_NAMES};
 use super::keys::insert_keys;
 use super::select::run_select;
 use super::table::Table;
-use crate::btree::{insert_row, max_rowid};
+use crate::btree::{delete_row, insert_row, max_rowid, TableCursor};
 use crate::error::{Error, Result};
-use crate::format::encode_record;
+use crate::format::{decode_record, encode_record};
 use crate::schema::read_schema;
 use crate::sql::{Affinity, Insert, InsertSource};
 use crate::storage::Pager;
@@ -159,8 +159,22 @@ fn insert_values(
         }
         record.push(value);
     }
+    let seq_before = if table.autoincrement {
+        sequence(pager, &table.name)?
+    } else {
+        0
+    };
     let rowid = match explicit_rowid(rowid.unwrap_or(Value::Null))? {
         Some(rowid) => rowid,
+        None if table.autoincrement => {
+            let largest = max_rowid(pager, table.root_page)?
+                .unwrap_or(0)
+                .max(seq_before);
+            if largest == i64::MAX {
+                return Err(Error::Sql("database or disk is full".into()));
+            }
+            largest + 1
+        }
         None => match max_rowid(pager, table.root_page)? {
             None => 1,
             Some(i64::MAX) => {
@@ -182,6 +196,60 @@ fn insert_values(
     }
     if !table.indexes.is_empty() {
         insert_keys(pager, table, &row, rowid)?;
+    }
+    if table.autoincrement && rowid > seq_before {
+        set_sequence(pager, &table.name, rowid)?;
+    }
+    Ok(())
+}
+
+/// The root page of `sqlite_sequence`, and its rows: (rowid, values).
+type SequenceRows = (u32, Vec<(i64, Vec<Value>)>);
+
+/// The rows of `sqlite_sequence`, and the root page of the table.
+fn sequence_rows(pager: &mut Pager) -> Result<SequenceRows> {
+    let table = Table::find(&read_schema(pager)?, "sqlite_sequence")?;
+    let encoding = pager.header().text_encoding;
+    let mut cursor = TableCursor::new(table.root_page);
+    let mut rows = Vec::new();
+    while let Some((rowid, payload)) = cursor.next_row(pager)? {
+        rows.push((rowid, table.row(rowid, decode_record(&payload, encoding)?)?));
+    }
+    Ok((table.root_page, rows))
+}
+
+/// The `seq` of a row of `sqlite_sequence`. A value that is not an integer is 0.
+fn seq_of(values: &[Value]) -> i64 {
+    match values[1] {
+        Value::Integer(seq) => seq,
+        _ => 0,
+    }
+}
+
+/// The `seq` of the table `name`; 0 when `sqlite_sequence` has no row for it.
+fn sequence(pager: &mut Pager, name: &str) -> Result<i64> {
+    let (_, rows) = sequence_rows(pager)?;
+    let key = Value::Text(name.to_string());
+    Ok(rows
+        .iter()
+        .find(|(_, values)| values[0] == key)
+        .map_or(0, |(_, values)| seq_of(values)))
+}
+
+/// Set the `seq` of the table `name`: replace its row, or add one.
+fn set_sequence(pager: &mut Pager, name: &str, seq: i64) -> Result<()> {
+    let (root, rows) = sequence_rows(pager)?;
+    let key = Value::Text(name.to_string());
+    let record = encode_record(&[key.clone(), Value::Integer(seq)]);
+    match rows.iter().find(|(_, values)| values[0] == key) {
+        Some((rowid, _)) => {
+            delete_row(pager, root, *rowid)?;
+            insert_row(pager, root, *rowid, &record)?;
+        }
+        None => {
+            let rowid = max_rowid(pager, root)?.map_or(1, |max| max + 1);
+            insert_row(pager, root, rowid, &record)?;
+        }
     }
     Ok(())
 }

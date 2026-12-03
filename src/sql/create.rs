@@ -27,6 +27,9 @@ const TABLE_CONSTRAINT_WORDS: [&str; 5] = ["CONSTRAINT", "PRIMARY", "UNIQUE", "C
 const OTHER_OBJECTS: [&str; 4] = ["TRIGGER", "VIRTUAL", "TEMP", "TEMPORARY"];
 const NOT_ROWID: &str = "a PRIMARY KEY that is not the rowid";
 
+/// The error of `AUTOINCREMENT` on a key that is not an `INTEGER PRIMARY KEY`.
+const AUTOINCREMENT_ERROR: &str = "AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY";
+
 /// Add the key of an automatic index, unless the table has the same key.
 fn add_unique_key(table: &mut CreateTable, key: Vec<usize>) {
     if !table.unique_keys.contains(&key) {
@@ -55,6 +58,7 @@ impl Parser<'_> {
             if_not_exists,
             columns: Vec::new(),
             rowid_alias: None,
+            autoincrement: false,
             unique_keys: Vec::new(),
             checks: Vec::new(),
             read_limits: Vec::new(),
@@ -124,7 +128,10 @@ impl Parser<'_> {
                 let _ = self.keyword("ASC");
                 self.conflict_clause(table)?;
                 if self.keyword("AUTOINCREMENT") {
-                    table.write_limits.push("AUTOINCREMENT".to_string());
+                    if !(is_integer && !descending) {
+                        return Err(Error::Sql(AUTOINCREMENT_ERROR.to_string()));
+                    }
+                    table.autoincrement = true;
                 }
                 let position = table.columns.len();
                 match (is_integer, descending) {
