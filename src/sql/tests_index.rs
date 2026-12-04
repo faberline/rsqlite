@@ -19,6 +19,7 @@ fn syntax(sql: &str) -> String {
 fn create_index_is_parsed() {
     let got = parse("CREATE UNIQUE INDEX IF NOT EXISTS i ON t(a, b ASC);").unwrap();
     let want = Statement::CreateIndex(CreateIndex {
+        schema: SchemaName::Unspecified,
         name: "i".into(),
         table: "t".into(),
         unique: true,
@@ -29,6 +30,7 @@ fn create_index_is_parsed() {
     assert_eq!(got, vec![want]);
     let got = parse("CREATE INDEX \"x y\" ON t(a)").unwrap();
     let want = Statement::CreateIndex(CreateIndex {
+        schema: SchemaName::Unspecified,
         name: "x y".into(),
         table: "t".into(),
         unique: false,
@@ -90,6 +92,7 @@ fn index_syntax_errors() {
 fn drop_table_is_parsed() {
     let want = |name: &str, if_exists| {
         vec![Statement::DropTable(DropTable {
+            schema: SchemaName::Unspecified,
             name: name.into(),
             if_exists,
         })]
@@ -105,9 +108,5 @@ fn drop_table_is_parsed() {
 fn drop_table_errors() {
     assert_eq!(syntax("DROP TABLE"), "incomplete input");
     assert!(syntax("DROP TABLE IF t").starts_with("near \"t\""));
-    assert_eq!(
-        unsupported("DROP TABLE temp.t"),
-        "a schema name before a table name"
-    );
     assert_eq!(unsupported("DROP TRIGGER g"), "the statement DROP");
 }

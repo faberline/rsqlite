@@ -210,7 +210,9 @@ A statement text can have more than one statement, with `;` between them.
   `Database::execute_with`. The numbers start at 1 in each statement. A
   parameter with no value is NULL. A parameter in `CREATE TABLE` is not
   supported.
-- A table name may start with the schema name `main` (not case sensitive).
+- A table name may start with the schema name `main`, `temp` or `temporary`
+  (not case sensitive). `temp` and `temporary` give "unsupported" until the
+  temp database is done ([#171](https://github.com/faberline/rsqlite/issues/171)).
   Another schema name gives an error.
 - Error messages for a table or column that does not exist, a syntax error,
   a `NOT NULL` or rowid conflict, and a wrong use of a transaction are the
@@ -232,7 +234,8 @@ for each line. The number is the issue that adds the feature.
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
 - `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN`, the schema
   name `temp` before a table name, `CREATE TEMP TABLE` and
-  `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
+  `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)); the temp
+  database is in [#171](https://github.com/faberline/rsqlite/issues/171).
 - A correlated subquery, `WITH` and
   `CREATE TABLE ... AS SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).

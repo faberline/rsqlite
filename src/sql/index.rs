@@ -24,7 +24,7 @@ impl Parser<'_> {
             return Err(unsupported("a schema name before an index name"));
         }
         self.expect_keyword("ON")?;
-        let table = self.table_name()?;
+        let (schema, table) = self.table_name()?;
         self.expect_symbol("(")?;
         let mut columns = Vec::new();
         loop {
@@ -54,6 +54,7 @@ impl Parser<'_> {
         let sql = format!("{prefix}{}", &self.sql[start..end]);
         Ok(CreateIndex {
             name,
+            schema,
             table,
             unique,
             if_not_exists,
@@ -81,7 +82,11 @@ impl Parser<'_> {
         if if_exists {
             self.expect_keyword("EXISTS")?;
         }
-        let name = self.table_name()?;
-        Ok(DropTable { name, if_exists })
+        let (schema, name) = self.table_name()?;
+        Ok(DropTable {
+            schema,
+            name,
+            if_exists,
+        })
     }
 }

@@ -26,6 +26,7 @@ fn a_plain_table() {
     let mut name = column("name", "text");
     name.not_null = true;
     let want = CreateTable {
+        schema: SchemaName::Unspecified,
         name: "T1".into(),
         if_not_exists: true,
         columns: vec![
