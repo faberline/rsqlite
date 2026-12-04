@@ -168,10 +168,64 @@ fn a_statement_over_both_databases_is_unsupported() {
     );
 }
 
-#[test]
-fn a_temp_change_inside_begin_is_unsupported() {
-    we_say_unsupported(
-        "BEGIN; CREATE TEMP TABLE n(a); COMMIT;",
-        "a change of the temp database inside BEGIN",
+/// The two programs run `script` on two copies of one file, and the files must hold the same
+/// rows of `m` afterwards. The reference program must find no fault in the file of rsqlite.
+fn same_file_after(script: &str) {
+    let dir = TempDir::new("temp-table-file");
+    let (ours, theirs) = (dir.file("ours.db"), dir.file("theirs.db"));
+    reference::exec(&ours, SETUP).unwrap();
+    reference::exec(&theirs, SETUP).unwrap();
+    reference::exec(&theirs, script).unwrap();
+    let mut database = rsqlite::Database::open(&ours).unwrap();
+    database.query(script).unwrap();
+    drop(database);
+    let read = "SELECT a, b FROM m ORDER BY a";
+    assert_eq!(
+        reference::query(&ours, read).unwrap(),
+        reference::query(&theirs, read).unwrap(),
+        "{script}"
     );
+    check(&ours);
+}
+
+#[test]
+fn begin_rollback_covers_both_databases() {
+    let prefix = "CREATE TEMP TABLE t(a); INSERT INTO t VALUES (10); BEGIN; INSERT INTO m VALUES (3,'main3'); INSERT INTO t VALUES (20); UPDATE t SET a = 11 WHERE a = 10;";
+    same_script(&format!(
+        "{prefix} ROLLBACK; SELECT a, b FROM m ORDER BY a;"
+    ));
+    same_script(&format!("{prefix} ROLLBACK; SELECT a FROM t ORDER BY a;"));
+    same_script(&format!("{prefix} COMMIT; SELECT a, b FROM m ORDER BY a;"));
+    same_script(&format!("{prefix} COMMIT; SELECT a FROM t ORDER BY a;"));
+}
+
+#[test]
+fn begin_with_a_temp_table_made_inside() {
+    same_script_error(
+        "BEGIN; CREATE TEMP TABLE t(a); INSERT INTO t VALUES (1); ROLLBACK; SELECT a FROM t;",
+    );
+    same_script(
+        "BEGIN; CREATE TEMP TABLE t(a); INSERT INTO t VALUES (1); COMMIT; SELECT a FROM t;",
+    );
+}
+
+#[test]
+fn a_temp_only_transaction() {
+    same_script(
+        "CREATE TEMP TABLE t(a); BEGIN; INSERT INTO t VALUES (1), (2); DELETE FROM t WHERE a = 1; COMMIT; SELECT a FROM t ORDER BY a;",
+    );
+    same_script(
+        "CREATE TEMP TABLE t(a); INSERT INTO t VALUES (7); BEGIN; DELETE FROM t; ROLLBACK; SELECT a FROM t;",
+    );
+}
+
+#[test]
+fn the_file_after_begin_over_both_databases() {
+    same_file_after(
+        "CREATE TEMP TABLE t(a); BEGIN; INSERT INTO m VALUES (3,'x'); INSERT INTO t VALUES (1); ROLLBACK;",
+    );
+    same_file_after(
+        "CREATE TEMP TABLE t(a); BEGIN; INSERT INTO m VALUES (3,'x'); INSERT INTO t VALUES (1); COMMIT;",
+    );
+    same_file_after("BEGIN; CREATE TEMP TABLE t(a); UPDATE m SET b = 'y' WHERE a = 1; COMMIT;");
 }
