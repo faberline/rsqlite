@@ -23,15 +23,16 @@ fn same_script(script: &str) {
 /// Both programs refuse `script`, and the reference message contains ours.
 fn same_script_error(script: &str) {
     let dir = TempDir::new("temp-table-error");
-    let db = dir.file("a.db");
-    reference::exec(&db, SETUP).unwrap();
-    let want = reference::query(&db, script).unwrap_err();
-    let got = rsqlite_rows(&db, script).unwrap_err();
+    let (ours, theirs) = (dir.file("ours.db"), dir.file("theirs.db"));
+    reference::exec(&ours, SETUP).unwrap();
+    reference::exec(&theirs, SETUP).unwrap();
+    let want = reference::query(&theirs, script).unwrap_err();
+    let got = rsqlite_rows(&ours, script).unwrap_err();
     assert!(
         want.contains(&got),
         "{script}: rsqlite `{got}`, reference `{want}`"
     );
-    check(&db);
+    check(&ours);
 }
 
 /// rsqlite refuses `script` with a message that contains `text`. The reference program accepts it.
