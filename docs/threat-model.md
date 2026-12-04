@@ -1,6 +1,6 @@
 # Threat model
 
-State: draft. The crate has no database function yet.
+State: draft. The crate has the `Database` API (`src/db.rs`) with the file reader and writer.
 
 ## What an attacker controls
 
