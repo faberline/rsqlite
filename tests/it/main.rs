@@ -36,6 +36,7 @@ mod schema;
 mod schema_name;
 mod select;
 mod subquery;
+mod temp_schema;
 mod temp_table;
 mod vacuum;
 mod view;

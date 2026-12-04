@@ -148,6 +148,7 @@ A statement text can have more than one statement, with `;` between them.
   - `ORDER BY` with one or more terms, `ASC` and `DESC`, and a column number.
   - `LIMIT n`, `LIMIT n OFFSET m` and `LIMIT m, n`.
   - The tables `sqlite_schema` and `sqlite_master`.
+  - `sqlite_temp_schema` and `sqlite_temp_master` (also `temp.sqlite_schema` and `temp.sqlite_master`) list the objects of the temp database; `sqlite_schema` lists only the objects of the file.
 - `CREATE TABLE`, with `IF NOT EXISTS`: column types, `NOT NULL`, constant
   defaults, an `INTEGER PRIMARY KEY` column, `UNIQUE` and `PRIMARY KEY`
   constraints, and a `REFERENCES` clause.
