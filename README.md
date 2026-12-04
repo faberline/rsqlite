@@ -211,9 +211,11 @@ A statement text can have more than one statement, with `;` between them.
   parameter with no value is NULL. A parameter in `CREATE TABLE` is not
   supported.
 - A table name may start with the schema name `main`, `temp` or `temporary`
-  (not case sensitive). `temp` and `temporary` give "unsupported" until the
-  temp database is done ([#171](https://github.com/faberline/rsqlite/issues/171)).
-  Another schema name gives an error.
+  (not case sensitive). Another schema name gives an error.
+- `CREATE TEMP TABLE` and `CREATE TEMPORARY TABLE` make a table in the temp
+  database: a second database in memory that ends with the `Database` and is
+  never saved in the file. `temp.t` names it. A name with no schema is searched
+  in temp, then in main. All single-table statements work on a temp table.
 - Error messages for a table or column that does not exist, a syntax error,
   a `NOT NULL` or rowid conflict, and a wrong use of a transaction are the
   messages of the reference version.
@@ -232,10 +234,8 @@ for each line. The number is the issue that adds the feature.
   ([#29](https://github.com/faberline/rsqlite/issues/29)).
 - The `PRAGMA` statements other than `journal_mode` and `wal_checkpoint`
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
-- `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN`, the schema
-  name `temp` before a table name, `CREATE TEMP TABLE` and
-  `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)); the temp
-  database is in [#171](https://github.com/faberline/rsqlite/issues/171).
+- `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN` and
+  `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
 - A correlated subquery, `WITH` and
   `CREATE TABLE ... AS SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
@@ -319,6 +319,13 @@ These are the differences in the features that `rsqlite` has.
   message starts with `Error: `, and the `sqlite3` program adds other words
   and a line number. The output of a `SELECT` is the default output of the
   `sqlite3` program.
+- **Temp database.** A statement that names a table of main and a table of
+  temp (in `FROM`, a join, a compound `SELECT`, `INSERT ... SELECT` or a
+  subquery) gives "unsupported", because the temp database is a second pager.
+  A view of main never reads a temp table (the reference version does the same).
+- **Temp database and `BEGIN`.** A change of the temp database inside `BEGIN`
+  gives "unsupported" until [#143](https://github.com/faberline/rsqlite/issues/143).
+  A read of a temp table inside `BEGIN` works.
 
 ## Checked behaviour
 

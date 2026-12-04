@@ -9,8 +9,12 @@ use crate::exec::{
     run_drop_table, run_drop_view, run_insert, run_select, run_update, run_vacuum,
     set_journal_mode, wal_checkpoint, QueryResult,
 };
-use crate::sql::{parse_statement_temp, Statement};
-use crate::storage::{Pager, Storage};
+use crate::schema::{read_schema, ObjectKind};
+use crate::sql::{
+    compound_tables, delete_tables, insert_tables, parse_statement_with, select_tables,
+    update_tables, SchemaName, Statement, TableName,
+};
+use crate::storage::{MemStorage, Pager, Storage};
 use crate::value::Value;
 
 /// An open database.
@@ -25,8 +29,17 @@ use crate::value::Value;
 /// ```
 pub struct Database {
     pager: Pager,
+    /// The temp database: made at the first temp statement, in memory, never saved.
+    temp: Option<Pager>,
     /// `BEGIN` started a transaction that has no `COMMIT` or `ROLLBACK` yet.
     explicit: bool,
+}
+
+/// The pager that a statement uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Main,
+    Temp,
 }
 
 impl Database {
@@ -35,6 +48,7 @@ impl Database {
     pub fn open(path: impl AsRef<Path>) -> Result<Database> {
         Ok(Database {
             pager: Pager::open(path)?,
+            temp: None,
             explicit: false,
         })
     }
@@ -43,6 +57,7 @@ impl Database {
     pub fn from_storage(storage: Box<dyn Storage>) -> Result<Database> {
         Ok(Database {
             pager: Pager::from_storage(storage)?,
+            temp: None,
             explicit: false,
         })
     }
@@ -65,6 +80,8 @@ impl Database {
     /// the changes are in the database file only after `COMMIT`, and
     /// `ROLLBACK` drops them. A transaction that is open when the
     /// `Database` is dropped is dropped too.
+    ///
+    /// `CREATE TEMP TABLE` makes a table in the temp database, which is in memory and ends with the `Database`.
     pub fn query(&mut self, sql: &str) -> Result<QueryResult> {
         let mut last = QueryResult {
             columns: Vec::new(),
@@ -119,38 +136,96 @@ impl Database {
     ) -> Result<()> {
         self.pager.refresh()?;
         let mut from = 0;
-        while let Some((statement, next, temp)) = parse_statement_temp(sql, from, params)? {
+        while let Some((statement, next)) = parse_statement_with(sql, from, params)? {
             from = next;
-            if temp {
-                return Err(Error::Unsupported("the temp database".into()));
-            }
             match statement {
-                Statement::Select(select) => each(run_select(&mut self.pager, &select)?),
-                Statement::Compound(compound) => each(run_compound(&mut self.pager, &compound)?),
+                Statement::Select(select) => {
+                    let mut tables = Vec::new();
+                    select_tables(&select, &mut tables);
+                    let target = self.common_target(None, &tables)?;
+                    each(run_select(self.pager_of(target)?, &select)?)
+                }
+                Statement::Compound(compound) => {
+                    let mut tables = Vec::new();
+                    compound_tables(&compound, &mut tables);
+                    let target = self.common_target(None, &tables)?;
+                    each(run_compound(self.pager_of(target)?, &compound)?)
+                }
                 Statement::CreateTable(create) => {
-                    self.change(|pager| run_create_table(pager, &create))?
+                    let target = if create.schema == SchemaName::Temp {
+                        Target::Temp
+                    } else {
+                        Target::Main
+                    };
+                    self.change(target, |pager| run_create_table(pager, &create))?
                 }
                 Statement::CreateIndex(create) => {
-                    self.change(|pager| run_create_index(pager, &create))?
+                    let target = self.target(create.schema, &create.table)?;
+                    self.change(target, |pager| run_create_index(pager, &create))?
                 }
-                Statement::DropIndex(drop) => self.change(|pager| run_drop_index(pager, &drop))?,
-                Statement::DropTable(drop) => self.change(|pager| run_drop_table(pager, &drop))?,
+                Statement::DropIndex(drop) => {
+                    let target = if self.temp_has(&drop.name, ObjectKind::Index)? {
+                        Target::Temp
+                    } else {
+                        Target::Main
+                    };
+                    self.change(target, |pager| run_drop_index(pager, &drop))?
+                }
+                Statement::DropTable(drop) => {
+                    let target = self.target(drop.schema, &drop.name)?;
+                    self.change(target, |pager| run_drop_table(pager, &drop))?
+                }
                 Statement::CreateView(create) => {
-                    self.change(|pager| run_create_view(pager, &create))?
+                    let mut tables = Vec::new();
+                    select_tables(&create.select, &mut tables);
+                    if tables.iter().any(|(schema, _)| *schema == SchemaName::Temp) {
+                        return Err(Error::Sql(format!(
+                            "view {} cannot reference objects in database temp",
+                            create.name
+                        )));
+                    }
+                    self.change(Target::Main, |pager| run_create_view(pager, &create))?
                 }
-                Statement::DropView(drop) => self.change(|pager| run_drop_view(pager, &drop))?,
+                Statement::DropView(drop) => {
+                    if self.temp_has(&drop.name, ObjectKind::Table)? {
+                        return Err(Error::Sql(format!(
+                            "use DROP TABLE to delete table {}",
+                            drop.name
+                        )));
+                    }
+                    self.change(Target::Main, |pager| run_drop_view(pager, &drop))?
+                }
                 Statement::AlterTable(alter) => {
-                    self.change(|pager| run_alter_table(pager, &alter))?
+                    let target = self.target(alter.schema, &alter.table)?;
+                    self.change(target, |pager| run_alter_table(pager, &alter))?
                 }
-                Statement::Insert(insert) => self.change(|pager| run_insert(pager, &insert))?,
-                Statement::Delete(delete) => self.change(|pager| run_delete(pager, &delete))?,
-                Statement::Update(update) => self.change(|pager| run_update(pager, &update))?,
+                Statement::Insert(insert) => {
+                    let own = self.target(insert.schema, &insert.table)?;
+                    let mut tables = Vec::new();
+                    insert_tables(&insert, &mut tables);
+                    let target = self.common_target(Some(own), &tables)?;
+                    self.change(target, |pager| run_insert(pager, &insert))?
+                }
+                Statement::Delete(delete) => {
+                    let own = self.target(delete.schema, &delete.table)?;
+                    let mut tables = Vec::new();
+                    delete_tables(&delete, &mut tables);
+                    let target = self.common_target(Some(own), &tables)?;
+                    self.change(target, |pager| run_delete(pager, &delete))?
+                }
+                Statement::Update(update) => {
+                    let own = self.target(update.schema, &update.table)?;
+                    let mut tables = Vec::new();
+                    update_tables(&update, &mut tables);
+                    let target = self.common_target(Some(own), &tables)?;
+                    self.change(target, |pager| run_update(pager, &update))?
+                }
                 Statement::Pragma { name, value } => each(self.pragma(&name, value.as_deref())?),
                 Statement::Vacuum => {
                     if self.explicit {
                         return Err(Error::Sql("cannot VACUUM from within a transaction".into()));
                     }
-                    self.change(run_vacuum)?
+                    self.change(Target::Main, run_vacuum)?
                 }
                 Statement::Begin => self.transaction(false, "cannot start a transaction within")?,
                 Statement::Commit => {
@@ -234,21 +309,104 @@ impl Database {
         Ok(())
     }
 
-    /// Run one statement that changes the database. Without `BEGIN`, the
-    /// statement is one transaction.
-    fn change(&mut self, run: impl FnOnce(&mut Pager) -> Result<()>) -> Result<()> {
-        self.pager.begin_statement()?;
-        let result = run(&mut self.pager);
-        self.pager.end_statement(result.is_ok());
-        if self.explicit {
-            return result;
+    /// The temp pager. It is made at the first call: an empty database in memory.
+    fn temp_pager(&mut self) -> Result<&mut Pager> {
+        if self.temp.is_none() {
+            self.temp = Some(Pager::from_storage(Box::new(MemStorage::new(Vec::new())))?);
         }
-        match result {
-            Ok(()) => self.pager.commit(),
-            Err(error) => {
-                self.pager.rollback();
-                Err(error)
+        Ok(self.temp.as_mut().expect("the temp pager was just made"))
+    }
+
+    /// The pager of `target`.
+    fn pager_of(&mut self, target: Target) -> Result<&mut Pager> {
+        match target {
+            Target::Main => Ok(&mut self.pager),
+            Target::Temp => self.temp_pager(),
+        }
+    }
+
+    /// True when the temp pager exists and its schema has an object of `kind`
+    /// called `name` (no case). It does not make the temp pager.
+    fn temp_has(&mut self, name: &str, kind: ObjectKind) -> Result<bool> {
+        let Some(temp) = self.temp.as_mut() else {
+            return Ok(false);
+        };
+        let entries = read_schema(temp)?;
+        Ok(entries
+            .iter()
+            .any(|e| e.kind == kind && e.name.eq_ignore_ascii_case(name)))
+    }
+
+    /// The pager of one table name: rule 2 of the spec.
+    fn target(&mut self, schema: SchemaName, name: &str) -> Result<Target> {
+        Ok(match schema {
+            SchemaName::Temp => Target::Temp,
+            SchemaName::Main => Target::Main,
+            SchemaName::Unspecified => {
+                if self.temp_has(name, ObjectKind::Table)? {
+                    Target::Temp
+                } else {
+                    Target::Main
+                }
             }
+        })
+    }
+
+    /// The one pager of a statement: rule 4 of the spec. `own` is the pager of
+    /// the target table of a DML statement, or `None`.
+    fn common_target(&mut self, own: Option<Target>, tables: &[TableName]) -> Result<Target> {
+        let mut found = own;
+        for (schema, name) in tables {
+            let target = self.target(*schema, name)?;
+            if found.is_some_and(|other| other != target) {
+                return Err(Error::Unsupported(
+                    "a statement over the main and the temp database".into(),
+                ));
+            }
+            found = Some(target);
+        }
+        Ok(found.unwrap_or(Target::Main))
+    }
+
+    /// Run one statement that changes the database. Without `BEGIN`, the
+    /// statement is one transaction. A change of the temp database is refused
+    /// inside `BEGIN` (part 3 of the temp database, #143, removes this).
+    fn change(&mut self, target: Target, run: impl FnOnce(&mut Pager) -> Result<()>) -> Result<()> {
+        match target {
+            Target::Main => {
+                let explicit = self.explicit;
+                change_in(&mut self.pager, explicit, run)
+            }
+            Target::Temp => {
+                if self.explicit {
+                    return Err(Error::Unsupported(
+                        "a change of the temp database inside BEGIN".into(),
+                    ));
+                }
+                change_in(self.temp_pager()?, false, run)
+            }
+        }
+    }
+}
+
+/// The body of `Database::change` for one pager: with `explicit` true, the
+/// transaction stays open after the statement.
+fn change_in(
+    pager: &mut Pager,
+    explicit: bool,
+    run: impl FnOnce(&mut Pager) -> Result<()>,
+) -> Result<()> {
+    pager.begin_statement()?;
+    let result = run(pager);
+    pager.end_statement(result.is_ok());
+    if explicit {
+        return result;
+    }
+    match result {
+        Ok(()) => pager.commit(),
+        Err(error) => {
+            pager.rollback();
+            Err(error)
         }
     }
 }
@@ -292,35 +450,232 @@ mod tests {
         Database::from_storage(Box::new(MemStorage::new(Vec::new()))).unwrap()
     }
 
+    fn rows(db: &mut Database, sql: &str) -> Vec<Vec<Value>> {
+        db.query(sql).unwrap().rows
+    }
+
+    /// The text of the `Error::Unsupported` that `sql` gives.
+    fn unsupported(db: &mut Database, sql: &str) -> String {
+        match db.query(sql).unwrap_err() {
+            Error::Unsupported(text) => text,
+            other => panic!("{sql}: {other:?}"),
+        }
+    }
+
+    fn int(n: i64) -> Vec<Value> {
+        vec![Value::Integer(n)]
+    }
+
+    const MIXED: &str = "a statement over the main and the temp database";
+
     #[test]
-    fn a_statement_that_names_temp_is_unsupported_and_changes_nothing() {
+    fn a_temp_table_hides_the_main_table_and_is_not_saved() {
         let mut db = memory();
-        db.query("CREATE TABLE t(a); INSERT INTO t VALUES (1)")
+        db.query(
+            "CREATE TABLE t(a); INSERT INTO t VALUES (1); CREATE TEMP TABLE t(a); INSERT INTO t VALUES (2);",
+        )
+        .unwrap();
+        assert_eq!(rows(&mut db, "SELECT a FROM t"), vec![int(2)]);
+        assert_eq!(rows(&mut db, "SELECT a FROM main.t"), vec![int(1)]);
+        assert_eq!(rows(&mut db, "SELECT a FROM temp.t"), vec![int(2)]);
+        assert_eq!(rows(&mut db, "SELECT a FROM temporary.t"), vec![int(2)]);
+        assert_eq!(
+            rows(&mut db, "SELECT name FROM sqlite_schema"),
+            vec![vec![Value::Text("t".into())]]
+        );
+    }
+
+    #[test]
+    fn a_select_over_both_databases_is_unsupported() {
+        let mut db = memory();
+        db.query("CREATE TABLE m(a); CREATE TEMP TABLE n(a);")
             .unwrap();
         for sql in [
-            "CREATE TEMP TABLE n(a)",
-            "CREATE TEMPORARY TABLE n(a)",
-            "CREATE TABLE temp.n(a)",
-            "SELECT * FROM temp.t",
-            "INSERT INTO temp.t VALUES (2)",
-            "DELETE FROM temp.t",
-            "UPDATE temp.t SET a = 2",
-            "DROP TABLE temp.t",
-            "SELECT * FROM t WHERE a IN (SELECT 1) OR EXISTS (SELECT 1 FROM temp.t)",
+            "SELECT * FROM m, n",
+            "SELECT * FROM (SELECT * FROM n), m",
+            "SELECT a FROM m WHERE a IN (SELECT a FROM n)",
+            "SELECT a FROM m WHERE EXISTS (SELECT 1 FROM temp.n)",
         ] {
-            assert_eq!(
-                db.query(sql).unwrap_err().to_string(),
-                "unsupported: the temp database",
-                "{sql}"
-            );
+            assert_eq!(unsupported(&mut db, sql), MIXED, "{sql}");
         }
+    }
+
+    #[test]
+    fn a_compound_select_uses_the_pager_of_its_tables() {
+        let mut db = memory();
+        db.query(
+            "CREATE TABLE t(a); INSERT INTO t VALUES (1); CREATE TEMP TABLE t(a); INSERT INTO t VALUES (2);",
+        )
+        .unwrap();
         assert_eq!(
-            db.query("SELECT a FROM t").unwrap().rows,
-            vec![vec![Value::Integer(1)]]
+            rows(&mut db, "SELECT a FROM temp.t UNION SELECT a FROM temp.t"),
+            vec![int(2)]
         );
         assert_eq!(
-            db.query("SELECT name FROM sqlite_schema").unwrap().rows,
-            vec![vec![Value::Text("t".into())]]
+            rows(
+                &mut db,
+                "SELECT a FROM main.t UNION ALL SELECT a FROM main.t"
+            ),
+            vec![int(1), int(1)]
+        );
+        assert_eq!(
+            unsupported(&mut db, "SELECT a FROM temp.t UNION SELECT a FROM main.t"),
+            MIXED
+        );
+    }
+
+    #[test]
+    fn insert_select_uses_the_pager_of_its_source() {
+        let mut db = memory();
+        db.query(
+            "CREATE TABLE m(a); CREATE TEMP TABLE t(a); INSERT INTO t VALUES (7); CREATE TEMP TABLE u(a);",
+        )
+        .unwrap();
+        db.query("INSERT INTO u SELECT a FROM t").unwrap();
+        assert_eq!(rows(&mut db, "SELECT a FROM u"), vec![int(7)]);
+        assert_eq!(
+            unsupported(&mut db, "INSERT INTO m SELECT a FROM temp.t"),
+            MIXED
+        );
+        assert!(rows(&mut db, "SELECT a FROM m").is_empty());
+    }
+
+    #[test]
+    fn a_subquery_uses_the_pager_of_its_tables() {
+        let mut db = memory();
+        db.query("CREATE TABLE m(a); INSERT INTO m VALUES (7); CREATE TEMP TABLE t(a); INSERT INTO t VALUES (5);")
+            .unwrap();
+        assert_eq!(rows(&mut db, "SELECT (SELECT max(a) FROM t)"), vec![int(5)]);
+        assert_eq!(
+            unsupported(&mut db, "UPDATE m SET a = (SELECT a FROM temp.t)"),
+            MIXED
+        );
+        assert_eq!(
+            unsupported(&mut db, "DELETE FROM m WHERE EXISTS (SELECT 1 FROM t)"),
+            MIXED
+        );
+        assert_eq!(rows(&mut db, "SELECT a FROM m"), vec![int(7)]);
+    }
+
+    #[test]
+    fn a_view_reads_main_and_cannot_name_temp() {
+        let mut db = memory();
+        db.query("CREATE TABLE t(a); INSERT INTO t VALUES (1); CREATE VIEW v AS SELECT a FROM t; CREATE TEMP TABLE t(a); INSERT INTO t VALUES (2);")
+            .unwrap();
+        assert_eq!(rows(&mut db, "SELECT a FROM v"), vec![int(1)]);
+        assert_eq!(rows(&mut db, "SELECT a FROM t"), vec![int(2)]);
+        let view_error = |db: &mut Database, sql: &str| match db.query(sql).unwrap_err() {
+            Error::Sql(text) => text,
+            other => panic!("{sql}: {other:?}"),
+        };
+        assert_eq!(
+            view_error(&mut db, "CREATE VIEW w AS SELECT a FROM temp.t"),
+            "view w cannot reference objects in database temp"
+        );
+        assert_eq!(
+            view_error(
+                &mut db,
+                "CREATE VIEW IF NOT EXISTS w AS SELECT 1 WHERE EXISTS (SELECT 1 FROM temporary.t)"
+            ),
+            "view w cannot reference objects in database temp"
+        );
+        db.query("CREATE VIEW x AS SELECT a FROM main.t").unwrap();
+    }
+
+    #[test]
+    fn drop_view_with_a_temp_table_of_that_name() {
+        let mut db = memory();
+        db.query("CREATE TABLE m(a); CREATE VIEW v AS SELECT a FROM m; CREATE TEMP TABLE v(a);")
+            .unwrap();
+        assert_eq!(
+            db.query("DROP VIEW v").unwrap_err().to_string(),
+            "use DROP TABLE to delete table v"
+        );
+        db.query("DROP TABLE v").unwrap();
+        db.query("DROP VIEW v").unwrap();
+    }
+
+    #[test]
+    fn an_index_name_may_repeat_and_drop_index_takes_temp_first() {
+        let mut db = memory();
+        db.query("CREATE TABLE m(a); CREATE TEMP TABLE t(a); CREATE INDEX i ON m(a); CREATE INDEX i ON t(a);")
+            .unwrap();
+        db.query("DROP INDEX i").unwrap();
+        db.query("CREATE INDEX i ON t(a)").unwrap();
+        assert!(db.query("CREATE INDEX i ON m(a)").is_err());
+    }
+
+    #[test]
+    fn a_temp_change_inside_begin_is_unsupported() {
+        let mut db = memory();
+        db.query("BEGIN;").unwrap();
+        assert_eq!(
+            unsupported(&mut db, "CREATE TEMP TABLE n(a)"),
+            "a change of the temp database inside BEGIN"
+        );
+        db.query("ROLLBACK;").unwrap();
+        db.query("CREATE TEMP TABLE n(a)").unwrap();
+        db.query("CREATE TEMP TABLE k(a); INSERT INTO k VALUES (3); BEGIN;")
+            .unwrap();
+        assert_eq!(rows(&mut db, "SELECT a FROM k"), vec![int(3)]);
+        db.query("COMMIT;").unwrap();
+    }
+
+    #[test]
+    fn temp_table_takes_each_single_table_statement() {
+        let mut db = memory();
+        db.query(
+            "CREATE TEMP TABLE u(a, b); INSERT INTO u VALUES (1,'x'),(2,'y'); UPDATE u SET b = 'z' WHERE a = 1; DELETE FROM u WHERE a = 2; CREATE INDEX ui ON u(a); ALTER TABLE u RENAME TO w;",
+        )
+        .unwrap();
+        assert_eq!(
+            rows(&mut db, "SELECT a, b FROM w"),
+            vec![vec![Value::Integer(1), Value::Text("z".into())]]
+        );
+        db.query("DROP INDEX ui").unwrap();
+        db.query("DROP TABLE w").unwrap();
+        assert_eq!(
+            db.query("SELECT * FROM w").unwrap_err().to_string(),
+            "no such table: w"
+        );
+    }
+
+    #[test]
+    fn a_failed_temp_statement_changes_nothing() {
+        let mut db = memory();
+        db.query("CREATE TEMP TABLE n(a NOT NULL); INSERT INTO n VALUES (1);")
+            .unwrap();
+        assert!(db.query("INSERT INTO n VALUES (2), (NULL)").is_err());
+        assert_eq!(rows(&mut db, "SELECT a FROM n"), vec![int(1)]);
+    }
+
+    #[test]
+    fn an_unknown_schema_is_an_error() {
+        let mut db = memory();
+        assert_eq!(
+            db.query("CREATE TABLE nosuch.t(a)")
+                .unwrap_err()
+                .to_string(),
+            "unknown database nosuch"
+        );
+    }
+
+    #[test]
+    fn the_temp_database_ends_with_the_database() {
+        let storage = MemStorage::new(Vec::new());
+        let copy = storage.clone();
+        let mut db = Database::from_storage(Box::new(storage)).unwrap();
+        db.query("CREATE TABLE m(a); CREATE TEMP TABLE n(a); INSERT INTO n VALUES (1);")
+            .unwrap();
+        drop(db);
+        let mut reopened = Database::from_storage(Box::new(MemStorage::new(copy.bytes()))).unwrap();
+        assert_eq!(
+            rows(&mut reopened, "SELECT name FROM sqlite_schema"),
+            vec![vec![Value::Text("m".into())]]
+        );
+        assert_eq!(
+            reopened.query("SELECT * FROM n").unwrap_err().to_string(),
+            "no such table: n"
         );
     }
 

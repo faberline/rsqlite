@@ -7,6 +7,7 @@ mod expr;
 mod index;
 mod parser;
 mod statements;
+mod tables;
 mod token;
 mod view;
 
@@ -20,6 +21,8 @@ mod tests_create;
 mod tests_errors;
 #[cfg(test)]
 mod tests_index;
+#[cfg(test)]
+mod tests_tables;
 
 pub(crate) use alter::rename_table_in_sql;
 pub use ast::{
@@ -28,4 +31,7 @@ pub use ast::{
     DropTable, DropView, Expr, FromClause, Insert, InsertSource, Join, JoinKind, OrderTerm,
     PatternOp, ResultColumn, SchemaName, Select, SetOp, Statement, TableRef, Update,
 };
-pub use parser::{parse, parse_statement, parse_statement_temp};
+pub use parser::{parse, parse_statement, parse_statement_with};
+pub(crate) use tables::{
+    compound_tables, delete_tables, insert_tables, select_tables, update_tables, TableName,
+};
