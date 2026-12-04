@@ -612,12 +612,23 @@ pub(super) fn run_select_in(
             let view = schema.iter().find(|entry| {
                 entry.kind == ObjectKind::View && entry.name.eq_ignore_ascii_case(&table_ref.name)
             });
-            let (mut table, rows) = match view {
-                Some(entry) => {
+            let (mut table, rows) = match (&table_ref.subquery, view) {
+                // A subquery in `FROM` runs first. Its rows are an in-memory table.
+                (Some(inner), _) => {
+                    let result = run_select_in(pager, inner, stack)?;
+                    let rows = result
+                        .rows
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, row)| (index as i64 + 1, row))
+                        .collect();
+                    (Table::view(&table_ref.name, &result.columns), Some(rows))
+                }
+                (None, Some(entry)) => {
                     let (names, rows) = view_rows(pager, entry, stack)?;
                     (Table::view(&entry.name, &names), Some(rows))
                 }
-                None => (Table::find(&schema, &table_ref.name)?, None),
+                (None, None) => (Table::find(&schema, &table_ref.name)?, None),
             };
             // The other name of the table is the qualifier of its columns.
             if let Some(alias) = &table_ref.alias {
