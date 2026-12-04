@@ -95,6 +95,12 @@ pub(crate) fn columns_of(create: &CreateTable) -> Vec<Column> {
         .collect()
 }
 
+/// The names of the schema table of the temp database.
+pub(crate) fn is_temp_schema_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("sqlite_temp_schema")
+        || name.eq_ignore_ascii_case("sqlite_temp_master")
+}
+
 /// The schema table. Each database has it, and no row describes it.
 fn schema_table(name: &str) -> Table {
     let column = |name: &str, affinity| Column {
@@ -182,7 +188,7 @@ impl Table {
     /// Find the table `name` in the rows of the schema table.
     pub(crate) fn find(entries: &[SchemaEntry], name: &str) -> Result<Table> {
         let is = |other: &str| name.eq_ignore_ascii_case(other);
-        if is("sqlite_schema") || is("sqlite_master") {
+        if is("sqlite_schema") || is("sqlite_master") || is_temp_schema_name(name) {
             return Ok(schema_table(name));
         }
         let kinds = [ObjectKind::Table, ObjectKind::View];
@@ -479,5 +485,16 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(one.row(1, Vec::new()).unwrap(), vec![Value::Integer(2)]);
+    }
+
+    #[test]
+    fn the_temp_schema_table_names_find_the_schema_table() {
+        for name in ["sqlite_temp_schema", "SQLITE_TEMP_MASTER"] {
+            let table = Table::find(&[], name).unwrap();
+            assert_eq!(table.name, name);
+            assert_eq!(table.root_page, 1);
+            assert_eq!(table.columns.len(), 5);
+        }
+        assert!(!is_temp_schema_name("sqlite_schema"));
     }
 }
