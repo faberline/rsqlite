@@ -1,0 +1,38 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.1.0] - Unreleased
+
+### Added
+
+- Read and write of SQLite 3 database files (reference version 3.54.1): the header,
+  pages, varints, records, table B-trees with overflow pages, the schema table.
+- Transactions with a rollback journal and crash recovery; `PRAGMA journal_mode`
+  for WAL mode; read and write of a WAL file; `PRAGMA wal_checkpoint`.
+- `SELECT` from one or more tables (cross, inner and left join); `WHERE`, `ORDER BY`,
+  `LIMIT` and `OFFSET`; aggregates, `GROUP BY`, `HAVING` and `DISTINCT`; compound
+  `SELECT` (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`); subqueries; views.
+- Expressions: operators, `LIKE`, `GLOB`, `IN`, `BETWEEN`, `CASE`, `CAST`, and the
+  scalar functions of the reference version; bound parameters.
+- `CREATE TABLE`, `CREATE INDEX` (also `UNIQUE` and automatic indexes), `CREATE VIEW`,
+  `CREATE TEMP TABLE`; `DROP TABLE`, `DROP INDEX`, `DROP VIEW`.
+- `INSERT` (values, column list, `DEFAULT VALUES`, `INSERT ... SELECT`), `UPDATE`,
+  `DELETE`, `BEGIN`, `COMMIT`, `END`, `ROLLBACK`.
+- `ALTER TABLE ... ADD COLUMN` and `ALTER TABLE ... RENAME TO`.
+- `AUTOINCREMENT` and `sqlite_sequence`.
+- `VACUUM`.
+- The `rsqlite` command-line program: `rsqlite <database file> "<SQL>"`.
+- The library: `Database::open`, `Database::query`, `Database::execute`,
+  `Database::query_with`, `Database::execute_with`.
+
+### Known limits
+
+- Not supported (the error "unsupported"): `WITHOUT ROWID`, `STRICT`,
+  `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN`, `WITH`, `CREATE TABLE ... AS SELECT`,
+  correlated subqueries, `SAVEPOINT`, `ATTACH`, triggers, virtual tables, and most
+  `PRAGMA` statements. See `README.md`, section "Not supported".
+- Locks use `flock`. Do not open one database file with `rsqlite` and another program at the same time.
+- The page layout can differ from the reference version. The files are valid.
+- Foreign keys are not enforced.
