@@ -193,9 +193,16 @@ pub struct FromClause {
 /// A table of `FROM`, with its other name when the SQL gives one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableRef {
+    /// The name of the table. For a subquery it is `SUBQUERY_NAME`, which no
+    /// SQL text can write as a name.
     pub name: String,
     pub alias: Option<String>,
+    /// The inner query of `FROM (SELECT ...)`. `None` for a table or a view.
+    pub subquery: Option<Box<Select>>,
 }
+
+/// The `name` of a `TableRef` that is a subquery.
+pub const SUBQUERY_NAME: &str = "(subquery)";
 
 /// One join after the first table of `FROM`.
 #[derive(Clone, Debug, PartialEq)]

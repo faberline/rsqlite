@@ -109,6 +109,11 @@ A statement text can have more than one statement, with `;` between them.
     one column gives the error `sub-select returns 2 columns - expected 1`. A
     correlated inner query gives `unsupported: a correlated subquery`. `WITH`
     and `VALUES` inside the parentheses give the error "unsupported".
+  - A subquery in `FROM`: `FROM (SELECT ...) [AS] name`, also in a join and
+    inside another subquery. The inner query runs first and its rows are a
+    table. Its columns have the names of the result columns of the inner
+    query. Without a name for the subquery, only unqualified column names work.
+    `WITH` and `VALUES` inside the parentheses give the error "unsupported".
   - Another name for the one table in `FROM`: `FROM t AS x` or `FROM t x`.
     The qualifier of a column is then `x`, and `t.a` is an error.
   - `WHERE` with `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NOT`,
@@ -228,7 +233,7 @@ for each line. The number is the issue that adds the feature.
 - `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN`, the schema
   name `temp` before a table name, `CREATE TEMP TABLE` and
   `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
-- A subquery in `FROM`, a correlated subquery, `WITH` and
+- A correlated subquery, `WITH` and
   `CREATE TABLE ... AS SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
@@ -297,6 +302,9 @@ These are the differences in the features that `rsqlite` has.
   `INSERT` without a rowid gives the error "unsupported". The reference
   version tries other rowids.
 - **`RETURNING`** gives a syntax error, not the error "unsupported".
+- **`rowid` of a subquery in `FROM`.** A subquery in `FROM` has the row numbers
+  `1, 2, ...` as `rowid`. The reference version gives the error "no such
+  column: rowid".
 - **`ALTER TABLE ... RENAME TO`.** It rewrites the names of the table in the
   SQL text of the table and of its indexes, but not a `REFERENCES` clause of
   another table. It gives the error "unsupported" in a database that has a
