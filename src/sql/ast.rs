@@ -190,9 +190,23 @@ pub struct FromClause {
     pub joins: Vec<Join>,
 }
 
+/// The schema name before a table name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SchemaName {
+    /// The SQL gives no schema name.
+    #[default]
+    Unspecified,
+    /// `main`.
+    Main,
+    /// `temp` or `temporary`.
+    Temp,
+}
+
 /// A table of `FROM`, with its other name when the SQL gives one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableRef {
+    /// The schema name of the table.
+    pub schema: SchemaName,
     pub name: String,
     pub alias: Option<String>,
 }
@@ -281,6 +295,8 @@ pub enum InsertSource {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Insert {
+    /// The schema name of the table.
+    pub schema: SchemaName,
     pub table: String,
     /// The column list. `None` when the SQL gives none.
     pub columns: Option<Vec<String>>,
@@ -289,12 +305,16 @@ pub struct Insert {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Delete {
+    /// The schema name of the table.
+    pub schema: SchemaName,
     pub table: String,
     pub where_clause: Option<Expr>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Update {
+    /// The schema name of the table.
+    pub schema: SchemaName,
     pub table: String,
     pub assignments: Vec<(String, Expr)>,
     pub where_clause: Option<Expr>,
@@ -372,6 +392,8 @@ pub(crate) fn affinity_of(type_name: &str) -> Affinity {
 /// can do. The two lists of limits name the parts that rsqlite cannot do.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CreateTable {
+    /// The schema name of the table. `Temp` for `CREATE TEMP TABLE`.
+    pub schema: SchemaName,
     pub name: String,
     pub if_not_exists: bool,
     pub columns: Vec<ColumnDef>,
@@ -396,6 +418,8 @@ pub struct CreateTable {
 pub struct CreateIndex {
     /// The name of the index.
     pub name: String,
+    /// The schema name of the indexed table.
+    pub schema: SchemaName,
     /// The name of the indexed table.
     pub table: String,
     /// The index has `UNIQUE`.
@@ -420,6 +444,8 @@ pub struct DropIndex {
 /// A `DROP TABLE` statement.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DropTable {
+    /// The schema name of the table.
+    pub schema: SchemaName,
     /// The name of the table.
     pub name: String,
     /// The statement has `IF EXISTS`.
@@ -454,6 +480,8 @@ pub struct DropView {
 /// An `ALTER TABLE` statement.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AlterTable {
+    /// The schema name of the table.
+    pub schema: SchemaName,
     /// The name of the table.
     pub table: String,
     /// The change to the table.

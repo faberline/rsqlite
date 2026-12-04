@@ -26,6 +26,6 @@ pub use ast::{
     AddColumn, Affinity, AggregateFunc, AlterAction, AlterTable, BinaryOp, Check, ColumnDef,
     ColumnDefault, CompareOp, Compound, CreateIndex, CreateTable, CreateView, Delete, DropIndex,
     DropTable, DropView, Expr, FromClause, Insert, InsertSource, Join, JoinKind, OrderTerm,
-    PatternOp, ResultColumn, Select, SetOp, Statement, TableRef, Update,
+    PatternOp, ResultColumn, SchemaName, Select, SetOp, Statement, TableRef, Update,
 };
-pub use parser::{parse, parse_statement, parse_statement_with};
+pub use parser::{parse, parse_statement, parse_statement_temp};

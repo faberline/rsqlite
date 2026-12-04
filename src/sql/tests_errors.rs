@@ -106,7 +106,6 @@ fn features_that_are_not_supported() {
         ),
         ("SELECT * FROM a JOIN b USING (a)", "JOIN ... USING"),
         ("SELECT * FROM (SELECT 1)", "a subquery in FROM"),
-        ("SELECT * FROM temp.t", "a schema name before a table name"),
         ("SELECT a FROM t WINDOW w AS ()", "a window definition"),
         (
             "CREATE VIEW v AS SELECT 1 UNION SELECT 2",
@@ -294,16 +293,16 @@ fn statements_that_are_not_supported() {
         "the statement CREATE TEMP"
     );
     assert_eq!(
-        unsupported("CREATE TEMP TABLE t(a)"),
+        unsupported("CREATE TEMP INDEX i ON t(a)"),
         "the statement CREATE TEMP"
+    );
+    assert_eq!(
+        unsupported("CREATE TEMPORARY VIEW v AS SELECT 1"),
+        "the statement CREATE TEMPORARY"
     );
     assert_eq!(
         unsupported("CREATE TABLE t AS SELECT 1"),
         "CREATE TABLE with AS SELECT"
-    );
-    assert_eq!(
-        unsupported("CREATE TABLE temp.t(a)"),
-        "a schema name before a table name"
     );
 }
 

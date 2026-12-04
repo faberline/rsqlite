@@ -1,6 +1,6 @@
 //! The parser of statements: tokens into a syntax tree.
 
-use super::ast::Statement;
+use super::ast::{SchemaName, Statement};
 use super::token::{tokenize_statement, Spanned, Token};
 use crate::error::{Error, Result};
 use crate::value::Value;
@@ -102,6 +102,8 @@ pub(super) struct Parser<'a> {
     pub(super) next_number: usize,
     /// The names of the parameters so far, with their numbers.
     pub(super) names: Vec<(String, usize)>,
+    /// The statement names the temp database.
+    pub(super) temp: bool,
 }
 
 impl Parser<'_> {
@@ -203,24 +205,28 @@ impl Parser<'_> {
         Ok(name)
     }
 
-    /// Take the name of a table. The schema name `main` may come before it
-    /// (not case sensitive) and is dropped. `temp` and `temporary` stay
-    /// unsupported, and any other schema name is an error.
-    pub(super) fn table_name(&mut self) -> Result<String> {
+    /// Take the name of a table with its schema name. `main`, `temp` and
+    /// `temporary` may come before it (not case sensitive). Any other schema
+    /// name is an error.
+    pub(super) fn table_name(&mut self) -> Result<(SchemaName, String)> {
         self.schema_table_name(false)
     }
 
     /// Take the name of a table with its optional schema name. `creating`
     /// is true for `CREATE TABLE`, which reports an unknown schema name as
     /// `unknown database`; other statements report `no such table`.
-    pub(super) fn schema_table_name(&mut self, creating: bool) -> Result<String> {
+    pub(super) fn schema_table_name(&mut self, creating: bool) -> Result<(SchemaName, String)> {
         let name = self.name()?;
         if !self.symbol(".") {
-            return Ok(name);
+            return Ok((SchemaName::Unspecified, name));
         }
         match name.to_ascii_lowercase().as_str() {
-            "main" => self.name(),
-            "temp" | "temporary" => Err(unsupported("a schema name before a table name")),
+            "main" => Ok((SchemaName::Main, self.name()?)),
+            "temp" | "temporary" => {
+                // The statement names the temp database: it runs no further.
+                self.temp = true;
+                Ok((SchemaName::Temp, self.name()?))
+            }
             _ => {
                 let table = self.name()?;
                 if creating {
@@ -315,9 +321,19 @@ pub fn parse_statement(sql: &str, from: usize) -> Result<Option<(Statement, usiz
 /// is NULL.
 pub fn parse_statement_with(
     sql: &str,
-    mut from: usize,
+    from: usize,
     params: &[Value],
 ) -> Result<Option<(Statement, usize)>> {
+    Ok(parse_statement_temp(sql, from, params)?.map(|(statement, next, _)| (statement, next)))
+}
+
+/// As [`parse_statement_with`], and the bool is true when the statement
+/// names the temp database.
+pub fn parse_statement_temp(
+    sql: &str,
+    mut from: usize,
+    params: &[Value],
+) -> Result<Option<(Statement, usize, bool)>> {
     loop {
         let (tokens, next) = tokenize_statement(sql, from)?;
         if tokens.is_empty() && next >= sql.len() {
@@ -334,12 +350,13 @@ pub fn parse_statement_with(
             params: Some(params),
             next_number: 0,
             names: Vec::new(),
+            temp: false,
         };
         let statement = parser.statement()?;
         if parser.peek().is_some() {
             return Err(parser.syntax_error());
         }
-        return Ok(Some((statement, next)));
+        return Ok(Some((statement, next, parser.temp)));
     }
 }
 

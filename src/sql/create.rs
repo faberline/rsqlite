@@ -4,7 +4,7 @@
 //! accepts the full syntax of the column and table constraints. A part that
 //! rsqlite cannot do goes to the lists of limits of the table.
 
-use super::ast::{Check, ColumnDef, ColumnDefault, CreateTable, Expr};
+use super::ast::{Check, ColumnDef, ColumnDefault, CreateTable, Expr, SchemaName};
 use super::parser::{unsupported, Parser};
 use super::token::{Spanned, Token};
 use crate::error::{Error, Result};
@@ -24,7 +24,7 @@ const CONSTRAINT_WORDS: [&str; 10] = [
     "GENERATED",
 ];
 const TABLE_CONSTRAINT_WORDS: [&str; 5] = ["CONSTRAINT", "PRIMARY", "UNIQUE", "CHECK", "FOREIGN"];
-const OTHER_OBJECTS: [&str; 4] = ["TRIGGER", "VIRTUAL", "TEMP", "TEMPORARY"];
+const OTHER_OBJECTS: [&str; 2] = ["TRIGGER", "VIRTUAL"];
 const NOT_ROWID: &str = "a PRIMARY KEY that is not the rowid";
 
 /// The error of `AUTOINCREMENT` on a key that is not an `INTEGER PRIMARY KEY`.
@@ -40,8 +40,11 @@ fn add_unique_key(table: &mut CreateTable, key: Vec<usize>) {
 impl Parser<'_> {
     /// The statement after the keyword `CREATE`.
     pub(super) fn create_table(&mut self) -> Result<CreateTable> {
-        if self.at_any_keyword(&OTHER_OBJECTS) {
-            let word = self.token_text(self.at).to_ascii_uppercase();
+        let temp_at = self.at;
+        let temp = self.keyword("TEMP") || self.keyword("TEMPORARY");
+        if self.at_any_keyword(&OTHER_OBJECTS) || (temp && !self.at_keyword("TABLE")) {
+            let word_at = if temp { temp_at } else { self.at };
+            let word = self.token_text(word_at).to_ascii_uppercase();
             return Err(unsupported(&format!("the statement CREATE {word}")));
         }
         self.expect_keyword("TABLE")?;
@@ -50,10 +53,20 @@ impl Parser<'_> {
             self.expect_keyword("NOT")?;
             self.expect_keyword("EXISTS")?;
         }
-        let name = self.schema_table_name(true)?;
+        let (schema, name) = self.schema_table_name(true)?;
+        if temp && schema == SchemaName::Main {
+            return Err(Error::Sql(
+                "temporary table name must be unqualified".to_string(),
+            ));
+        }
+        if temp {
+            self.temp = true;
+        }
+        let schema = if temp { SchemaName::Temp } else { schema };
         // The stored SQL text starts at the table name, not at a schema name.
         let name_at = self.at - 1;
         let mut table = CreateTable {
+            schema,
             name,
             if_not_exists,
             columns: Vec::new(),
