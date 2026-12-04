@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 
 use super::compare::compare_values;
-use super::table::Table;
+use super::table::{is_temp_schema_name, Table};
 use crate::btree::{
     delete_row, free_index_tree, insert_index_key, insert_row, max_rowid, IndexPage, TableCursor,
 };
@@ -27,7 +27,9 @@ pub(crate) fn run_create_index(pager: &mut Pager, create: &CreateIndex) -> Resul
     }
     let entries = read_schema(pager)?;
     let is_schema = |other: &str| {
-        other.eq_ignore_ascii_case("sqlite_schema") || other.eq_ignore_ascii_case("sqlite_master")
+        other.eq_ignore_ascii_case("sqlite_schema")
+            || other.eq_ignore_ascii_case("sqlite_master")
+            || is_temp_schema_name(other)
     };
     if is_schema(&create.table) {
         let message = format!("table {} may not be indexed", create.table);

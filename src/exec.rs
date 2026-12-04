@@ -35,6 +35,7 @@ pub(crate) use insert::run_insert;
 pub(crate) use pragma::{journal_mode_is_wal, read_journal_mode, set_journal_mode, wal_checkpoint};
 pub(crate) use select::run_select;
 pub use select::QueryResult;
+pub(crate) use table::is_temp_schema_name;
 pub(crate) use vacuum::run_vacuum;
 pub(crate) use view::{run_create_view, run_drop_view};
 

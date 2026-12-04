@@ -4,8 +4,8 @@ use std::path::Path;
 
 use crate::error::{Error, Result};
 use crate::exec::{
-    journal_mode_is_wal, number_to_text, read_journal_mode, run_alter_table, run_compound,
-    run_create_index, run_create_table, run_create_view, run_delete, run_drop_index,
+    is_temp_schema_name, journal_mode_is_wal, number_to_text, read_journal_mode, run_alter_table,
+    run_compound, run_create_index, run_create_table, run_create_view, run_delete, run_drop_index,
     run_drop_table, run_drop_view, run_insert, run_select, run_update, run_vacuum,
     set_journal_mode, wal_checkpoint, QueryResult,
 };
@@ -350,9 +350,14 @@ impl Database {
     fn target(&mut self, schema: SchemaName, name: &str) -> Result<Target> {
         Ok(match schema {
             SchemaName::Temp => Target::Temp,
-            SchemaName::Main => Target::Main,
+            SchemaName::Main => {
+                if is_temp_schema_name(name) {
+                    return Err(Error::Sql(format!("no such table: main.{name}")));
+                }
+                Target::Main
+            }
             SchemaName::Unspecified => {
-                if self.temp_has(name, ObjectKind::Table)? {
+                if is_temp_schema_name(name) || self.temp_has(name, ObjectKind::Table)? {
                     Target::Temp
                 } else {
                     Target::Main
@@ -790,6 +795,120 @@ mod tests {
                 .unwrap_err()
                 .to_string(),
             "temporary table name must be unqualified"
+        );
+    }
+
+    fn text(s: &str) -> Value {
+        Value::Text(s.into())
+    }
+
+    const TEMP_SETUP: &str =
+        "CREATE TABLE m(a); CREATE TEMP TABLE t(a, b); CREATE INDEX ti ON t(a);";
+
+    #[test]
+    fn sqlite_temp_schema_lists_the_temp_objects() {
+        let mut db = memory();
+        db.query(TEMP_SETUP).unwrap();
+        for name in [
+            "sqlite_temp_schema",
+            "sqlite_temp_master",
+            "temp.sqlite_schema",
+            "temp.sqlite_master",
+            "TEMP.SQLITE_TEMP_SCHEMA",
+        ] {
+            assert_eq!(
+                rows(
+                    &mut db,
+                    &format!("SELECT type, name, tbl_name, rootpage, sql FROM {name}")
+                ),
+                vec![
+                    vec![
+                        text("table"),
+                        text("t"),
+                        text("t"),
+                        Value::Integer(2),
+                        text("CREATE TABLE t(a, b)"),
+                    ],
+                    vec![
+                        text("index"),
+                        text("ti"),
+                        text("t"),
+                        Value::Integer(3),
+                        text("CREATE INDEX ti ON t(a)"),
+                    ],
+                ],
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn sqlite_schema_does_not_list_a_temp_object() {
+        let mut db = memory();
+        db.query(TEMP_SETUP).unwrap();
+        for name in ["sqlite_schema", "sqlite_master", "main.sqlite_master"] {
+            assert_eq!(
+                rows(&mut db, &format!("SELECT name FROM {name}")),
+                vec![vec![text("m")]],
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn sqlite_temp_schema_is_empty_before_a_temp_statement() {
+        let mut db = memory();
+        assert!(rows(&mut db, "SELECT * FROM sqlite_temp_schema").is_empty());
+    }
+
+    #[test]
+    fn sqlite_temp_schema_is_gone_when_the_temp_table_is_dropped() {
+        let mut db = memory();
+        db.query(TEMP_SETUP).unwrap();
+        db.query("DROP TABLE t").unwrap();
+        assert!(rows(&mut db, "SELECT name FROM sqlite_temp_schema").is_empty());
+    }
+
+    #[test]
+    fn main_cannot_name_the_temp_schema_table() {
+        let mut db = memory();
+        db.query(TEMP_SETUP).unwrap();
+        for name in ["sqlite_temp_schema", "sqlite_temp_master"] {
+            assert_eq!(
+                db.query(&format!("SELECT * FROM main.{name}"))
+                    .unwrap_err()
+                    .to_string(),
+                format!("no such table: main.{name}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_statement_over_both_schema_tables_is_unsupported() {
+        let mut db = memory();
+        db.query(TEMP_SETUP).unwrap();
+        assert_eq!(
+            unsupported(
+                &mut db,
+                "SELECT name FROM sqlite_schema UNION SELECT name FROM sqlite_temp_schema"
+            ),
+            MIXED
+        );
+    }
+
+    #[test]
+    fn the_temp_schema_table_is_read_only() {
+        let mut db = memory();
+        db.query(TEMP_SETUP).unwrap();
+        assert!(matches!(
+            db.query("INSERT INTO sqlite_temp_schema VALUES ('a', 'b', 'c', 1, 'd')"),
+            Err(Error::Sql(_))
+        ));
+        assert_eq!(
+            db.query("CREATE INDEX x ON sqlite_temp_schema(name)")
+                .unwrap_err()
+                .to_string(),
+            "table sqlite_temp_schema may not be indexed"
         );
     }
 }
