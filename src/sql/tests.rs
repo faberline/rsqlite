@@ -1,6 +1,6 @@
 //! Tests of the parser: the statements and the expressions.
 
-use super::parser::parse_statement_with;
+use super::parser::{parse_statement_temp, parse_statement_with};
 use super::*;
 use crate::error::Error;
 use crate::value::Value;
