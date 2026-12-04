@@ -216,6 +216,8 @@ A statement text can have more than one statement, with `;` between them.
   database: a second database in memory that ends with the `Database` and is
   never saved in the file. `temp.t` names it. A name with no schema is searched
   in temp, then in main. All single-table statements work on a temp table.
+  Inside `BEGIN`, `COMMIT` keeps and `ROLLBACK` drops the changes of both the
+  main and the temp database.
 - Error messages for a table or column that does not exist, a syntax error,
   a `NOT NULL` or rowid conflict, and a wrong use of a transaction are the
   messages of the reference version.
@@ -323,9 +325,6 @@ These are the differences in the features that `rsqlite` has.
   temp (in `FROM`, a join, a compound `SELECT`, `INSERT ... SELECT` or a
   subquery) gives "unsupported", because the temp database is a second pager.
   A view of main never reads a temp table (the reference version does the same).
-- **Temp database and `BEGIN`.** A change of the temp database inside `BEGIN`
-  gives "unsupported" until [#143](https://github.com/faberline/rsqlite/issues/143).
-  A read of a temp table inside `BEGIN` works.
 
 ## Checked behaviour
 

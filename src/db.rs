@@ -79,7 +79,8 @@ impl Database {
     /// Without `BEGIN`, each statement is one transaction. After `BEGIN`,
     /// the changes are in the database file only after `COMMIT`, and
     /// `ROLLBACK` drops them. A transaction that is open when the
-    /// `Database` is dropped is dropped too.
+    /// `Database` is dropped is dropped too. The temp database follows the
+    /// same rules: `ROLLBACK` drops its changes too.
     ///
     /// `CREATE TEMP TABLE` makes a table in the temp database, which is in memory and ends with the `Database`.
     pub fn query(&mut self, sql: &str) -> Result<QueryResult> {
@@ -230,11 +231,19 @@ impl Database {
                 Statement::Begin => self.transaction(false, "cannot start a transaction within")?,
                 Statement::Commit => {
                     self.transaction(true, "cannot commit - no")?;
-                    self.pager.commit()?
+                    let main = self.pager.commit();
+                    let temp = match self.temp.as_mut() {
+                        Some(temp) => temp.commit(),
+                        None => Ok(()),
+                    };
+                    main.and(temp)?
                 }
                 Statement::Rollback => {
                     self.transaction(true, "cannot rollback - no")?;
-                    self.pager.rollback()
+                    self.pager.rollback();
+                    if let Some(temp) = self.temp.as_mut() {
+                        temp.rollback();
+                    }
                 }
             };
         }
@@ -369,8 +378,8 @@ impl Database {
     }
 
     /// Run one statement that changes the database. Without `BEGIN`, the
-    /// statement is one transaction. A change of the temp database is refused
-    /// inside `BEGIN` (part 3 of the temp database, #143, removes this).
+    /// statement is one transaction. Inside `BEGIN`, the statement stays in
+    /// the open transaction of its pager.
     fn change(&mut self, target: Target, run: impl FnOnce(&mut Pager) -> Result<()>) -> Result<()> {
         match target {
             Target::Main => {
@@ -378,12 +387,8 @@ impl Database {
                 change_in(&mut self.pager, explicit, run)
             }
             Target::Temp => {
-                if self.explicit {
-                    return Err(Error::Unsupported(
-                        "a change of the temp database inside BEGIN".into(),
-                    ));
-                }
-                change_in(self.temp_pager()?, false, run)
+                let explicit = self.explicit;
+                change_in(self.temp_pager()?, explicit, run)
             }
         }
     }
@@ -606,19 +611,104 @@ mod tests {
     }
 
     #[test]
-    fn a_temp_change_inside_begin_is_unsupported() {
+    fn a_temp_change_inside_begin_works() {
         let mut db = memory();
-        db.query("BEGIN;").unwrap();
+        db.query("BEGIN; CREATE TEMP TABLE n(a); INSERT INTO n VALUES (1), (2);")
+            .unwrap();
         assert_eq!(
-            unsupported(&mut db, "CREATE TEMP TABLE n(a)"),
-            "a change of the temp database inside BEGIN"
+            rows(&mut db, "SELECT a FROM n ORDER BY a"),
+            vec![int(1), int(2)]
+        );
+        db.query("COMMIT;").unwrap();
+        assert_eq!(
+            rows(&mut db, "SELECT a FROM n ORDER BY a"),
+            vec![int(1), int(2)]
+        );
+    }
+
+    #[test]
+    fn rollback_undoes_a_temp_create_and_insert() {
+        let mut db = memory();
+        db.query("BEGIN; CREATE TEMP TABLE n(a); INSERT INTO n VALUES (1); ROLLBACK;")
+            .unwrap();
+        assert_eq!(
+            db.query("SELECT a FROM n").unwrap_err().to_string(),
+            "no such table: n"
+        );
+        db.query("CREATE TEMP TABLE n(a)").unwrap();
+    }
+
+    #[test]
+    fn rollback_keeps_the_temp_table_made_before_begin() {
+        let mut db = memory();
+        db.query("CREATE TEMP TABLE n(a); INSERT INTO n VALUES (1);")
+            .unwrap();
+        db.query("BEGIN; INSERT INTO n VALUES (2); DELETE FROM n WHERE a = 1; ROLLBACK;")
+            .unwrap();
+        assert_eq!(rows(&mut db, "SELECT a FROM n"), vec![int(1)]);
+    }
+
+    #[test]
+    fn rollback_undoes_both_pagers() {
+        let mut db = memory();
+        db.query("CREATE TABLE m(a); INSERT INTO m VALUES (1); CREATE TEMP TABLE n(a); INSERT INTO n VALUES (10);")
+            .unwrap();
+        db.query(
+            "BEGIN; INSERT INTO m VALUES (2); INSERT INTO n VALUES (20); UPDATE n SET a = 11 WHERE a = 10; ROLLBACK;",
+        )
+        .unwrap();
+        assert_eq!(rows(&mut db, "SELECT a FROM m"), vec![int(1)]);
+        assert_eq!(rows(&mut db, "SELECT a FROM n"), vec![int(10)]);
+    }
+
+    #[test]
+    fn commit_keeps_both_pagers() {
+        let mut db = memory();
+        db.query("CREATE TABLE m(a); INSERT INTO m VALUES (1); CREATE TEMP TABLE n(a); INSERT INTO n VALUES (10);")
+            .unwrap();
+        db.query(
+            "BEGIN; INSERT INTO m VALUES (2); INSERT INTO n VALUES (20); UPDATE n SET a = 11 WHERE a = 10; COMMIT;",
+        )
+        .unwrap();
+        assert_eq!(
+            rows(&mut db, "SELECT a FROM m ORDER BY a"),
+            vec![int(1), int(2)]
+        );
+        assert_eq!(
+            rows(&mut db, "SELECT a FROM n ORDER BY a"),
+            vec![int(11), int(20)]
+        );
+    }
+
+    #[test]
+    fn a_failed_temp_statement_inside_begin_keeps_the_transaction() {
+        let mut db = memory();
+        db.query("BEGIN; CREATE TEMP TABLE n(a NOT NULL); INSERT INTO n VALUES (1);")
+            .unwrap();
+        assert!(db.query("INSERT INTO n VALUES (2), (NULL)").is_err());
+        assert_eq!(rows(&mut db, "SELECT a FROM n"), vec![int(1)]);
+        db.query("COMMIT;").unwrap();
+        assert_eq!(rows(&mut db, "SELECT a FROM n"), vec![int(1)]);
+    }
+
+    #[test]
+    fn commit_after_a_temp_only_transaction_and_a_second_begin() {
+        let mut db = memory();
+        db.query("BEGIN; CREATE TEMP TABLE n(a); COMMIT; BEGIN; INSERT INTO n VALUES (5); ROLLBACK; BEGIN; INSERT INTO n VALUES (6); COMMIT;")
+            .unwrap();
+        assert_eq!(rows(&mut db, "SELECT a FROM n"), vec![int(6)]);
+    }
+
+    #[test]
+    fn a_mixed_statement_inside_begin_is_still_unsupported() {
+        let mut db = memory();
+        db.query("CREATE TABLE m(a); CREATE TEMP TABLE n(a); BEGIN;")
+            .unwrap();
+        assert_eq!(
+            unsupported(&mut db, "SELECT a FROM m UNION SELECT a FROM n"),
+            MIXED
         );
         db.query("ROLLBACK;").unwrap();
-        db.query("CREATE TEMP TABLE n(a)").unwrap();
-        db.query("CREATE TEMP TABLE k(a); INSERT INTO k VALUES (3); BEGIN;")
-            .unwrap();
-        assert_eq!(rows(&mut db, "SELECT a FROM k"), vec![int(3)]);
-        db.query("COMMIT;").unwrap();
     }
 
     #[test]
