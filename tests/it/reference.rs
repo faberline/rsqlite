@@ -53,11 +53,21 @@ pub fn env_value(text: &str, key: &str) -> Option<String> {
     })
 }
 
+/// The folder for test files. Cargo sets `CARGO_TARGET_TMPDIR` for the
+/// integration test binary only; the unit tests of the crate use the system
+/// temporary folder.
+fn tmp_root() -> PathBuf {
+    match option_env!("CARGO_TARGET_TMPDIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::temp_dir(),
+    }
+}
+
 /// The path where the tests look for the reference program.
 pub fn program_path() -> PathBuf {
     match std::env::var_os("RSQLITE_SQLITE3") {
         Some(p) => PathBuf::from(p),
-        None => Path::new(env!("CARGO_TARGET_TMPDIR")).join("sqlite3-ref/sqlite3"),
+        None => tmp_root().join("sqlite3-ref/sqlite3"),
     }
 }
 
@@ -235,8 +245,7 @@ impl TempDir {
     pub fn new(name: &str) -> TempDir {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("it-{}-{n}-{name}", std::process::id()));
+        let path = tmp_root().join(format!("it-{}-{n}-{name}", std::process::id()));
         if path.exists() {
             std::fs::remove_dir_all(&path).expect("remove an old test folder");
         }

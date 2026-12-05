@@ -1,20 +1,23 @@
 //! The schema reader, with files from the reference program.
 
 use crate::reference::{self, TempDir, Val};
-use rsqlite::{find_table, read_schema, ObjectKind, Pager, SchemaEntry};
+use crate::schema::{find_table, read_schema, ObjectKind, SchemaEntry};
+use crate::storage::Pager;
 use std::path::Path;
 
 /// The schema rows from the reference program, as entries.
 fn reference_schema(db: &Path) -> Vec<SchemaEntry> {
     let sql =
         "SELECT rowid, type, name, tbl_name, rootpage, sql FROM sqlite_schema ORDER BY rowid;";
-    let text = |v: &Val| match v {
-        Val::Text(t) => t.clone(),
-        other => panic!("not text: {other}"),
+    let text = |v: &Val| {
+        #[rustfmt::skip]
+        let Val::Text(t) = v else { panic!("not text: {v}") };
+        t.clone()
     };
-    let int = |v: &Val| match v {
-        Val::Int(i) => *i,
-        other => panic!("not an integer: {other}"),
+    let int = |v: &Val| {
+        #[rustfmt::skip]
+        let Val::Int(i) = v else { panic!("not an integer: {v}") };
+        *i
     };
     reference::query(db, sql)
         .unwrap()
