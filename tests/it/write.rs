@@ -206,6 +206,38 @@ fn the_parts_that_rsqlite_cannot_keep_correct_are_unsupported() {
 }
 
 #[test]
+fn a_write_to_an_auto_vacuum_database_is_unsupported() {
+    let dir = TempDir::new("write-auto-vacuum");
+    let db = dir.file("av.db");
+    reference::exec(
+        &db,
+        "PRAGMA auto_vacuum = FULL; CREATE TABLE t(a); INSERT INTO t VALUES (1);",
+    )
+    .unwrap();
+    let before = std::fs::read(&db).unwrap();
+    for sql in [
+        "INSERT INTO t VALUES (2)",
+        "UPDATE t SET a = 3",
+        "DELETE FROM t",
+        "CREATE TABLE u(b)",
+        "DROP TABLE t",
+    ] {
+        let error = run(&db, sql).unwrap_err();
+        assert!(
+            matches!(&error, Error::Unsupported(message) if message == "a change to a database with auto-vacuum"),
+            "{sql}: {error:?}"
+        );
+        assert_eq!(std::fs::read(&db).unwrap(), before, "{sql}");
+    }
+    // A read still works.
+    let result = Database::open(&db)
+        .unwrap()
+        .query("SELECT a FROM t")
+        .unwrap();
+    assert_eq!(result.rows.len(), 1);
+}
+
+#[test]
 fn many_rows_make_a_tree_of_three_levels() {
     let setup = "PRAGMA page_size = 512;
         CREATE TABLE big(id INTEGER PRIMARY KEY, s TEXT, n);
