@@ -463,3 +463,70 @@ fn a_commit_that_cuts_the_file_is_journaled_and_cuts_the_file() {
     let _pager = Pager::with_journal(Box::new(storage.clone()), Box::new(journal.clone())).unwrap();
     assert_eq!(storage.bytes(), before);
 }
+
+const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+
+/// A hot journal of 512-byte pages with one record: page 2 held `page`
+/// before the transaction. It names the master journal `master`.
+fn journal_with_master(page: &[u8], initial_pages: u32, master: &str) -> Vec<u8> {
+    let mut bytes = vec![0u8; 512];
+    bytes[..8].copy_from_slice(&JOURNAL_MAGIC);
+    for (at, field) in [(8, 1), (12, 0), (16, initial_pages), (20, 512), (24, 512)] {
+        bytes[at..at + 4].copy_from_slice(&u32::to_be_bytes(field));
+    }
+    bytes.extend_from_slice(&2u32.to_be_bytes());
+    bytes.extend_from_slice(page);
+    // The checksum with the nonce 0: the bytes at 512 - 200 and 512 - 400.
+    let sum = u32::from(page[312]) + u32::from(page[112]);
+    bytes.extend_from_slice(&sum.to_be_bytes());
+    bytes.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+    bytes.extend_from_slice(master.as_bytes());
+    bytes.extend_from_slice(&(master.len() as u32).to_be_bytes());
+    let sum: u32 = master.bytes().map(u32::from).sum();
+    bytes.extend_from_slice(&sum.to_be_bytes());
+    bytes.extend_from_slice(&JOURNAL_MAGIC);
+    bytes
+}
+
+#[test]
+fn a_storage_pager_takes_every_master_journal_as_there() {
+    let old = image(&header(512, 3), 3);
+    let mut changed = old.clone();
+    changed[512..1024].fill(0xaa);
+    let storage = MemStorage::new(changed);
+    let journal = MemStorage::new(journal_with_master(&old[512..1024], 3, "no-such-master"));
+    let mut pager =
+        Pager::with_journal(Box::new(storage.clone()), Box::new(journal.clone())).unwrap();
+    assert_eq!(pager.read_page(2).unwrap(), vec![2u8; 512]);
+    assert_eq!(storage.bytes(), old);
+    assert_eq!(journal.bytes().len(), 0);
+}
+
+#[test]
+fn a_file_pager_asks_the_file_system_for_the_master_journal() {
+    let dir = std::env::temp_dir().join(format!("rsqlite-{}-master-exists", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = image(&header(512, 3), 3);
+    let mut changed = old.clone();
+    changed[512..1024].fill(0xaa);
+    let master = dir.join("a.db-master");
+    let journal = dir.join("a.db-journal");
+    let name = master.to_str().unwrap();
+    let journal_bytes = journal_with_master(&old[512..1024], 3, name);
+
+    // The master journal is missing: the journal is removed, and the pages stay.
+    std::fs::write(dir.join("a.db"), &changed).unwrap();
+    std::fs::write(&journal, &journal_bytes).unwrap();
+    Pager::open(dir.join("a.db")).unwrap();
+    assert!(!journal.exists());
+    assert_eq!(std::fs::read(dir.join("a.db")).unwrap(), changed);
+
+    // The master journal is there: the old page is put back.
+    std::fs::write(&master, b"x").unwrap();
+    std::fs::write(&journal, &journal_bytes).unwrap();
+    Pager::open(dir.join("a.db")).unwrap();
+    assert!(!journal.exists());
+    assert_eq!(std::fs::read(dir.join("a.db")).unwrap(), old);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
