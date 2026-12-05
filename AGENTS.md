@@ -16,7 +16,7 @@ rsqlite is one pure Rust library crate: SQLite made again in Rust.
 - The real `sqlite3` is a test oracle only. A test may run it as a separate program.
 - The reference version is SQLite 3.54.1. Tests use the `sqlite3` program of that version from the official sqlite.org download, with a verified checksum. Do not use the `sqlite3` of the runner or of the machine. A move to another reference version is a separate issue.
 - Do not copy source code, test files or documentation text from SQLite or from another database project into this repo. Use the public file format and SQL documentation as the reference, and write the code and the tests new.
-- Keep the "Not there yet" list in `README.md` true. Update it when a feature lands.
+- Keep the "Not supported" list in `README.md` true. Update it when a feature lands.
 - Do not write a secret, a token, a private host name, an e-mail address or a personal path in this repo. It is public.
 - CI uses GitHub-hosted runners only. A job that costs money needs the owner's approval first.
 
