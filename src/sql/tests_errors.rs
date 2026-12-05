@@ -137,6 +137,18 @@ fn features_that_are_not_supported() {
         ),
         ("ROLLBACK TO x", "ROLLBACK TO a savepoint"),
         ("analyze t", "the statement ANALYZE"),
+        ("SELECT a FROM t WHERE a MATCH 'x'", "the operator MATCH"),
+        (
+            "SELECT a FROM t WHERE a NOT MATCH 'x'",
+            "the operator MATCH",
+        ),
+        ("SELECT current_date", "the expression CURRENT_DATE"),
+        (
+            "SELECT current_timestamp",
+            "the expression CURRENT_TIMESTAMP",
+        ),
+        ("SELECT max(DISTINCT a, b) FROM t", "the function max()"),
+        ("SELECT EXISTS (VALUES (1))", "a subquery"),
         ("WITH x AS (SELECT 1) SELECT * FROM x", "the statement WITH"),
     ];
     for (sql, feature) in cases {
