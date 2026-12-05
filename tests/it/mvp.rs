@@ -258,3 +258,73 @@ fn each_unsupported_statement_says_so() {
     assert_eq!(returning.unwrap_err(), "near \"RETURNING\": syntax error");
     twins.compare(&["users", "plain"]);
 }
+
+fn not_supported_section(readme: &str) -> &str {
+    let start = readme
+        .find("\n## Not supported\n")
+        .expect("README.md has the heading \"## Not supported\"")
+        + 1;
+    let rest = &readme[start + 1..];
+    let end = rest.find("\n## ").map_or(readme.len(), |i| start + 1 + i);
+    &readme[start..end]
+}
+
+/// The "Not supported" list in `README.md` is true: each feature it names gives the error "unsupported".
+#[test]
+fn not_supported_list_matches_the_code() {
+    let readme = include_str!("../../README.md");
+    let agents = include_str!("../../AGENTS.md");
+    assert_eq!(readme.matches("\n## Not supported\n").count(), 1);
+    assert!(
+        !readme.contains("Not there yet"),
+        "README.md uses an old list name"
+    );
+    assert!(
+        agents.contains("\"Not supported\" list"),
+        "AGENTS.md must name the list \"Not supported\""
+    );
+    assert!(!agents.contains("Not there yet"));
+    let twins = Twins::new("mvp-not-supported-list", SETUP);
+    let section = not_supported_section(readme);
+    let features: [(&str, &str); 17] = [
+        ("WITHOUT ROWID", "CREATE TABLE n(a) WITHOUT ROWID"),
+        ("STRICT", "CREATE TABLE n(a) STRICT"),
+        ("COLLATE", "CREATE TABLE n(a COLLATE NOCASE)"),
+        ("CREATE TABLE ... AS SELECT", "CREATE TABLE n AS SELECT 1"),
+        ("WITH", "WITH w AS (SELECT 1) SELECT * FROM w"),
+        (
+            "INSERT OR ...",
+            "INSERT OR REPLACE INTO plain VALUES (1, 2, 3)",
+        ),
+        ("REPLACE", "REPLACE INTO plain VALUES (1, 2, 3)"),
+        ("UPDATE OR ...", "UPDATE OR IGNORE plain SET a = 1"),
+        ("SAVEPOINT", "SAVEPOINT s"),
+        ("ATTACH", "ATTACH 'x.db' AS x"),
+        ("EXPLAIN", "EXPLAIN SELECT 1"),
+        (
+            "NULLS FIRST",
+            "SELECT name FROM users ORDER BY age NULLS LAST",
+        ),
+        (
+            "CREATE TRIGGER",
+            "CREATE TRIGGER g AFTER INSERT ON plain BEGIN SELECT 1; END",
+        ),
+        (
+            "CREATE VIRTUAL TABLE",
+            "CREATE VIRTUAL TABLE n USING fts5(a)",
+        ),
+        ("RIGHT JOIN", "SELECT * FROM users RIGHT JOIN plain ON 1"),
+        ("VACUUM INTO", "VACUUM INTO 'x.db'"),
+        ("PRAGMA", "PRAGMA user_version"),
+    ];
+    let mut wrong = Vec::new();
+    for (phrase, sql) in features {
+        assert!(section.contains(phrase), "README.md does not name {phrase}");
+        match rsqlite_rows(&twins.ours, sql) {
+            Err(message) if message.starts_with("unsupported") => {}
+            other => wrong.push(format!("{sql}: {other:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    twins.compare(&["users", "plain"]);
+}
