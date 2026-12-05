@@ -355,7 +355,10 @@ fn a_select_on_a_virtual_table_is_unsupported() {
     reference::exec(
         &db,
         "CREATE TABLE plain(a);
-         CREATE VIRTUAL TABLE vt USING fts5(a);",
+         PRAGMA writable_schema = ON;
+         INSERT INTO sqlite_schema(type, name, tbl_name, rootpage, sql)
+           VALUES ('table', 'vt', 'vt', 0, 'CREATE VIRTUAL TABLE vt USING fts5(a)');
+         PRAGMA writable_schema = OFF;",
     )
     .unwrap();
     let mut database = Database::open(&db).unwrap();
