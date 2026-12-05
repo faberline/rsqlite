@@ -538,6 +538,37 @@ mod tests {
     }
 
     #[test]
+    fn journal_mode_delete_on_a_delete_database_changes_nothing() {
+        let mut db = memory();
+        assert_eq!(
+            rows(&mut db, "PRAGMA journal_mode = delete"),
+            vec![vec![Value::Text("delete".into())]]
+        );
+    }
+
+    #[test]
+    fn a_wal_database_cannot_leave_wal_mode_within_a_transaction() {
+        let path = std::env::temp_dir().join(format!("rsqlite-db-wal-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut db = Database::open(&path).unwrap();
+        db.query("CREATE TABLE t(a)").unwrap();
+        assert_eq!(
+            rows(&mut db, "PRAGMA journal_mode = wal"),
+            vec![vec![Value::Text("wal".into())]]
+        );
+        db.query("BEGIN").unwrap();
+        assert_eq!(
+            sql_error(&mut db, "PRAGMA journal_mode = delete"),
+            "cannot change out of wal mode from within a transaction"
+        );
+        db.query("COMMIT").unwrap();
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[test]
     fn create_index_on_a_view_is_unsupported() {
         let mut db = memory();
         db.query("CREATE TABLE t(a); CREATE VIEW v AS SELECT a FROM t")

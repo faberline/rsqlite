@@ -303,6 +303,7 @@ mod tests {
                 assert_eq!(values.len(), 1);
                 let a = rowid / 100;
                 assert_eq!(values, vec![Value::Integer(a)]);
+                assert_eq!(rowid, a * 100);
                 (a, rowid)
             })
             .collect();
