@@ -78,11 +78,24 @@ fn index_limits_are_unsupported() {
 }
 
 #[test]
-fn index_syntax_errors() {
+fn an_expression_in_an_index_is_unsupported() {
+    for sql in [
+        "CREATE INDEX i ON t(a+1)",
+        "CREATE INDEX i ON t(a, b+1)",
+        "CREATE INDEX i ON t(lower(a))",
+        "CREATE INDEX i ON t((a))",
+    ] {
+        assert_eq!(unsupported(sql), "an expression in an index", "{sql}");
+    }
+    assert!(parse("CREATE INDEX i ON t(a, b ASC)").is_ok());
     assert_eq!(
-        syntax("CREATE INDEX i ON t(a+1)"),
-        "near \"+\": syntax error"
+        unsupported("CREATE INDEX i ON t(a DESC)"),
+        "a descending index column"
     );
+}
+
+#[test]
+fn index_syntax_errors() {
     assert_eq!(syntax("CREATE INDEX i ON t()"), "near \")\": syntax error");
     assert_eq!(syntax("CREATE INDEX i t(a)"), "near \"t\": syntax error");
     assert_eq!(syntax("DROP INDEX"), "incomplete input");
