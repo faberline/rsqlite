@@ -1,8 +1,10 @@
 //! The header parser and the page reader, with files from the reference
 //! program.
 
+use crate::format::TextEncoding;
 use crate::reference::{self, TempDir};
-use rsqlite::{Error, Pager, TextEncoding};
+use crate::storage::Pager;
+use crate::Error;
 
 #[test]
 fn a_database_from_sqlite_opens() {
