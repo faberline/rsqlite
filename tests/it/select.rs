@@ -348,6 +348,57 @@ fn the_tables_and_statements_that_rsqlite_does_not_read() {
     ));
 }
 
+#[test]
+fn a_select_on_a_virtual_table_is_unsupported() {
+    let dir = TempDir::new("select-virtual");
+    let db = dir.file("v.db");
+    reference::exec(
+        &db,
+        "CREATE TABLE plain(a);
+         CREATE VIRTUAL TABLE vt USING fts5(a);",
+    )
+    .unwrap();
+    let mut database = Database::open(&db).unwrap();
+    let error = database.query("SELECT * FROM vt").unwrap_err();
+    assert!(matches!(error, Error::Unsupported(_)), "{error}");
+    assert_eq!(error.to_string(), "unsupported: a virtual table");
+    assert!(database
+        .query("SELECT * FROM plain")
+        .unwrap()
+        .rows
+        .is_empty());
+}
+
+#[test]
+fn a_missing_table_and_a_missing_column_give_the_error_of_the_reference_program() {
+    let dir = TempDir::new("select-missing");
+    let db = dir.file("m.db");
+    reference::exec(
+        &db,
+        "CREATE TABLE plain(a);
+         INSERT INTO plain VALUES (1);",
+    )
+    .unwrap();
+    same_error(&db, "SELECT * FROM nope");
+    same_error(&db, "SELECT nope FROM plain");
+    same_error(&db, "SELECT plain.nope FROM plain");
+    let mut database = Database::open(&db).unwrap();
+    assert_eq!(
+        database
+            .query("SELECT * FROM nope")
+            .unwrap_err()
+            .to_string(),
+        "no such table: nope"
+    );
+    assert_eq!(
+        database
+            .query("SELECT nope FROM plain")
+            .unwrap_err()
+            .to_string(),
+        "no such column: nope"
+    );
+}
+
 /// Reals for the conversion test: random bits, subnormal numbers, short
 /// decimal numbers and whole numbers.
 fn sample_reals() -> Vec<f64> {

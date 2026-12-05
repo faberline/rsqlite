@@ -13,8 +13,8 @@ reads and writes database files of SQLite 3.54.1, runs the SQL in
 [Supported SQL](#supported-sql), and has a small command-line program. The
 version is `0.0.0`. The crate is not published and there is no release.
 
-The next milestone is `rsqlite@0.2.0`: indexes, joins, aggregates, more
-expressions, WAL, `VACUUM` and the file locks of SQLite. See the
+The next milestone is `rsqlite@0.2.0`: the file locks of SQLite and the
+features of [Not supported](#not-supported). See the
 [issues](https://github.com/faberline/rsqlite/issues).
 
 What exists:
