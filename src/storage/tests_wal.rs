@@ -551,6 +551,22 @@ fn a_failed_wal_commit_blocks_the_pager() {
 }
 
 #[test]
+fn a_failed_checkpoint_gives_the_error() {
+    let db = MemStorage::new(wal_database(3));
+    let mut pager = Pager::with_wal(
+        Box::new(FailingWrites(db.clone())),
+        Box::new(MemStorage::default()),
+        Box::new(MemStorage::default()),
+    )
+    .unwrap();
+    pager.write_page(2, fill(9)).unwrap();
+    pager.commit().unwrap();
+    let err = pager.checkpoint().unwrap_err();
+    assert_eq!(err, Error::Io("disk full".into()));
+    assert_eq!(db.bytes(), wal_database(3));
+}
+
+#[test]
 fn a_wal_commit_deletes_the_shm_file() {
     let dir = std::env::temp_dir().join(format!("rsqlite-{}-wal-shm", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

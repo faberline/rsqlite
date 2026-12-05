@@ -352,10 +352,10 @@ fn aggregate_calls_with_the_wrong_arguments() {
 
 #[test]
 fn a_text_limit_is_a_datatype_mismatch() {
-    match parse("SELECT a FROM t LIMIT 'x'").unwrap_err() {
-        Error::Sql(message) => assert_eq!(message, "datatype mismatch"),
-        other => panic!("not an SQL error: {other:?}"),
-    }
+    assert_eq!(
+        parse("SELECT a FROM t LIMIT 'x'").unwrap_err(),
+        Error::Sql("datatype mismatch".into())
+    );
     assert_eq!(
         unsupported("SELECT a FROM t LIMIT 1 + 1"),
         "a LIMIT or OFFSET that is not an integer constant"
