@@ -241,6 +241,15 @@ fn each_unsupported_statement_says_so() {
         "SELECT name FROM users ORDER BY age NULLS LAST",
         "CREATE TRIGGER g AFTER INSERT ON plain BEGIN SELECT 1; END",
         "CREATE VIRTUAL TABLE n USING fts5(a)",
+        "SELECT * FROM users FULL JOIN plain ON 1",
+        "SELECT * FROM users NATURAL JOIN plain",
+        "SELECT * FROM users JOIN plain USING (id)",
+        "VACUUM main",
+        "SELECT name FROM users ORDER BY age NULLS FIRST",
+        "CREATE INDEX i ON plain(a DESC)",
+        "CREATE INDEX i ON plain(a COLLATE NOCASE)",
+        "CREATE INDEX i ON plain(a+1)",
+        "CREATE INDEX i ON plain(a) WHERE b IS NOT NULL",
     ];
     let mut wrong = Vec::new();
     for sql in statements {
@@ -286,7 +295,7 @@ fn not_supported_list_matches_the_code() {
     assert!(!agents.contains("Not there yet"));
     let twins = Twins::new("mvp-not-supported-list", SETUP);
     let section = not_supported_section(readme);
-    let features: [(&str, &str); 17] = [
+    let features: [(&str, &str); 24] = [
         ("WITHOUT ROWID", "CREATE TABLE n(a) WITHOUT ROWID"),
         ("STRICT", "CREATE TABLE n(a) STRICT"),
         ("COLLATE", "CREATE TABLE n(a COLLATE NOCASE)"),
@@ -303,7 +312,7 @@ fn not_supported_list_matches_the_code() {
         ("EXPLAIN", "EXPLAIN SELECT 1"),
         (
             "NULLS FIRST",
-            "SELECT name FROM users ORDER BY age NULLS LAST",
+            "SELECT name FROM users ORDER BY age NULLS FIRST",
         ),
         (
             "CREATE TRIGGER",
@@ -316,6 +325,22 @@ fn not_supported_list_matches_the_code() {
         ("RIGHT JOIN", "SELECT * FROM users RIGHT JOIN plain ON 1"),
         ("VACUUM INTO", "VACUUM INTO 'x.db'"),
         ("PRAGMA", "PRAGMA user_version"),
+        ("FULL JOIN", "SELECT * FROM users FULL JOIN plain ON 1"),
+        ("NATURAL", "SELECT * FROM users NATURAL JOIN plain"),
+        (
+            "JOIN ... USING",
+            "SELECT * FROM users JOIN plain USING (id)",
+        ),
+        ("VACUUM", "VACUUM main"),
+        (
+            "a descending index column",
+            "CREATE INDEX i ON plain(a DESC)",
+        ),
+        ("expressions in an index", "CREATE INDEX i ON plain(a+1)"),
+        (
+            "a partial index",
+            "CREATE INDEX i ON plain(a) WHERE b IS NOT NULL",
+        ),
     ];
     let mut wrong = Vec::new();
     for (phrase, sql) in features {

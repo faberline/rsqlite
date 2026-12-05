@@ -28,6 +28,9 @@ impl Parser<'_> {
         self.expect_symbol("(")?;
         let mut columns = Vec::new();
         loop {
+            if self.at_symbol("(") {
+                return Err(unsupported("an expression in an index"));
+            }
             columns.push(self.name()?);
             let _ = self.keyword("ASC");
             if self.keyword("DESC") {
@@ -35,6 +38,9 @@ impl Parser<'_> {
             }
             if self.at_keyword("COLLATE") {
                 return Err(unsupported("COLLATE in an index"));
+            }
+            if !self.at_symbol(",") && !self.at_symbol(")") {
+                return Err(unsupported("an expression in an index"));
             }
             if !self.symbol(",") {
                 break;
