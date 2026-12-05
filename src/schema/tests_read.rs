@@ -1,7 +1,8 @@
 //! The schema reader, with files from the reference program.
 
 use crate::reference::{self, TempDir, Val};
-use rsqlite::{find_table, read_schema, ObjectKind, Pager, SchemaEntry};
+use crate::schema::{find_table, read_schema, ObjectKind, SchemaEntry};
+use crate::storage::Pager;
 use std::path::Path;
 
 /// The schema rows from the reference program, as entries.

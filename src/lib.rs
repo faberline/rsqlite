@@ -36,3 +36,10 @@ pub use sql::{
 };
 pub use storage::{FileStorage, MemStorage, Pager, Storage};
 pub use value::Value;
+
+#[cfg(test)]
+extern crate self as rsqlite;
+#[cfg(test)]
+#[path = "../tests/it/reference.rs"]
+#[allow(dead_code)]
+mod reference;
