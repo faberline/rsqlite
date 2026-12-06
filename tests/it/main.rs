@@ -28,6 +28,7 @@ mod params;
 mod pattern;
 mod pragma_journal;
 mod predicate;
+mod public_api;
 mod reference;
 mod schema_name;
 mod select;

@@ -2,6 +2,8 @@
 
 mod entry;
 
-pub use entry::{find_table, read_schema, ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
+#[cfg(test)]
+pub use entry::find_table;
+pub use entry::{read_schema, ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
 #[cfg(test)]
 mod tests_read;

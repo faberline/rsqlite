@@ -106,6 +106,7 @@ pub fn read_schema(pager: &mut Pager) -> Result<Vec<SchemaEntry>> {
 /// Find the table with the name `name`. As in SQLite, the upper case and the
 /// lower case of the ASCII letters are equal: `Users` finds the table
 /// `users`. Other letters must be equal byte for byte.
+#[cfg(test)]
 pub fn find_table<'a>(entries: &'a [SchemaEntry], name: &str) -> Option<&'a SchemaEntry> {
     entries
         .iter()

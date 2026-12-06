@@ -114,6 +114,7 @@ impl Pager {
 
     /// Open a database that is in `storage`, with its journal in `journal`
     /// and its write-ahead log in `wal`.
+    #[cfg(test)]
     pub fn with_wal(
         storage: Box<dyn Storage>,
         journal: Box<dyn Storage>,
