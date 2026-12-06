@@ -663,6 +663,18 @@ mod tests {
     }
 
     #[test]
+    fn round_adds_one_to_a_last_digit_that_is_not_nine() {
+        assert_eq!(
+            call("round", vec![Value::Real(2.567), int(2)]).unwrap(),
+            Value::Real(2.57)
+        );
+        assert_eq!(
+            call("round", vec![Value::Real(-2.567), int(2)]).unwrap(),
+            Value::Real(-2.57)
+        );
+    }
+
+    #[test]
     fn zeroblob_above_the_limit_is_an_error() {
         assert_eq!(
             call("zeroblob", vec![int(1_000_000_001)])

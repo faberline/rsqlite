@@ -230,11 +230,8 @@ fn free_pages_from_the_reference_program_and_from_rsqlite() {
     let state = reference_state(&db);
     assert_eq!(state[0], [text("ok")]);
     assert_eq!(state.len(), 2 + 80);
-    assert!(
-        (0..free).any(|n| state[1] == [Val::Int(n)]),
-        "{:?}",
-        state[1]
-    );
+    let found = (0..free).any(|n| state[1] == [Val::Int(n)]);
+    assert!(found, "{:?}", state[1]);
 }
 
 #[test]

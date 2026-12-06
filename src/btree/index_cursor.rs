@@ -301,13 +301,10 @@ mod tests {
             .into_iter()
             .map(|(values, rowid)| {
                 assert_eq!(values.len(), 1);
-                match values[0] {
-                    Value::Integer(a) => {
-                        assert_eq!(rowid, a * 100);
-                        (a, rowid)
-                    }
-                    ref other => panic!("key is {other:?}"),
-                }
+                let a = rowid / 100;
+                assert_eq!(values, vec![Value::Integer(a)]);
+                assert_eq!(rowid, a * 100);
+                (a, rowid)
             })
             .collect();
         let keys: Vec<i64> = got.iter().map(|(a, _)| *a).collect();
