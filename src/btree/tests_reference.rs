@@ -1,20 +1,23 @@
 //! The table B-tree reader, with files from the reference program.
 
-use crate::reference::{self, to_val, TempDir, Val};
-use rsqlite::{
-    compare_index_keys, decode_record, delete_index_key, delete_row, encode_record,
-    insert_index_key, insert_row, IndexCursor, IndexPage, Pager, TableCursor, TextEncoding, Value,
+use crate::btree::{
+    compare_index_keys, delete_index_key, delete_row, insert_index_key, insert_row, IndexCursor,
+    IndexPage, TableCursor, TablePage,
 };
+use crate::format::{decode_record, encode_record, TextEncoding};
+use crate::reference::{self, to_val, TempDir, Val};
+use crate::storage::Pager;
+use crate::Value;
 use std::cmp::Ordering;
 use std::path::Path;
 
 /// The root page of table `name`, from the reference program.
 fn root_page(db: &Path, name: &str) -> u32 {
     let sql = format!("SELECT rootpage FROM sqlite_schema WHERE name = '{name}';");
-    match reference::query(db, &sql).unwrap()[0][0] {
-        Val::Int(n) => n as u32,
-        ref other => panic!("rootpage is {other}"),
-    }
+    let rows = reference::query(db, &sql).unwrap();
+    #[rustfmt::skip]
+    let Val::Int(n) = rows[0][0] else { panic!("rootpage is {}", rows[0][0]) };
+    n as u32
 }
 
 /// All rows of the B-tree with the root page `root`: rowid and values.
@@ -36,10 +39,9 @@ fn reference_rows(db: &Path, table: &str) -> Vec<(i64, Vec<Val>)> {
     rows.into_iter()
         .map(|mut row| {
             let rest = row.split_off(1);
-            match row[0] {
-                Val::Int(rowid) => (rowid, rest),
-                ref other => panic!("rowid is {other}"),
-            }
+            #[rustfmt::skip]
+            let Val::Int(rowid) = row[0] else { panic!("rowid is {}", row[0]) };
+            (rowid, rest)
         })
         .collect()
 }
@@ -75,14 +77,14 @@ fn a_table_with_two_levels_of_interior_pages_is_read() {
     // The root is interior, and its first child is interior too.
     let mut pager = Pager::open(&db).unwrap();
     let page = pager.read_page(root).unwrap();
-    let child = match rsqlite::TablePage::parse(&page, root, 512).unwrap() {
-        rsqlite::TablePage::Interior { cells, .. } => cells[0].left_child,
-        other => panic!("the root is {other:?}"),
-    };
+    let parsed = TablePage::parse(&page, root, 512).unwrap();
+    #[rustfmt::skip]
+    let TablePage::Interior { cells, .. } = &parsed else { panic!("the root is {parsed:?}") };
+    let child = cells[0].left_child;
     let page = pager.read_page(child).unwrap();
     assert!(matches!(
-        rsqlite::TablePage::parse(&page, child, 512).unwrap(),
-        rsqlite::TablePage::Interior { .. }
+        TablePage::parse(&page, child, 512).unwrap(),
+        TablePage::Interior { .. }
     ));
 
     let rows = read_rows(&db, root);
@@ -163,10 +165,10 @@ fn an_index_with_overflow_pages_and_three_levels_is_read_in_order() {
     // The root and its first child are interior pages: at least three levels.
     let mut pager = Pager::open(&db).unwrap();
     let page = pager.read_page(root).unwrap();
-    let child = match IndexPage::parse(&page, root, 512).unwrap() {
-        IndexPage::Interior { cells, .. } => cells[0].left_child,
-        other => panic!("the root is {other:?}"),
-    };
+    let parsed = IndexPage::parse(&page, root, 512).unwrap();
+    #[rustfmt::skip]
+    let IndexPage::Interior { cells, .. } = &parsed else { panic!("the root is {parsed:?}") };
+    let child = cells[0].left_child;
     let page = pager.read_page(child).unwrap();
     assert!(matches!(
         IndexPage::parse(&page, child, 512).unwrap(),

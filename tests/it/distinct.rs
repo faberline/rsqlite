@@ -155,3 +155,27 @@ fn distinct_over_a_join() {
         vec![vec![Val::Text("ok".into())]]
     );
 }
+
+/// `README.md` names `SELECT DISTINCT` and `SELECT ALL` as supported.
+#[test]
+fn readme_names_select_distinct() {
+    let readme = include_str!("../../README.md");
+    let start = readme
+        .find("\n## Supported SQL")
+        .expect("heading Supported SQL");
+    let end = readme
+        .find("\n## Not supported\n")
+        .expect("heading Not supported");
+    assert!(start < end);
+    let supported = &readme[start..end];
+    assert!(
+        supported.contains("`SELECT DISTINCT` drops the rows"),
+        "no line in Supported SQL"
+    );
+    assert!(supported.contains("`SELECT ALL`"));
+    let not_supported = &readme[end..];
+    assert!(
+        !not_supported.contains("SELECT DISTINCT"),
+        "SELECT DISTINCT is supported"
+    );
+}

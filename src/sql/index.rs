@@ -3,7 +3,7 @@
 //! An index is a list of columns of one table. A part that rsqlite cannot
 //! do (a descending column, a collation, a partial index) is "unsupported".
 
-use super::ast::{CreateIndex, DropIndex, DropTable};
+use super::ast::{CreateIndex, DropIndex, DropTable, SchemaName};
 use super::parser::{unsupported, Parser};
 use crate::error::Result;
 
@@ -18,13 +18,23 @@ impl Parser<'_> {
             self.expect_keyword("NOT")?;
             self.expect_keyword("EXISTS")?;
         }
-        let name_at = self.at;
-        let name = self.name()?;
+        let mut name_at = self.at;
+        let mut name = self.name()?;
+        let mut main = false;
         if self.at_symbol(".") {
-            return Err(unsupported("a schema name before an index name"));
+            if !name.eq_ignore_ascii_case("main") {
+                return Err(unsupported("a schema name before an index name"));
+            }
+            self.expect_symbol(".")?;
+            name_at = self.at;
+            name = self.name()?;
+            main = true;
         }
         self.expect_keyword("ON")?;
-        let (schema, table) = self.table_name()?;
+        let (mut schema, table) = self.table_name()?;
+        if main && schema == SchemaName::Unspecified {
+            schema = SchemaName::Main;
+        }
         self.expect_symbol("(")?;
         let mut columns = Vec::new();
         loop {

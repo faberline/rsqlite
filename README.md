@@ -63,6 +63,11 @@ A statement text can have more than one statement, with `;` between them.
   - Result columns: `*`, column names, constants, expressions with the operators below, the rowid names `rowid`,
     `_rowid_` and `oid`, and another name for a result column (`AS`).
   - `SELECT` without `FROM`, for constants.
+  - `SELECT DISTINCT` drops the rows that are equal in every result column, and `SELECT ALL`
+    keeps all rows (the default). NULL equals NULL; `1` and `1.0` are equal; `'1'`, `'a'` and
+    `'A'` are not equal to each other or to a number, and text compares as in the reference
+    version (case sensitive). It works with `*`, expressions, `ORDER BY`, `LIMIT` and `OFFSET`,
+    on an empty table, with no `FROM`, and over a join.
   - One table: `WHERE col = literal` (or such a term inside `AND`) on the first column of an index reads only the matching rows through the index.
   - The aggregate functions `count`, `sum`, `total`, `avg`, `min`, `max` and
     `group_concat` with one argument (`group_concat` also with a separator),
