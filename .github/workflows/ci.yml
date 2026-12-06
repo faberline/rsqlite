@@ -64,9 +64,12 @@ jobs:
           sh scripts/fetch-sqlite3.sh "$RUNNER_TEMP/sqlite3-ref"
           echo "RSQLITE_SQLITE3=$RUNNER_TEMP/sqlite3-ref/sqlite3" >> "$GITHUB_ENV"
       - run: cargo llvm-cov --workspace --locked --json --summary-only --output-path target/coverage.json
-      - uses: faberline/aw/.github/actions/coverage@4418dec403edb539db4385418c78e2ed607b5843 # main
+      - uses: faberline/aw/.github/actions/coverage@97fafc5129c631f7fed1cbb238901493e869e3b7 # main
         with:
           summary: target/coverage.json
+      - name: Uncovered lines
+        if: always()
+        run: cargo llvm-cov report --show-missing-lines
 
   gate:
     name: gate
