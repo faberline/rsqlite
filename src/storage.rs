@@ -13,6 +13,8 @@ pub use pager::Pager;
 #[cfg(test)]
 mod tests_file;
 #[cfg(test)]
+mod tests_journal_it;
+#[cfg(test)]
 mod tests_open;
 #[cfg(test)]
 mod tests_pager;

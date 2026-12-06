@@ -2,8 +2,10 @@
 //! a commit, and the list of free pages. The reference program checks each
 //! file that rsqlite writes.
 
+use super::file::{MemStorage, Storage};
+use super::pager::Pager;
+use crate::error::{Error, Result};
 use crate::reference::{self, TempDir, Val};
-use rsqlite::{Error, MemStorage, Pager, Result, Storage};
 use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
