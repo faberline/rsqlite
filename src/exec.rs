@@ -49,3 +49,5 @@ mod tests_index;
 mod tests_lookup;
 #[cfg(test)]
 mod tests_view;
+#[cfg(test)]
+mod tests_virtual;
