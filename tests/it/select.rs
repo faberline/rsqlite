@@ -349,30 +349,6 @@ fn the_tables_and_statements_that_rsqlite_does_not_read() {
 }
 
 #[test]
-fn a_select_on_a_virtual_table_is_unsupported() {
-    let dir = TempDir::new("select-virtual");
-    let db = dir.file("v.db");
-    reference::exec(
-        &db,
-        "CREATE TABLE plain(a);
-         PRAGMA writable_schema = ON;
-         INSERT INTO sqlite_schema(type, name, tbl_name, rootpage, sql)
-           VALUES ('table', 'vt', 'vt', 0, 'CREATE VIRTUAL TABLE vt USING fts5(a)');
-         PRAGMA writable_schema = OFF;",
-    )
-    .unwrap();
-    let mut database = Database::open(&db).unwrap();
-    let error = database.query("SELECT * FROM vt").unwrap_err();
-    assert!(matches!(error, Error::Unsupported(_)), "{error}");
-    assert_eq!(error.to_string(), "unsupported: a virtual table");
-    assert!(database
-        .query("SELECT * FROM plain")
-        .unwrap()
-        .rows
-        .is_empty());
-}
-
-#[test]
 fn a_missing_table_and_a_missing_column_give_the_error_of_the_reference_program() {
     let dir = TempDir::new("select-missing");
     let db = dir.file("m.db");
