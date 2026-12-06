@@ -80,10 +80,16 @@ fn create_index_with_main_before_the_name_is_parsed() {
     assert_eq!(got, vec![want]);
 
     let got = parse("CREATE INDEX \"main\".i ON t(a)").unwrap();
-    match &got[0] {
-        Statement::CreateIndex(index) => assert_eq!(index.schema, SchemaName::Main),
-        other => panic!("{other:?}"),
-    }
+    let want = Statement::CreateIndex(CreateIndex {
+        schema: SchemaName::Main,
+        name: "i".into(),
+        table: "t".into(),
+        unique: false,
+        if_not_exists: false,
+        columns: vec!["a".into()],
+        sql: "CREATE INDEX i ON t(a)".into(),
+    });
+    assert_eq!(got, vec![want]);
 }
 
 #[test]
