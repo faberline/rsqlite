@@ -54,6 +54,39 @@ fn drop_index_is_parsed() {
 }
 
 #[test]
+fn create_index_with_main_before_the_name_is_parsed() {
+    let got = parse("CREATE INDEX main.i ON t(a)").unwrap();
+    let want = Statement::CreateIndex(CreateIndex {
+        schema: SchemaName::Main,
+        name: "i".into(),
+        table: "t".into(),
+        unique: false,
+        if_not_exists: false,
+        columns: vec!["a".into()],
+        sql: "CREATE INDEX i ON t(a)".into(),
+    });
+    assert_eq!(got, vec![want]);
+
+    let got = parse("CREATE UNIQUE INDEX IF NOT EXISTS MAIN.\"x y\" ON t(a, b)").unwrap();
+    let want = Statement::CreateIndex(CreateIndex {
+        schema: SchemaName::Main,
+        name: "x y".into(),
+        table: "t".into(),
+        unique: true,
+        if_not_exists: true,
+        columns: vec!["a".into(), "b".into()],
+        sql: "CREATE UNIQUE INDEX \"x y\" ON t(a, b)".into(),
+    });
+    assert_eq!(got, vec![want]);
+
+    let got = parse("CREATE INDEX \"main\".i ON t(a)").unwrap();
+    match &got[0] {
+        Statement::CreateIndex(index) => assert_eq!(index.schema, SchemaName::Main),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn index_limits_are_unsupported() {
     assert_eq!(
         unsupported("CREATE INDEX i ON t(a DESC)"),
@@ -68,7 +101,7 @@ fn index_limits_are_unsupported() {
         "a partial index"
     );
     assert_eq!(
-        unsupported("CREATE INDEX main.i ON t(a)"),
+        unsupported("CREATE INDEX temp.i ON t(a)"),
         "a schema name before an index name"
     );
     assert_eq!(
