@@ -20,7 +20,7 @@ Method: each criterion of the 22 closed issues was checked by reading the named 
 | #57 | fmt, clippy, deny and test pass; coverage does not go down | covered | CI of PR #99 (merge 7301cbe): gate, test: workspace, coverage, lint: fmt, clippy, deny all success |
 | #58 | Differential tests compare each result with sqlite3; integrity_check is ok for each changed file | covered | tests/it/group_by.rs `one_group_term_on_each_column`, `two_group_terms`, `null_group_keys_and_mixed_classes`, `having`, `having_with_alias`; `integrity_is_ok` |
 | #58 | README.md is correct for the new state | covered | README.md:74-80 names GROUP BY and HAVING |
-| #58 | fmt, clippy, deny and test pass; coverage does not go down | gap | no merged pull request names #58; PRs #103, #105 and #118 name it and are closed without a merge. Tracked by #201 |
+| #58 | fmt, clippy, deny and test pass; coverage does not go down | covered | changed: desk decision (comment on #201, 2026-12-05). #58 was split; its children #120 and #121 closed through merged PRs #147 (merge 800b81d) and #157 (merge d75ef0f). CI check runs of their heads: gate, test: workspace, coverage, lint: fmt, clippy, deny all success |
 | #59 | Differential tests compare each result with sqlite3; integrity_check is ok for each changed file | covered | tests/it/distinct.rs `distinct_drops_equal_rows_of_each_kind`, `distinct_with_order_by_limit_and_offset`, `distinct_with_many_rows`, `distinct_over_a_join` (reference program, integrity) |
 | #59 | README.md is correct for the new state | gap | README.md has no line for `SELECT DISTINCT`: neither the Supported SQL list nor the Not supported list names it; README.md:69-70 is only for aggregate calls. Tracked by #202 |
 | #59 | fmt, clippy, deny and test pass; coverage does not go down | covered | CI of PR #86 (merge f7f5a77): advisories, gate, test: workspace, coverage, lint: fmt, clippy, deny all success |
@@ -47,7 +47,7 @@ Method: each criterion of the 22 closed issues was checked by reading the named 
 | #67 | fmt, clippy, deny and test pass; coverage does not go down | covered | CI of PR #161 (merge 782169f): advisories, gate, test: workspace, coverage, lint: fmt, clippy, deny all success |
 | #68 | Differential tests compare each result with sqlite3; integrity_check is ok for each changed file | covered | tests/it/schema_name.rs `main_before_a_table_name_matches_the_reference`, `main_before_a_table_name_changes_the_same_rows` (Twins compare runs integrity_check); tests/it/temp_table.rs `temp_t_in_each_single_table_statement` |
 | #68 | README.md is correct for the new state | covered | README.md:214-219 (schema names main, temp and temporary; temp.t names the temp table) |
-| #68 | fmt, clippy, deny and test pass; coverage does not go down | gap | no merged pull request names #68 in its title or body, so no CI run of the closing pull request can be read. Tracked by #203 |
+| #68 | fmt, clippy, deny and test pass; coverage does not go down | covered | #68 was split; CI of the pull requests of its children: PR #133 (#126, merge 9420adb), PR #181 (#170, merge 65780be), PR #182 (#171, merge 50a684c), PR #183 (#142, merge 4567bdf) and PR #184 (#143, merge 0547e35): gate, test: workspace, coverage, lint: fmt, clippy, deny all success on each merge commit (changed: desk decision https://github.com/faberline/rsqlite/issues/203, comment of 2026-12-05 07:35 UTC). Newest green `ci` run of `main`: 47567083330 |
 | #69 | Differential tests compare each result with sqlite3; integrity_check is ok for each changed file | covered | tests/it/autoincrement.rs `autoincrement_schema_rows_are_the_same`, `rowids_never_go_back`, `an_explicit_rowid_raises_seq_and_a_small_one_does_not`, `delete_of_every_row_keeps_seq`; the Twins compare runs integrity_check |
 | #69 | README.md is correct for the new state | covered | README.md:168-174 (AUTOINCREMENT and sqlite_sequence) |
 | #69 | fmt, clippy, deny and test pass; coverage does not go down | covered | CI of PR #178 (merge bbff4e9; title "2/2 of #69", body names the child #159): gate, test: workspace, coverage, lint: fmt, clippy, deny all success |
@@ -82,6 +82,4 @@ Method: each criterion of the 22 closed issues was checked by reading the named 
 
 ## Gaps
 
-Gap: #58 "fmt, clippy, deny and test pass": no merged pull request names #58, so no CI run of its closing pull request can be read. Tracked by #201.
 Gap: #59 "README.md is correct for the new state": README.md does not name `SELECT DISTINCT` (only the aggregate `DISTINCT`, README.md:69-70). Tracked by #202.
-Gap: #68 "fmt, clippy, deny and test pass": no merged pull request names #68, so no CI run of its closing pull request can be read. Tracked by #203.
