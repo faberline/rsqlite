@@ -1,5 +1,6 @@
-//! The schema name `main` before a table name, compared with the reference
-//! program. Each change is also made on two files (see `write::Twins`).
+//! The schema name `main` before a table name or an index name, compared with
+//! the reference program. Each change is also made on two files (see
+//! `write::Twins`).
 
 use crate::differential::{same, same_error};
 use crate::reference::{self, TempDir};
@@ -33,5 +34,15 @@ fn main_before_a_table_name_changes_the_same_rows() {
     assert!(twins.step("CREATE TABLE main.u(c)"));
     assert!(twins.step("DROP TABLE main.u"));
     assert!(!twins.step("CREATE TABLE nosuch.v(c)"));
+    twins.compare(&["t"]);
+}
+
+#[test]
+fn main_before_an_index_name_creates_the_same_index() {
+    let twins = Twins::new("schema-name-index", SETUP);
+    assert!(twins.step("CREATE INDEX main.i ON t(b)"));
+    assert!(twins.step("CREATE UNIQUE INDEX MAIN.j ON t(a, b)"));
+    assert!(twins.step("CREATE INDEX IF NOT EXISTS main.i ON t(b)"));
+    assert!(twins.step("INSERT INTO t VALUES (3,'z')"));
     twins.compare(&["t"]);
 }
