@@ -1,10 +1,13 @@
 //! The table B-tree reader, with files from the reference program.
 
-use crate::reference::{self, to_val, TempDir, Val};
-use rsqlite::{
-    compare_index_keys, decode_record, delete_index_key, delete_row, encode_record,
-    insert_index_key, insert_row, IndexCursor, IndexPage, Pager, TableCursor, TextEncoding, Value,
+use crate::btree::{
+    compare_index_keys, delete_index_key, delete_row, insert_index_key, insert_row, IndexCursor,
+    IndexPage, TableCursor, TablePage,
 };
+use crate::format::{decode_record, encode_record, TextEncoding};
+use crate::reference::{self, to_val, TempDir, Val};
+use crate::storage::Pager;
+use crate::Value;
 use std::cmp::Ordering;
 use std::path::Path;
 
@@ -75,14 +78,14 @@ fn a_table_with_two_levels_of_interior_pages_is_read() {
     // The root is interior, and its first child is interior too.
     let mut pager = Pager::open(&db).unwrap();
     let page = pager.read_page(root).unwrap();
-    let child = match rsqlite::TablePage::parse(&page, root, 512).unwrap() {
-        rsqlite::TablePage::Interior { cells, .. } => cells[0].left_child,
+    let child = match TablePage::parse(&page, root, 512).unwrap() {
+        TablePage::Interior { cells, .. } => cells[0].left_child,
         other => panic!("the root is {other:?}"),
     };
     let page = pager.read_page(child).unwrap();
     assert!(matches!(
-        rsqlite::TablePage::parse(&page, child, 512).unwrap(),
-        rsqlite::TablePage::Interior { .. }
+        TablePage::parse(&page, child, 512).unwrap(),
+        TablePage::Interior { .. }
     ));
 
     let rows = read_rows(&db, root);

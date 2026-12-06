@@ -16,6 +16,8 @@ mod tests_delete;
 mod tests_index;
 #[cfg(test)]
 mod tests_insert;
+#[cfg(test)]
+mod tests_reference;
 
 pub use cursor::{read_payload, TableCursor};
 pub use delete::delete_row;
