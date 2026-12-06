@@ -70,6 +70,12 @@ jobs:
       - name: Uncovered lines
         if: always()
         run: cargo llvm-cov report --show-missing-lines
+      - name: Functions with a zero count
+        if: always()
+        run: |
+          cargo llvm-cov report --json --output-path "$RUNNER_TEMP/coverage-full.json" || true
+          jq -r '.data[0].functions[] | select(.count == 0) | "\(.filenames[0]):\(.regions[0][0]): \(.name)"' "$RUNNER_TEMP/coverage-full.json" | sort || true
+          cargo llvm-cov report --show-instantiations || true
 
   gate:
     name: gate
