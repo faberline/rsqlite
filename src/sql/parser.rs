@@ -360,6 +360,7 @@ pub fn parse_statement_temp(
 }
 
 /// Parse all statements of `sql`.
+#[cfg(test)]
 pub fn parse(sql: &str) -> Result<Vec<Statement>> {
     let mut statements = Vec::new();
     let mut from = 0;

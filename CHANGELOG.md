@@ -26,6 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The `rsqlite` command-line program: `rsqlite <database file> "<SQL>"`.
 - The library: `Database::open`, `Database::query`, `Database::execute`,
   `Database::query_with`, `Database::execute_with`.
+- The public API is the list of #188; the other items are not exported.
 
 ### Known limits
 

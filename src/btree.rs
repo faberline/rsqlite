@@ -19,13 +19,17 @@ mod tests_insert;
 #[cfg(test)]
 mod tests_reference;
 
-pub use cursor::{read_payload, TableCursor};
+pub use cursor::TableCursor;
 pub use delete::delete_row;
 pub use index_cursor::{compare_index_keys, IndexCursor};
 pub use index_delete::delete_index_key;
 pub use index_free::free_index_tree;
 pub use index_insert::insert_index_key;
-pub use index_page::{index_local_payload_size, IndexCell, IndexPage};
+#[cfg(test)]
+pub use index_page::index_local_payload_size;
+pub use index_page::IndexPage;
 pub use insert::{insert_row, max_rowid};
-pub use page::{local_payload_size, page_header_offset, InteriorCell, LeafCell, TablePage};
+#[cfg(test)]
+pub use page::LeafCell;
+pub use page::TablePage;
 pub use table_free::free_table_tree;
