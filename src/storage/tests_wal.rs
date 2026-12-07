@@ -610,13 +610,27 @@ fn a_wal_page_one_that_cannot_be_read_is_corrupt() {
         Box::new(MemStorage::default()),
         Box::new(wal_file),
     );
-    let Err(err) = opened else {
-        panic!("the pager opened over an unreadable page 1 of the WAL");
-    };
+    let err = opened
+        .err()
+        .expect("the pager opened over an unreadable page 1 of the WAL");
     assert!(
         matches!(&err, Error::Corrupt(text) if text.starts_with("cannot read page 1 of the WAL")),
         "{err}"
     );
+}
+
+#[test]
+fn fail_at_writes_like_its_inner_storage() {
+    let inner = MemStorage::default();
+    let mut file = FailAt {
+        inner: inner.clone(),
+        failing: 0,
+    };
+    file.write_at(1, &[7, 8]).unwrap();
+    file.sync().unwrap();
+    assert_eq!(inner.bytes(), vec![0, 7, 8]);
+    file.set_size(1).unwrap();
+    assert_eq!(inner.bytes(), vec![0]);
 }
 
 #[test]
