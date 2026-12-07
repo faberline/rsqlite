@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "rsqlite"
-version = "0.0.0"
+name = "rsqlite-db"
+version = "0.1.0"

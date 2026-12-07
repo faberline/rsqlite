@@ -24,6 +24,7 @@ mod index_merge;
 mod insert_select;
 mod join;
 mod mvp;
+mod package;
 mod params;
 mod pattern;
 mod pragma_journal;
