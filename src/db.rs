@@ -497,6 +497,15 @@ mod tests {
     }
 
     #[test]
+    fn execute_with_a_select_drops_its_rows() {
+        let mut db = memory();
+        db.execute_with("CREATE TABLE t(a); INSERT INTO t VALUES (1), (2)", &[])
+            .unwrap();
+        db.execute_with("SELECT a FROM t", &[]).unwrap();
+        assert_eq!(rows(&mut db, "SELECT count(*) FROM t"), vec![int(2)]);
+    }
+
+    #[test]
     fn a_named_parameter_that_is_used_twice_has_one_number() {
         let mut db = memory();
         let result = db

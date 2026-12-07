@@ -566,6 +566,59 @@ fn a_failed_checkpoint_gives_the_error() {
     assert_eq!(db.bytes(), wal_database(3));
 }
 
+/// A storage that reads like `inner`, except that a read at `failing` fails.
+struct FailAt {
+    inner: MemStorage,
+    failing: u64,
+}
+
+impl Storage for FailAt {
+    fn size(&mut self) -> Result<u64> {
+        self.inner.size()
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        if offset == self.failing {
+            return Err(Error::Io("the test cannot read this page".into()));
+        }
+        self.inner.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
+        self.inner.write_at(offset, bytes)
+    }
+
+    fn set_size(&mut self, size: u64) -> Result<()> {
+        self.inner.set_size(size)
+    }
+
+    fn sync(&mut self) -> Result<()> {
+        self.inner.sync()
+    }
+}
+
+#[test]
+fn a_wal_page_one_that_cannot_be_read_is_corrupt() {
+    // The scan reads each frame from its start; the pager then reads the
+    // header of page 1 at the content of the frame, which fails here.
+    let wal_file = FailAt {
+        inner: MemStorage::new(wal(false, &[frame(1, 1, 9)])),
+        failing: content_at(0),
+    };
+    let opened = Pager::with_wal(
+        Box::new(MemStorage::new(wal_database(3))),
+        Box::new(MemStorage::default()),
+        Box::new(wal_file),
+    );
+    let Err(err) = opened else {
+        panic!("the pager opened over an unreadable page 1 of the WAL");
+    };
+    assert!(
+        matches!(&err, Error::Corrupt(text) if text.starts_with("cannot read page 1 of the WAL")),
+        "{err}"
+    );
+}
+
 #[test]
 fn a_wal_commit_deletes_the_shm_file() {
     let dir = std::env::temp_dir().join(format!("rsqlite-{}-wal-shm", std::process::id()));
