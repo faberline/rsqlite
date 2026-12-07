@@ -11,6 +11,8 @@ mod insert;
 mod page;
 mod table_free;
 #[cfg(test)]
+mod tests_deep_index;
+#[cfg(test)]
 mod tests_delete;
 #[cfg(test)]
 mod tests_index;
