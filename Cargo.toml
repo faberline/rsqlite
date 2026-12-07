@@ -1,14 +1,20 @@
 [package]
-name = "rsqlite"
-version = "0.0.0"
+name = "rsqlite-db"
+version = "0.1.0"
 authors = ["faberline"]
 edition = "2021"
 license = "MIT"
 description = "SQLite made again in Rust: an independent, pure Rust reader and writer of the SQLite 3 file format."
 repository = "https://github.com/faberline/rsqlite"
 readme = "README.md"
-# The crate name on crates.io is not decided. Do not publish until the owner decides.
-publish = false
+
+[lib]
+name = "rsqlite"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rsqlite"
+path = "src/main.rs"
 
 [dependencies]
 

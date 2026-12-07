@@ -11,7 +11,10 @@ the product.
 The first version (the MVP, milestone `rsqlite@0.1.0`) is complete. The crate
 reads and writes database files of SQLite 3.54.1, runs the SQL in
 [Supported SQL](#supported-sql), and has a small command-line program. The
-version is `0.0.0`. The crate is not published and there is no release.
+package is named `rsqlite-db`, and its version is `0.1.0`. The library is
+named `rsqlite` (`use rsqlite::...`), and the program is named `rsqlite`. The
+owner publishes the crate and makes the tag `rsqlite@0.1.0` by hand; until
+then the crate is not on crates.io.
 
 The next milestone is `rsqlite@0.2.0`: the file locks of SQLite and the
 features of [Not supported](#not-supported). See the
@@ -350,6 +353,18 @@ in `rsqlite` and in that program:
   at each step.
 
 ## Use
+
+### Install
+
+After the owner publishes the crate, add the library to a Rust project, or
+install the program:
+
+```console
+$ cargo add rsqlite-db
+$ cargo install rsqlite-db
+```
+
+The library is used as `use rsqlite::Database;`.
 
 The command-line program runs SQL on one database file:
 
