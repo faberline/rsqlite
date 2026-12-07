@@ -551,6 +551,89 @@ fn a_failed_wal_commit_blocks_the_pager() {
 }
 
 #[test]
+fn a_failed_checkpoint_gives_the_error() {
+    let db = MemStorage::new(wal_database(3));
+    let mut pager = Pager::with_wal(
+        Box::new(FailingWrites(db.clone())),
+        Box::new(MemStorage::default()),
+        Box::new(MemStorage::default()),
+    )
+    .unwrap();
+    pager.write_page(2, fill(9)).unwrap();
+    pager.commit().unwrap();
+    let err = pager.checkpoint().unwrap_err();
+    assert_eq!(err, Error::Io("disk full".into()));
+    assert_eq!(db.bytes(), wal_database(3));
+}
+
+/// A storage that reads like `inner`, except that a read at `failing` fails.
+struct FailAt {
+    inner: MemStorage,
+    failing: u64,
+}
+
+impl Storage for FailAt {
+    fn size(&mut self) -> Result<u64> {
+        self.inner.size()
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        if offset == self.failing {
+            return Err(Error::Io("the test cannot read this page".into()));
+        }
+        self.inner.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
+        self.inner.write_at(offset, bytes)
+    }
+
+    fn set_size(&mut self, size: u64) -> Result<()> {
+        self.inner.set_size(size)
+    }
+
+    fn sync(&mut self) -> Result<()> {
+        self.inner.sync()
+    }
+}
+
+#[test]
+fn a_wal_page_one_that_cannot_be_read_is_corrupt() {
+    // The scan reads each frame from its start; the pager then reads the
+    // header of page 1 at the content of the frame, which fails here.
+    let wal_file = FailAt {
+        inner: MemStorage::new(wal(false, &[frame(1, 1, 9)])),
+        failing: content_at(0),
+    };
+    let opened = Pager::with_wal(
+        Box::new(MemStorage::new(wal_database(3))),
+        Box::new(MemStorage::default()),
+        Box::new(wal_file),
+    );
+    let err = opened
+        .err()
+        .expect("the pager opened over an unreadable page 1 of the WAL");
+    assert!(
+        matches!(&err, Error::Corrupt(text) if text.starts_with("cannot read page 1 of the WAL")),
+        "{err}"
+    );
+}
+
+#[test]
+fn fail_at_writes_like_its_inner_storage() {
+    let inner = MemStorage::default();
+    let mut file = FailAt {
+        inner: inner.clone(),
+        failing: 0,
+    };
+    file.write_at(1, &[7, 8]).unwrap();
+    file.sync().unwrap();
+    assert_eq!(inner.bytes(), vec![0, 7, 8]);
+    file.set_size(1).unwrap();
+    assert_eq!(inner.bytes(), vec![0]);
+}
+
+#[test]
 fn a_wal_commit_deletes_the_shm_file() {
     let dir = std::env::temp_dir().join(format!("rsqlite-{}-wal-shm", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

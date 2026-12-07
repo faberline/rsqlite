@@ -5,9 +5,11 @@ use std::path::PathBuf;
 use crate::btree::delete_row;
 use crate::db::Database;
 use crate::schema::read_schema;
+use crate::sql::{CompareOp, Expr};
 use crate::storage::{MemStorage, Pager};
 use crate::value::Value;
 
+use super::lookup::index_rows;
 use super::table::Table;
 
 /// A database file that a test removes at the end.
@@ -215,4 +217,39 @@ fn a_missing_row_is_corrupt() {
     let mut db = Database::open(&scratch.0).unwrap();
     let err = db.query("SELECT c FROM t WHERE a = 7").unwrap_err();
     assert!(err.to_string().contains("has no row in the table"), "{err}");
+}
+
+/// The term `<qualifier>.a = 7`.
+fn equals_seven(qualifier: &str) -> Expr {
+    Expr::Compare(
+        CompareOp::Eq,
+        Box::new(Expr::Column {
+            table: Some(qualifier.to_string()),
+            name: "a".to_string(),
+        }),
+        Box::new(Expr::Literal(Value::Integer(7))),
+    )
+}
+
+#[test]
+fn a_qualifier_of_another_table_gives_no_index_rows() {
+    let scratch = Scratch::new("qualifier");
+    {
+        let mut db = Database::open(&scratch.0).unwrap();
+        db.query("CREATE TABLE t(a INTEGER, c); INSERT INTO t VALUES (1, 'p'), (7, 'q')")
+            .unwrap();
+        db.query(INDEX_A).unwrap();
+    }
+    let mut pager = Pager::open(&scratch.0).unwrap();
+    let schema = read_schema(&mut pager).unwrap();
+    let table = Table::find(&schema, "t").unwrap();
+    // The qualifier of the table: the index finds the row with `a = 7`.
+    let term = equals_seven("t");
+    let found = index_rows(&mut pager, &table, Some(&term)).unwrap();
+    assert_eq!(found.map(|rows| rows.len()), Some(1));
+    // The qualifier of another table: the caller reads every row.
+    let term = equals_seven("other");
+    assert!(index_rows(&mut pager, &table, Some(&term))
+        .unwrap()
+        .is_none());
 }

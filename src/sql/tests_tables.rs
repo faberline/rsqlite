@@ -105,3 +105,9 @@ fn insert_update_delete_list_the_tables_of_their_subqueries() {
     assert!(names("DELETE FROM m").is_empty());
     assert!(names("INSERT INTO m DEFAULT VALUES").is_empty());
 }
+
+#[test]
+#[should_panic(expected = "not a statement with tables")]
+fn a_statement_without_tables_is_refused_by_the_helper() {
+    names("CREATE TABLE t(a)");
+}

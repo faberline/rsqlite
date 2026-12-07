@@ -466,14 +466,123 @@ mod tests {
 
     /// The text of the `Error::Unsupported` that `sql` gives.
     fn unsupported(db: &mut Database, sql: &str) -> String {
-        match db.query(sql).unwrap_err() {
-            Error::Unsupported(text) => text,
-            other => panic!("{sql}: {other:?}"),
-        }
+        let error = db.query(sql).unwrap_err();
+        assert!(matches!(error, Error::Unsupported(_)), "{sql}: {error:?}");
+        let text = error.to_string();
+        text.strip_prefix("unsupported: ")
+            .expect("the text of an unsupported error")
+            .to_string()
     }
 
     fn int(n: i64) -> Vec<Value> {
         vec![Value::Integer(n)]
+    }
+
+    fn sql_error(db: &mut Database, sql: &str) -> String {
+        let error = db.query(sql).unwrap_err();
+        assert!(matches!(error, Error::Sql(_)), "{sql}: {error:?}");
+        error.to_string()
+    }
+
+    #[test]
+    fn query_with_and_execute_with_bind_values() {
+        let mut db = memory();
+        db.execute_with("CREATE TABLE t(a)", &[]).unwrap();
+        db.execute_with("INSERT INTO t VALUES (?)", &[Value::Integer(5)])
+            .unwrap();
+        let result = db
+            .query_with("SELECT a FROM t WHERE a = ?", &[Value::Integer(5)])
+            .unwrap();
+        assert_eq!(result.rows, vec![int(5)]);
+    }
+
+    #[test]
+    fn execute_with_a_select_drops_its_rows() {
+        let mut db = memory();
+        db.execute_with("CREATE TABLE t(a); INSERT INTO t VALUES (1), (2)", &[])
+            .unwrap();
+        db.execute_with("SELECT a FROM t", &[]).unwrap();
+        assert_eq!(rows(&mut db, "SELECT count(*) FROM t"), vec![int(2)]);
+    }
+
+    #[test]
+    fn a_named_parameter_that_is_used_twice_has_one_number() {
+        let mut db = memory();
+        let result = db
+            .query_with("SELECT :a, :a, ?", &[Value::Integer(7), Value::Integer(8)])
+            .unwrap();
+        let row = vec![Value::Integer(7), Value::Integer(7), Value::Integer(8)];
+        assert_eq!(result.rows, vec![row]);
+    }
+
+    #[test]
+    fn a_statement_inside_a_transaction_has_the_reference_errors() {
+        let mut db = memory();
+        assert_eq!(
+            rows(&mut db, "PRAGMA journal_mode"),
+            vec![vec![Value::Text("delete".into())]]
+        );
+        db.query("BEGIN").unwrap();
+        assert_eq!(
+            sql_error(&mut db, "BEGIN"),
+            "cannot start a transaction within a transaction"
+        );
+        assert_eq!(
+            sql_error(&mut db, "VACUUM"),
+            "cannot VACUUM from within a transaction"
+        );
+        assert_eq!(
+            sql_error(&mut db, "PRAGMA journal_mode = wal"),
+            "cannot change into wal mode from within a transaction"
+        );
+        db.query("COMMIT").unwrap();
+        assert_eq!(
+            sql_error(&mut db, "COMMIT"),
+            "cannot commit - no transaction is active"
+        );
+        assert_eq!(
+            sql_error(&mut db, "ROLLBACK"),
+            "cannot rollback - no transaction is active"
+        );
+    }
+
+    #[test]
+    fn journal_mode_delete_on_a_delete_database_changes_nothing() {
+        let mut db = memory();
+        assert_eq!(
+            rows(&mut db, "PRAGMA journal_mode = delete"),
+            vec![vec![Value::Text("delete".into())]]
+        );
+    }
+
+    #[test]
+    fn a_wal_database_cannot_leave_wal_mode_within_a_transaction() {
+        let path = std::env::temp_dir().join(format!("rsqlite-db-wal-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut db = Database::open(&path).unwrap();
+        db.query("CREATE TABLE t(a)").unwrap();
+        assert_eq!(
+            rows(&mut db, "PRAGMA journal_mode = wal"),
+            vec![vec![Value::Text("wal".into())]]
+        );
+        db.query("BEGIN").unwrap();
+        assert_eq!(
+            sql_error(&mut db, "PRAGMA journal_mode = delete"),
+            "cannot change out of wal mode from within a transaction"
+        );
+        db.query("COMMIT").unwrap();
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn create_index_on_a_view_is_unsupported() {
+        let mut db = memory();
+        db.query("CREATE TABLE t(a); CREATE VIEW v AS SELECT a FROM t")
+            .unwrap();
+        assert_eq!(unsupported(&mut db, "CREATE INDEX i ON v(a)"), "a view");
     }
 
     const MIXED: &str = "a statement over the main and the temp database";
@@ -574,9 +683,10 @@ mod tests {
             .unwrap();
         assert_eq!(rows(&mut db, "SELECT a FROM v"), vec![int(1)]);
         assert_eq!(rows(&mut db, "SELECT a FROM t"), vec![int(2)]);
-        let view_error = |db: &mut Database, sql: &str| match db.query(sql).unwrap_err() {
-            Error::Sql(text) => text,
-            other => panic!("{sql}: {other:?}"),
+        let view_error = |db: &mut Database, sql: &str| {
+            let error = db.query(sql).unwrap_err();
+            assert!(matches!(error, Error::Sql(_)), "{sql}: {error:?}");
+            error.to_string()
         };
         assert_eq!(
             view_error(&mut db, "CREATE VIEW w AS SELECT a FROM temp.t"),
