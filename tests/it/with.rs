@@ -134,6 +134,10 @@ fn the_errors_of_with() {
     same_error(&db, "WITH x(p) AS (SELECT a, b FROM t) SELECT * FROM x");
     same_error(&db, "WITH x AS (SELECT 1), x AS (SELECT 2) SELECT * FROM x");
     same_error(&db, "WITH x AS (SELECT * FROM x) SELECT * FROM x");
+    same_error(
+        &db,
+        "WITH x AS (SELECT 1 WHERE 1 IN (SELECT 1 FROM x)) SELECT * FROM x",
+    );
 }
 
 #[test]

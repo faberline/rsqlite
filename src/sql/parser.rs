@@ -113,6 +113,9 @@ pub(super) struct Parser<'a> {
     pub(super) temp: bool,
     /// The CTEs in scope, the innermost last.
     pub(super) ctes: Vec<Cte>,
+    /// The names of the CTEs whose `SELECT` is being parsed. A use of one of
+    /// them in its own body is a circular reference.
+    pub(super) defining: Vec<String>,
 }
 
 impl Parser<'_> {
@@ -366,6 +369,7 @@ pub fn parse_statement_temp(
             names: Vec::new(),
             temp: false,
             ctes: Vec::new(),
+            defining: Vec::new(),
         };
         let statement = parser.statement()?;
         if parser.peek().is_some() {

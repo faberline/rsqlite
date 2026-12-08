@@ -132,11 +132,17 @@ fn a_later_cte_sees_an_earlier_one() {
 
 #[test]
 fn a_cte_does_not_see_itself() {
-    let table = first_table("WITH x AS (SELECT * FROM x) SELECT * FROM x");
-    let body = table.subquery.unwrap();
-    let inner = body.from.unwrap().first;
-    assert!(inner.subquery.is_none());
-    assert_eq!(inner.name, "x");
+    let error = |sql: &str| parse(sql).unwrap_err().to_string();
+    assert_eq!(
+        error("WITH x AS (SELECT * FROM x) SELECT * FROM x"),
+        "circular reference: x"
+    );
+    assert_eq!(
+        error("WITH x AS (SELECT 1 WHERE 1 IN (SELECT 1 FROM X)) SELECT 1"),
+        "circular reference: X"
+    );
+    let table = first_table("WITH x AS (SELECT 1) SELECT * FROM t, x");
+    assert!(table.subquery.is_none());
 }
 
 #[test]

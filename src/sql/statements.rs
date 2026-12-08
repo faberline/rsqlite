@@ -99,7 +99,10 @@ impl Parser<'_> {
             if !self.keyword("SELECT") {
                 return Err(unsupported("a subquery"));
             }
-            let mut select = self.select()?;
+            self.defining.push(name.clone());
+            let body = self.select();
+            self.defining.pop();
+            let mut select = body?;
             self.expect_symbol(")")?;
             if self.ctes[first..]
                 .iter()
@@ -325,6 +328,11 @@ impl Parser<'_> {
             )
         } else {
             let (schema, name) = self.table_name()?;
+            if schema == SchemaName::Unspecified
+                && self.defining.iter().any(|d| d.eq_ignore_ascii_case(&name))
+            {
+                return Err(Error::Sql(format!("circular reference: {name}")));
+            }
             // A CTE name is a table of the statement, and it hides a table
             // or a view of the same name. A qualified name is never a CTE.
             let found = match schema {
