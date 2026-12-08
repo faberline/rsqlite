@@ -3,7 +3,16 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.0] - Unreleased
+
+The file locks of SQLite: on unix, `rsqlite` and the reference `sqlite3` can
+use one database file at the same time.
+
+### Added
+
+- Tests that run `rsqlite` and the reference `sqlite3` on one file at the same
+  time: readers, a writer with readers, two writers that take turns, and a
+  program that is killed in a write.
 
 ### Changed
 
