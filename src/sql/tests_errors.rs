@@ -92,18 +92,7 @@ fn syntax_errors() {
 #[test]
 fn features_that_are_not_supported() {
     let cases = [
-        (
-            "SELECT * FROM a RIGHT JOIN b ON a.x = b.x",
-            "RIGHT, FULL and NATURAL joins",
-        ),
-        (
-            "SELECT * FROM a FULL JOIN b",
-            "RIGHT, FULL and NATURAL joins",
-        ),
-        (
-            "SELECT * FROM a NATURAL JOIN b",
-            "RIGHT, FULL and NATURAL joins",
-        ),
+        ("SELECT * FROM a NATURAL JOIN b", "NATURAL joins"),
         ("SELECT * FROM a JOIN b USING (a)", "JOIN ... USING"),
         ("SELECT a FROM t WINDOW w AS ()", "a window definition"),
         (

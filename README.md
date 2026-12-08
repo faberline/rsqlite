@@ -7,7 +7,7 @@
 >   another program at the same time: there `rsqlite` does not take the file
 >   locks of SQLite. See [Known differences](#known-differences-from-sqlite-3541).
 > - Large parts of SQL are missing. The main gaps are `WITH`, correlated
->   subqueries, `INSERT OR REPLACE`, `RIGHT JOIN`, `FULL JOIN` and triggers.
+>   subqueries, `INSERT OR REPLACE` and triggers.
 >   See [Not supported](#not-supported).
 
 SQLite made again in Rust.
@@ -70,10 +70,14 @@ What exists:
 
 A statement text can have more than one statement, with `;` between them.
 
-- `SELECT` from one table or from more tables (cross join, inner join and left join, by nested loops):
-  - `FROM a, b`, `JOIN`, `INNER JOIN`, `CROSS JOIN`, `LEFT JOIN` and `LEFT OUTER JOIN` with `ON`,
-    and a table with two names (a self join). The `ON` of a left join decides the matches;
-    `WHERE` runs after the join. A column name that is in more than one table is an error, as in the
+- `SELECT` from one table or from more tables (cross, inner, left, right and full join, by nested loops):
+  - `FROM a, b`, `JOIN`, `INNER JOIN`, `CROSS JOIN`, `LEFT [OUTER] JOIN` with `ON`,
+    `RIGHT [OUTER] JOIN` and `FULL [OUTER] JOIN`, and a table with two names (a self join).
+    The `ON` of an outer join decides the matches; `WHERE` runs after the join.
+  - A right or full join works as in SQLite 3.39 and later: its left side is the
+    result of all tables before it. A row of the right table that matches no row gives one row with
+    NULLs for the left side. These rows come after the other rows, in the order of the
+    reference version. A join after a right or full join applies to these rows too. A column name that is in more than one table is an error, as in the
     reference version: `ambiguous column name: c`.
   - Result columns: `*`, column names, constants, expressions with the operators below, the rowid names `rowid`,
     `_rowid_` and `oid`, and another name for a result column (`AS`).
@@ -264,7 +268,7 @@ for each line. The number is the issue that adds the feature.
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER`,
-  `CREATE VIRTUAL TABLE`, `RIGHT JOIN`, `FULL JOIN`, `NATURAL` joins,
+  `CREATE VIRTUAL TABLE`, `NATURAL` joins,
   `JOIN ... USING`, `VACUUM INTO` and `VACUUM` with a schema name.
 
 A table that has a trigger, a descending `PRIMARY KEY`

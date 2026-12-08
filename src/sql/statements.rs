@@ -167,8 +167,8 @@ impl Parser<'_> {
                     table,
                     on: None,
                 });
-            } else if self.at_any_keyword(&["RIGHT", "FULL", "NATURAL"]) {
-                return Err(unsupported("RIGHT, FULL and NATURAL joins"));
+            } else if self.at_keyword("NATURAL") {
+                return Err(unsupported("NATURAL joins"));
             } else if self.keyword("INNER") || self.keyword("CROSS") {
                 self.expect_keyword("JOIN")?;
                 joins.push(self.inner_join()?);
@@ -184,6 +184,19 @@ impl Parser<'_> {
                     table,
                     on: Some(on),
                 });
+            } else if self.at_any_keyword(&["RIGHT", "FULL"]) {
+                let kind = match self.keyword("RIGHT") {
+                    true => JoinKind::Right,
+                    false => {
+                        self.advance(1);
+                        JoinKind::Full
+                    }
+                };
+                let _ = self.keyword("OUTER");
+                self.expect_keyword("JOIN")?;
+                let table = self.table_ref()?;
+                let on = self.optional_on()?;
+                joins.push(Join { kind, table, on });
             } else {
                 return Ok(FromClause { first, joins });
             }

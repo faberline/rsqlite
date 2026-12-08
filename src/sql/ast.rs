@@ -233,6 +233,11 @@ pub struct Join {
 pub enum JoinKind {
     Inner,
     Left,
+    /// `RIGHT [OUTER] JOIN`: a row of the right table with no match gets
+    /// NULLs for the tables to its left.
+    Right,
+    /// `FULL [OUTER] JOIN`: a left join and a right join together.
+    Full,
 }
 
 #[derive(Clone, Debug, PartialEq)]

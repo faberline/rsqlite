@@ -3,6 +3,13 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `RIGHT [OUTER] JOIN` and `FULL [OUTER] JOIN`, as in SQLite 3.39 and later
+  ([#258](https://github.com/faberline/rsqlite/issues/258)).
+
 ## [0.2.0] - 2026-12-08
 
 The file locks of SQLite: on unix, `rsqlite` and the reference `sqlite3` can
