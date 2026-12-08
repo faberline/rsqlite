@@ -220,7 +220,6 @@ fn the_mvp_differential_suite() {
 fn each_unsupported_statement_says_so() {
     let twins = Twins::new("mvp-unsupported", SETUP);
     let statements = [
-        "SELECT * FROM users RIGHT JOIN plain ON 1",
         "CREATE TABLE n(a DEFAULT ?)",
         "CREATE TABLE n AS SELECT 1",
         "CREATE TABLE n(a) WITHOUT ROWID",
@@ -241,7 +240,6 @@ fn each_unsupported_statement_says_so() {
         "SELECT name FROM users ORDER BY age NULLS LAST",
         "CREATE TRIGGER g AFTER INSERT ON plain BEGIN SELECT 1; END",
         "CREATE VIRTUAL TABLE n USING fts5(a)",
-        "SELECT * FROM users FULL JOIN plain ON 1",
         "SELECT * FROM users NATURAL JOIN plain",
         "SELECT * FROM users JOIN plain USING (id)",
         "VACUUM main",
@@ -295,7 +293,7 @@ fn not_supported_list_matches_the_code() {
     assert!(!agents.contains("Not there yet"));
     let twins = Twins::new("mvp-not-supported-list", SETUP);
     let section = not_supported_section(readme);
-    let features: [(&str, &str); 24] = [
+    let features: [(&str, &str); 22] = [
         ("WITHOUT ROWID", "CREATE TABLE n(a) WITHOUT ROWID"),
         ("STRICT", "CREATE TABLE n(a) STRICT"),
         ("COLLATE", "CREATE TABLE n(a COLLATE NOCASE)"),
@@ -322,10 +320,8 @@ fn not_supported_list_matches_the_code() {
             "CREATE VIRTUAL TABLE",
             "CREATE VIRTUAL TABLE n USING fts5(a)",
         ),
-        ("RIGHT JOIN", "SELECT * FROM users RIGHT JOIN plain ON 1"),
         ("VACUUM INTO", "VACUUM INTO 'x.db'"),
         ("PRAGMA", "PRAGMA user_version"),
-        ("FULL JOIN", "SELECT * FROM users FULL JOIN plain ON 1"),
         ("NATURAL", "SELECT * FROM users NATURAL JOIN plain"),
         (
             "JOIN ... USING",

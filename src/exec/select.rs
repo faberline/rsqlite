@@ -316,11 +316,27 @@ fn read_rows(pager: &mut Pager, table: &Table) -> Result<Rows> {
 }
 
 /// How a source joins the sources before it.
-enum Link {
-    /// A comma, `JOIN`, `INNER JOIN` or `CROSS JOIN`. Its `ON` is part of the filter.
-    Inner,
-    /// `LEFT [OUTER] JOIN`: the `ON` condition decides which rows match.
-    Left(Bound),
+struct Link {
+    /// The condition that a row of this source must pass, with the sources
+    /// before it. For an inner join, this is its `ON` when the `ON` names no
+    /// source to its right; else the `ON` is part of the filter.
+    on: Option<Bound>,
+    /// `LEFT` or `FULL`: a combination of the sources before it with no
+    /// matching row gives one row, with NULLs for this source.
+    keep_left: bool,
+    /// `RIGHT` or `FULL`: a row of this source that matches no combination
+    /// of the sources before it gives one row, with NULLs for those sources.
+    keep_right: bool,
+}
+
+impl Link {
+    fn inner(on: Option<Bound>) -> Link {
+        Link {
+            on,
+            keep_left: false,
+            keep_right: false,
+        }
+    }
 }
 
 /// The combined row of the sources, filled one source at a time. The row
@@ -333,6 +349,8 @@ struct Combined<'a> {
     columns: Vec<Range<usize>>,
     rowids: Vec<Option<i64>>,
     values: Vec<Value>,
+    /// For each source of a right or full join: which of its rows matched.
+    matched: Vec<Vec<bool>>,
 }
 
 impl Combined<'_> {
@@ -358,12 +376,11 @@ impl Combined<'_> {
         }
     }
 
-    /// Whether the row of source `index` passes its `ON`. A comma or an
-    /// inner join always passes: its `ON` is in the filter of `WHERE`.
+    /// Whether the row of source `index` passes the condition of its link.
     fn matches(&self, index: usize) -> Result<bool> {
-        match &self.links[index] {
-            Link::Inner => Ok(true),
-            Link::Left(on) => Ok(truth(&eval(on, &self.row())?) == Some(true)),
+        match &self.links[index].on {
+            None => Ok(true),
+            Some(on) => Ok(truth(&eval(on, &self.row())?) == Some(true)),
         }
     }
 
@@ -374,15 +391,19 @@ impl Combined<'_> {
         let Some(rows) = sources.get(index) else {
             return keep(&self.row());
         };
+        let link = &self.links[index];
         let mut matched = false;
-        for row in rows {
+        for (position, row) in rows.iter().enumerate() {
             self.put(index, Some(row));
             if self.matches(index)? {
                 matched = true;
+                if link.keep_right {
+                    self.matched[index][position] = true;
+                }
                 self.combine(index + 1, keep)?;
             }
         }
-        if !matched && matches!(self.links[index], Link::Left(_)) {
+        if !matched && link.keep_left {
             self.put(index, None);
             self.combine(index + 1, keep)?;
         }
@@ -393,8 +414,12 @@ impl Combined<'_> {
 
 /// Call `keep` with each combination of one row of each source. The first
 /// source is the outer loop. `widths` has the number of columns of each
-/// source, and `links` has how each source joins (the first is `Inner`).
-/// With no source, `keep` is called once.
+/// source, and `links` has how each source joins (the first has no
+/// condition). With no source, `keep` is called once.
+///
+/// After all combinations, each right or full join gives its rows that
+/// matched nothing, from left to right, as the reference does. The sources
+/// to the left are NULL, and the sources to the right join as usual.
 fn for_each_combination(
     sources: &[Rows],
     widths: &[usize],
@@ -410,14 +435,29 @@ fn for_each_combination(
             range
         })
         .collect();
+    let matched = sources.iter().map(|rows| vec![false; rows.len()]).collect();
     let mut combined = Combined {
         sources,
         links,
         columns,
         rowids: vec![None; sources.len()],
         values: vec![Value::Null; end],
+        matched,
     };
-    combined.combine(0, keep)
+    combined.combine(0, keep)?;
+    for (index, link) in links.iter().enumerate() {
+        if !link.keep_right {
+            continue;
+        }
+        for (position, row) in sources[index].iter().enumerate() {
+            if !combined.matched[index][position] {
+                combined.put(index, Some(row));
+                combined.combine(index + 1, keep)?;
+            }
+        }
+        combined.put(index, None);
+    }
+    Ok(())
 }
 
 /// The state of an aggregate query while its rows are read: one accumulator
@@ -644,38 +684,49 @@ pub(super) fn run_select_in(
     let select = &resolved;
     let mut aggregates = Some(Vec::new());
     let (columns, exprs) = result_columns(select, tables, &mut aggregates)?;
-    // How each source joins: the first one is the outer loop. The `ON` of a
-    // left join belongs to its link, the others are in the filter below.
+    // How each source joins: the first one is the outer loop. The `ON` of
+    // an outer join belongs to its link. The `ON` of an inner join belongs
+    // to its link too, so that a right join after it sees only the rows that
+    // pass it; an `ON` that names a source to its right is in the filter.
+    // As in SQLite, an `ON` cannot name a source to its right when the join
+    // is an outer join, or when a right join is in the `FROM`.
     let mut links = Vec::new();
-    if let Some(from) = &select.from {
-        links.push(Link::Inner);
-        for join in &from.joins {
-            links.push(match join.kind {
-                JoinKind::Left => Link::Left(
-                    join.on
-                        .as_ref()
-                        .map(|on| bind(on, tables))
-                        .transpose()?
-                        .unwrap_or(Bound::Literal(Value::Integer(1))),
-                ),
-                JoinKind::Inner => Link::Inner,
-            });
-        }
-    }
-    // The condition of each `ON` of an inner join, then `WHERE`: all of them
-    // must hold.
     let mut conditions = Vec::new();
     if let Some(from) = &select.from {
-        for join in from
-            .joins
-            .iter()
-            .filter(|join| join.kind == JoinKind::Inner)
-        {
-            if let Some(on) = &join.on {
-                conditions.push(bind(on, tables)?);
-            }
+        links.push(Link::inner(None));
+        let right = |kind| matches!(kind, JoinKind::Right | JoinKind::Full);
+        let has_right = from.joins.iter().any(|join| right(join.kind));
+        for (index, join) in from.joins.iter().enumerate() {
+            let Some(expr) = &join.on else {
+                links.push(Link {
+                    on: None,
+                    keep_left: matches!(join.kind, JoinKind::Left | JoinKind::Full),
+                    keep_right: right(join.kind),
+                });
+                continue;
+            };
+            let on = bind(expr, tables)?;
+            let left_of = bind(expr, &tables[..index + 2]);
+            let link = match left_of {
+                Ok(bound) => Link {
+                    on: Some(bound),
+                    keep_left: matches!(join.kind, JoinKind::Left | JoinKind::Full),
+                    keep_right: right(join.kind),
+                },
+                Err(_) if join.kind == JoinKind::Inner && !has_right => {
+                    conditions.push(on);
+                    Link::inner(None)
+                }
+                Err(_) => {
+                    let message = "ON clause references tables to its right";
+                    return Err(Error::Sql(message.to_string()));
+                }
+            };
+            links.push(link);
         }
     }
+    // `WHERE` and the `ON` of an inner join that names a source to its
+    // right: all of them must hold.
     if let Some(expr) = &select.where_clause {
         conditions.push(bind(expr, tables)?);
     }
