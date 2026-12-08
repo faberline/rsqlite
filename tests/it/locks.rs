@@ -1,11 +1,8 @@
 //! The file locks between connections and between programs: the errors of
 //! a busy database, and files that stay correct.
 
-use crate::reference::{self, TempDir, Val};
+use crate::reference::{self, Sqlite3, TempDir, Val};
 use rsqlite::Database;
-use std::io::{BufRead, BufReader, PipeReader, Write};
-use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
 
 #[test]
 fn a_commit_waits_for_the_readers() {
@@ -35,61 +32,7 @@ fn a_commit_waits_for_the_readers() {
     assert_eq!(format!("{:?}", rows.rows), "[[Integer(2)]]");
 }
 
-/// The reference program as a second connection that stays open. It reads
-/// its commands from a pipe, so a test can run SQL in it between the steps
-/// of `rsqlite`. Its errors come on the same pipe as its output.
-pub struct Sqlite3 {
-    child: Child,
-    input: ChildStdin,
-    output: BufReader<PipeReader>,
-}
-
-/// The line that ends the output of each [`Sqlite3::run`].
-const DONE: &str = "-- sqlite3 done --";
-
-impl Sqlite3 {
-    pub fn open(db: &Path) -> Sqlite3 {
-        let (reader, writer) = std::io::pipe().unwrap();
-        let mut child = Command::new(reference::program())
-            .arg(db)
-            .stdin(Stdio::piped())
-            .stdout(writer.try_clone().unwrap())
-            .stderr(writer)
-            .spawn()
-            .unwrap();
-        let input = child.stdin.take().unwrap();
-        Sqlite3 {
-            child,
-            input,
-            output: BufReader::new(reader),
-        }
-    }
-
-    /// Run `sql` and return its output and its error lines.
-    pub fn run(&mut self, sql: &str) -> String {
-        writeln!(self.input, "{sql}\n.print '{DONE}'").unwrap();
-        self.input.flush().unwrap();
-        let mut out = String::new();
-        loop {
-            let mut line = String::new();
-            let read = self.output.read_line(&mut line).unwrap();
-            assert!(read > 0, "sqlite3 stopped; output: {out}");
-            if line.trim_end() == DONE {
-                return out;
-            }
-            out.push_str(&line);
-        }
-    }
-}
-
-impl Drop for Sqlite3 {
-    fn drop(&mut self) {
-        let _ = writeln!(self.input, ".quit");
-        let _ = self.input.flush();
-        let _ = self.child.wait();
-    }
-}
-
+#[cfg(unix)]
 #[test]
 fn a_wal_database_that_sqlite3_has_open_is_busy() {
     let dir = TempDir::new("lock-wal-shm");

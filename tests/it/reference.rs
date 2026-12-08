@@ -5,9 +5,9 @@
 //! `sqlite3` from the `PATH`.
 
 use std::fmt;
-use std::io::Write;
+use std::io::{BufRead, BufReader, PipeReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The file that names the reference version.
@@ -233,6 +233,67 @@ fn bare_word(word: &str) -> Result<Val, String> {
                 .map(Val::Real)
                 .map_err(|e| format!("bad value `{word}`: {e}"))
         }
+    }
+}
+
+/// The reference program as a second connection that stays open. It reads
+/// its commands from a pipe, so a test can run SQL in it between the steps
+/// of `rsqlite`. Its errors come on the same pipe as its output.
+pub struct Sqlite3 {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<PipeReader>,
+}
+
+/// The line that ends the output of each [`Sqlite3::run`].
+const DONE: &str = "-- sqlite3 done --";
+
+impl Sqlite3 {
+    pub fn open(db: &Path) -> Sqlite3 {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let mut child = Command::new(program())
+            .arg(db)
+            .stdin(Stdio::piped())
+            .stdout(writer.try_clone().unwrap())
+            .stderr(writer)
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        Sqlite3 {
+            child,
+            input,
+            output: BufReader::new(reader),
+        }
+    }
+
+    /// Run `sql` and return its output and its error lines.
+    pub fn run(&mut self, sql: &str) -> String {
+        writeln!(self.input, "{sql}\n.print '{DONE}'").unwrap();
+        self.input.flush().unwrap();
+        let mut out = String::new();
+        loop {
+            let mut line = String::new();
+            let read = self.output.read_line(&mut line).unwrap();
+            assert!(read > 0, "sqlite3 stopped; output: {out}");
+            if line.trim_end() == DONE {
+                return out;
+            }
+            out.push_str(&line);
+        }
+    }
+
+    /// Stop the program at once (SIGKILL on unix), as a crash would.
+    pub fn kill(mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+}
+
+impl Drop for Sqlite3 {
+    fn drop(&mut self) {
+        let _ = writeln!(self.input, ".quit");
+        let _ = self.input.flush();
+        let _ = self.child.wait();
     }
 }
 
