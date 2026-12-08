@@ -21,6 +21,18 @@ pub(crate) fn compound_tables(compound: &Compound, out: &mut Vec<TableName>) {
     Walk::new(out).compound(compound);
 }
 
+/// The number of places in `select` that name `name` with no schema name,
+/// at any depth, where no inner `WITH` hides the name.
+pub(crate) fn count_names(select: &Select, name: &str) -> usize {
+    let mut out = Vec::new();
+    Walk::new(&mut out).select(select);
+    out.iter()
+        .filter(|(schema, table)| {
+            *schema == SchemaName::Unspecified && table.eq_ignore_ascii_case(name)
+        })
+        .count()
+}
+
 /// The tables of the source of an `INSERT`. The target table is not in the list.
 pub(crate) fn insert_tables(insert: &Insert, out: &mut Vec<TableName>) {
     match &insert.source {

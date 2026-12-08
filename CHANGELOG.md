@@ -16,6 +16,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `INSERT ... SELECT`; `VALUES` as a query; a compound `SELECT` as a
   subquery and as the query of a view
   ([#260](https://github.com/faberline/rsqlite/issues/260)).
+- `WITH RECURSIVE`: a common table whose compound reads the table itself,
+  with `UNION` or `UNION ALL`, several recursive selects, `ORDER BY` as a
+  priority queue, `LIMIT` and `OFFSET`, and the errors of SQLite. A loop
+  does the steps, so a deep recursion uses no stack
+  ([#261](https://github.com/faberline/rsqlite/issues/261)).
 
 ### Fixed
 

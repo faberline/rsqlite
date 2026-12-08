@@ -4,14 +4,15 @@
 //! A common table runs each time a query names it. Its query sees the
 //! common tables of its own `WITH` and of the clauses outside it, but not
 //! those of the query that names it. Its columns have the affinities of the
-//! result columns of its query.
+//! result columns of its query. A compound that reads its own table is a
+//! recursive query (see `recursive`).
 
-use super::compound::run_compound_typed;
 use super::expr::{affinity, Bound, Outer, Test};
-use super::select::{numbered, run_select_typed, QueryResult, Rows};
+use super::recursive::run_common_compound;
+use super::select::{numbered, run_select_typed, Rows};
 use super::table::Table;
 use crate::error::{Error, Result};
-use crate::sql::{Affinity, BinaryOp, Query, SchemaName, TableRef, With};
+use crate::sql::{Affinity, BinaryOp, CommonTable, Query, SchemaName, TableRef, With};
 use crate::storage::Pager;
 use crate::value::Value;
 use std::rc::Rc;
@@ -24,10 +25,27 @@ pub(super) struct Context {
     pub(super) views: Vec<String>,
     /// The `WITH` clauses that the current query sees, outside in.
     withs: Vec<Rc<With>>,
-    /// The common tables whose queries run now: the clause and the index of
-    /// the table in it.
-    running: Vec<(Rc<With>, usize)>,
+    /// The common tables whose queries run now, outside in.
+    running: Vec<Running>,
+    /// The next select that runs is a recursive select: it cannot be an
+    /// aggregate query.
+    pub(super) recursive_select: bool,
 }
+
+/// A common table whose query runs now.
+struct Running {
+    /// The clause of the table.
+    with: Rc<With>,
+    /// The index of the table in the clause.
+    index: usize,
+    /// For a recursive query, after its setup: the table as the recursive
+    /// selects read it now.
+    step: Option<Step>,
+}
+
+/// The table that a recursive select reads: the names and the affinities of
+/// its columns, and its rows.
+type Step = (Vec<String>, Vec<Option<Affinity>>, Rows);
 
 impl Context {
     /// Run `body` with the tables of `with` in scope.
@@ -52,6 +70,19 @@ impl Context {
         let outcome = body(self);
         self.withs = withs;
         outcome
+    }
+
+    /// Set the table that the recursive selects of the innermost running
+    /// common table read.
+    pub(super) fn step(
+        &mut self,
+        names: Vec<String>,
+        affinities: Vec<Option<Affinity>>,
+        rows: Rows,
+    ) {
+        if let Some(running) = self.running.last_mut() {
+            running.step = Some((names, affinities, rows));
+        }
     }
 }
 
@@ -81,50 +112,50 @@ pub(super) fn common_table(
     let running = cx
         .running
         .iter()
-        .position(|(other, at)| Rc::ptr_eq(other, &with) && *at == index);
-    if let Some(position) = running {
-        // A compound that reads itself is a recursive query.
-        if position + 1 == cx.running.len() && matches!(table.query, Query::Compound(_)) {
-            let feature = "a recursive common table expression";
-            return Err(Error::Unsupported(feature.to_string()));
-        }
-        let message = format!("circular reference: {}", table_ref.name);
-        return Err(Error::Sql(message));
+        .find(|running| Rc::ptr_eq(&running.with, &with) && running.index == index);
+    if let Some(running) = running {
+        // A recursive select reads the table of the current step. Any other
+        // query that reads a table whose query runs now is an error.
+        let Some((names, affinities, rows)) = &running.step else {
+            let message = format!("circular reference: {}", table_ref.name);
+            return Err(Error::Sql(message));
+        };
+        let table = Table::view(&table_ref.name, names, affinities);
+        return Ok(Some((table, rows.clone())));
     }
     let inner = cx.withs.split_off(level + 1);
-    cx.running.push((Rc::clone(&with), index));
-    let outcome = run_query_typed(pager, &table.query, cx, outer);
+    cx.running.push(Running {
+        with: Rc::clone(&with),
+        index,
+        step: None,
+    });
+    let outcome = match &table.query {
+        Query::Select(select) => run_select_typed(pager, select, cx, outer),
+        Query::Compound(compound) => run_common_compound(pager, cx, table, compound, outer),
+    };
     cx.running.pop();
     cx.withs.extend(inner);
     let (result, types) = outcome?;
-    let names = if table.columns.is_empty() {
-        result.columns
-    } else if table.columns.len() == result.columns.len() {
-        table.columns.clone()
-    } else {
-        return Err(Error::Sql(format!(
-            "table {} has {} values for {} columns",
-            table.name,
-            result.columns.len(),
-            table.columns.len()
-        )));
-    };
+    let names = column_names(table, result.columns)?;
     let affinities: Vec<_> = types.iter().map(|column| column.affinity).collect();
     let table = Table::view(&table_ref.name, &names, &affinities);
     Ok(Some((table, numbered(result.rows))))
 }
 
-/// Run a query that can be a compound. Also gives the type of each result
-/// column.
-pub(super) fn run_query_typed(
-    pager: &mut Pager,
-    query: &Query,
-    cx: &mut Context,
-    outer: Option<&Outer>,
-) -> Result<(QueryResult, Vec<ColumnType>)> {
-    match query {
-        Query::Select(select) => run_select_typed(pager, select, cx, outer),
-        Query::Compound(compound) => run_compound_typed(pager, compound, cx, outer),
+/// The names of the columns of the common table `table`, when its query
+/// gives the result columns `columns`.
+pub(super) fn column_names(table: &CommonTable, columns: Vec<String>) -> Result<Vec<String>> {
+    if table.columns.is_empty() {
+        Ok(columns)
+    } else if table.columns.len() == columns.len() {
+        Ok(table.columns.clone())
+    } else {
+        Err(Error::Sql(format!(
+            "table {} has {} values for {} columns",
+            table.name,
+            columns.len(),
+            table.columns.len()
+        )))
     }
 }
 

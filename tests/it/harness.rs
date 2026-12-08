@@ -106,7 +106,18 @@ fn a_program_with_another_version_fails_with_a_clear_message() {
     let fake = dir.file("sqlite3");
     std::fs::write(&fake, "#!/bin/sh\necho '3.0.0 2001-01-01 00:00:00 fake'\n").unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let err = reference::check_program(&fake, "3.54.1").unwrap_err();
+    // On Linux, a test thread that starts a program at the same time can
+    // keep the new file open for writing for a short time. Then the start of
+    // the fake program fails with "Text file busy" (os error 26), and a new
+    // try works.
+    let mut err = reference::check_program(&fake, "3.54.1").unwrap_err();
+    for _ in 0..100 {
+        if !err.contains("os error 26") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        err = reference::check_program(&fake, "3.54.1").unwrap_err();
+    }
     assert!(err.contains("reports version `3.0.0`"), "{err}");
     assert!(err.contains("reference version is 3.54.1"), "{err}");
 }

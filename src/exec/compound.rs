@@ -9,6 +9,7 @@ use crate::error::{Error, Result};
 use crate::sql::{Compound, Expr, OrderTerm, ResultColumn, Select, SetOp};
 use crate::storage::Pager;
 use crate::value::Value;
+use std::cmp::Ordering;
 
 /// Run a compound `SELECT`.
 pub(crate) fn run_compound(pager: &mut Pager, compound: &Compound) -> Result<QueryResult> {
@@ -36,43 +37,14 @@ fn compound_body(
     cx: &mut Context,
     outer: Option<&Outer>,
 ) -> Result<(QueryResult, Vec<ColumnType>)> {
-    let (first, first_types) = run_select_typed(pager, &compound.first, cx, outer)?;
-    let count = first.columns.len();
-    let mut names = vec![first.columns];
-    let mut types = vec![first_types];
-    let mut rows = first.rows;
-    for (op, select) in &compound.rest {
-        let (part, part_types) = run_select_typed(pager, select, cx, outer)?;
-        if part.columns.len() != count {
-            return Err(Error::Sql(format!(
-                "SELECTs to the left and right of {} do not have the same number of result columns",
-                op.name()
-            )));
-        }
-        rows = combine(*op, rows, part.rows);
-        names.push(part.columns);
-        types.push(part_types);
-    }
-    let selects: Vec<&Select> = std::iter::once(&compound.first)
-        .chain(compound.rest.iter().map(|(_, select)| select))
-        .collect();
-    let mut indexes = Vec::new();
-    for (position, term) in compound.order_by.iter().enumerate() {
-        indexes.push(sort_index(position, term, &names, &selects)?);
-    }
+    let Parts {
+        mut names,
+        types,
+        mut rows,
+    } = run_parts(pager, &compound.first, &compound.rest, cx, outer)?;
+    let order = order_indexes(&compound.order_by, &names, &parts_of(compound))?;
     // The sort is stable: rows with equal keys keep their order.
-    rows.sort_by(|left, right| {
-        compound
-            .order_by
-            .iter()
-            .zip(&indexes)
-            .map(|(term, &index)| match term.descending {
-                true => compare_values(&right[index], &left[index]),
-                false => compare_values(&left[index], &right[index]),
-            })
-            .find(|order| order.is_ne())
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    rows.sort_by(|left, right| compare_rows(&order, left, right));
     let offset = usize::try_from(compound.offset).unwrap_or(0);
     let limit = compound.limit.and_then(|limit| usize::try_from(limit).ok());
     let rows = rows
@@ -85,6 +57,88 @@ fn compound_body(
         rows,
     };
     Ok((result, compound_types(&types)))
+}
+
+/// The selects of `compound`, left to right.
+pub(super) fn parts_of(compound: &Compound) -> Vec<&Select> {
+    std::iter::once(&compound.first)
+        .chain(compound.rest.iter().map(|(_, select)| select))
+        .collect()
+}
+
+/// The results of the selects of a compound, before its `ORDER BY` and
+/// `LIMIT`.
+pub(super) struct Parts {
+    /// The names of the result columns of each select.
+    pub(super) names: Vec<Vec<String>>,
+    /// The types of the result columns of each select.
+    pub(super) types: Vec<Vec<ColumnType>>,
+    /// The rows of the compound, in the order of the operators.
+    pub(super) rows: Vec<Vec<Value>>,
+}
+
+/// Run `first` and each select of `rest`, and combine their rows with the
+/// operators, left to right.
+pub(super) fn run_parts(
+    pager: &mut Pager,
+    first: &Select,
+    rest: &[(SetOp, Select)],
+    cx: &mut Context,
+    outer: Option<&Outer>,
+) -> Result<Parts> {
+    let (first, first_types) = run_select_typed(pager, first, cx, outer)?;
+    let count = first.columns.len();
+    let mut parts = Parts {
+        names: vec![first.columns],
+        types: vec![first_types],
+        rows: first.rows,
+    };
+    for (op, select) in rest {
+        let (part, part_types) = run_select_typed(pager, select, cx, outer)?;
+        same_count(*op, count, part.columns.len())?;
+        parts.rows = combine(*op, std::mem::take(&mut parts.rows), part.rows);
+        parts.names.push(part.columns);
+        parts.types.push(part_types);
+    }
+    Ok(parts)
+}
+
+/// The error of a select that has another number of result columns than
+/// the first select of its compound.
+pub(super) fn same_count(op: SetOp, count: usize, other: usize) -> Result<()> {
+    if other == count {
+        return Ok(());
+    }
+    Err(Error::Sql(format!(
+        "SELECTs to the left and right of {} do not have the same number of result columns",
+        op.name()
+    )))
+}
+
+/// The terms of the `ORDER BY` of a compound: the index of the result column
+/// of each term, and whether the term is descending.
+pub(super) fn order_indexes(
+    order_by: &[OrderTerm],
+    names: &[Vec<String>],
+    selects: &[&Select],
+) -> Result<Vec<(usize, bool)>> {
+    order_by
+        .iter()
+        .enumerate()
+        .map(|(position, term)| Ok((sort_index(position, term, names, selects)?, term.descending)))
+        .collect()
+}
+
+/// Compare two result rows by the terms of [`order_indexes`].
+pub(super) fn compare_rows(order: &[(usize, bool)], left: &[Value], right: &[Value]) -> Ordering {
+    order
+        .iter()
+        .map(|&(index, descending)| match descending {
+            true => compare_values(&right[index], &left[index]),
+            false => compare_values(&left[index], &right[index]),
+        })
+        .find(|order| order.is_ne())
+        .unwrap_or(Ordering::Equal)
 }
 
 /// The rows of `left` and `right` under one operator. `UNION`, `INTERSECT`

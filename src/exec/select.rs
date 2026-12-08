@@ -700,6 +700,8 @@ fn select_body(
     cx: &mut Context,
     outer: Option<&Outer>,
 ) -> Result<(QueryResult, Vec<ColumnType>)> {
+    // Only this select is a recursive select, not the queries in it.
+    let recursive = std::mem::take(&mut cx.recursive_select);
     let mut tables = Vec::new();
     // For each source: the rows of a view, which a table reads from its pages.
     let mut view_sources: Vec<Option<Rows>> = Vec::new();
@@ -830,6 +832,10 @@ fn select_body(
     let grouped = !specs.is_empty() || !select.group_by.is_empty();
     if having.is_some() && !grouped {
         return Err(Error::Sql("HAVING clause on a non-aggregate query".into()));
+    }
+    if recursive && grouped {
+        let message = "recursive aggregate queries not supported";
+        return Err(Error::Sql(message.into()));
     }
 
     // One table with no join: an equality on an indexed column reads only its rows.
