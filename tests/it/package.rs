@@ -22,7 +22,7 @@ fn table(text: &str, header: &str) -> String {
 }
 
 #[test]
-fn package_is_named_rsqlite_db_at_0_1_0() {
+fn package_is_named_rsqlite_db_at_0_2_0() {
     assert!(
         CARGO_TOML
             .lines()
@@ -32,8 +32,8 @@ fn package_is_named_rsqlite_db_at_0_1_0() {
     assert!(
         CARGO_TOML
             .lines()
-            .any(|l| l.trim() == r#"version = "0.1.0""#),
-        "Cargo.toml must have version 0.1.0"
+            .any(|l| l.trim() == r#"version = "0.2.0""#),
+        "Cargo.toml must have version 0.2.0"
     );
 }
 
