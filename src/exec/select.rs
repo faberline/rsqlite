@@ -4,7 +4,9 @@
 
 use super::aggregate::Accumulator;
 use super::compare::{compare_values, truth};
-use super::expr::{bind, bind_with, column_name, eval, AggregateSpec, Bound, Row};
+use super::expr::{
+    affinity, bind, bind_with, column_name, eval, AggregateSpec, Bound, Outer, Row, RunInner, Test,
+};
 use super::lookup::index_rows;
 use super::table::Table;
 use super::view::view_rows;
@@ -12,9 +14,10 @@ use crate::btree::TableCursor;
 use crate::error::{Error, Result};
 use crate::format::decode_record;
 use crate::schema::{read_schema, ObjectKind};
-use crate::sql::{AggregateFunc, Expr, JoinKind, OrderTerm, ResultColumn, Select};
+use crate::sql::{Affinity, AggregateFunc, Expr, JoinKind, OrderTerm, ResultColumn, Select};
 use crate::storage::Pager;
 use crate::value::Value;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
 /// The rows that a query gives.
@@ -125,7 +128,7 @@ fn sort_key(
 }
 
 /// The expression of the result column whose alias is `name`.
-fn alias_expr<'a>(name: &str, select: &'a Select) -> Option<&'a Expr> {
+pub(super) fn alias_expr<'a>(name: &str, select: &'a Select) -> Option<&'a Expr> {
     select.columns.iter().find_map(|column| match column {
         ResultColumn::Expr {
             expr,
@@ -216,7 +219,9 @@ fn expand_aliases(expr: &Expr, select: &Select, tables: &[Table]) -> Expr {
         | Expr::Aggregate { .. }
         | Expr::Subquery(_)
         | Expr::Exists(_)
-        | Expr::InSelect { .. } => expr.clone(),
+        | Expr::InSelect { .. }
+        | Expr::Outer { .. }
+        | Expr::Inner { .. } => expr.clone(),
     }
 }
 
@@ -290,7 +295,12 @@ fn has_aggregate(bound: &Bound) -> bool {
                 || otherwise.as_deref().is_some_and(has_aggregate)
         }
         Bound::Function(_, args) => args.iter().any(has_aggregate),
-        Bound::Literal(_) | Bound::Column(_) | Bound::Rowid(_) => false,
+        Bound::Subquery(Test::In(_, _, value, _), _) => has_aggregate(value),
+        Bound::Literal(_)
+        | Bound::Column(_)
+        | Bound::Rowid(_)
+        | Bound::Outer(..)
+        | Bound::Subquery(..) => false,
     }
 }
 
@@ -351,6 +361,7 @@ struct Combined<'a> {
     values: Vec<Value>,
     /// For each source of a right or full join: which of its rows matched.
     matched: Vec<Vec<bool>>,
+    inner: Option<RunInner<'a>>,
 }
 
 impl Combined<'_> {
@@ -358,6 +369,7 @@ impl Combined<'_> {
         Row {
             rowids: &self.rowids,
             values: &self.values,
+            inner: self.inner,
         }
     }
 
@@ -424,6 +436,7 @@ fn for_each_combination(
     sources: &[Rows],
     widths: &[usize],
     links: &[Link],
+    inner: Option<RunInner>,
     keep: &mut dyn FnMut(&Row) -> Result<()>,
 ) -> Result<()> {
     let mut end = 0;
@@ -443,6 +456,7 @@ fn for_each_combination(
         rowids: vec![None; sources.len()],
         values: vec![Value::Null; end],
         matched,
+        inner,
     };
     combined.combine(0, keep)?;
     for (index, link) in links.iter().enumerate() {
@@ -520,6 +534,7 @@ impl Group {
         exprs: &[Bound],
         having: Option<&Bound>,
         keys: &[SortKey],
+        inner: Option<RunInner>,
     ) -> Result<Option<(Vec<Value>, Vec<Value>)>> {
         let results = self
             .accumulators
@@ -531,6 +546,7 @@ impl Group {
         let row = Row {
             rowids: &rowids,
             values: &values,
+            inner,
         };
         if let Some(having) = having {
             let condition = eval(&substitute(having, &results, has_row), &row)?;
@@ -616,7 +632,15 @@ fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
                 .map(|arg| substitute(arg, results, has_row))
                 .collect(),
         ),
-        Bound::Literal(_) | Bound::Column(_) | Bound::Rowid(_) => bound.clone(),
+        Bound::Subquery(Test::In(convert, negated, value, list), select) => Bound::Subquery(
+            Test::In(*convert, *negated, sub(value), list.clone()),
+            select.clone(),
+        ),
+        Bound::Literal(_)
+        | Bound::Column(_)
+        | Bound::Rowid(_)
+        | Bound::Outer(..)
+        | Bound::Subquery(..) => bound.clone(),
     }
 }
 
@@ -632,16 +656,30 @@ pub(super) fn same_row(left: &[Value], right: &[Value]) -> bool {
 
 /// Run a `SELECT`.
 pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResult> {
-    run_select_in(pager, select, &mut Vec::new())
+    run_select_in(pager, select, &mut Vec::new(), None)
 }
 
 /// Run a `SELECT` that is part of the views in `stack`: the names of the
-/// views that are being run now, outside in.
+/// views that are being run now, outside in. For a subquery, `outer` is the
+/// current row of the query that has it.
 pub(super) fn run_select_in(
     pager: &mut Pager,
     select: &Select,
     stack: &mut Vec<String>,
+    outer: Option<&Outer>,
 ) -> Result<QueryResult> {
+    Ok(run_select_typed(pager, select, stack, outer)?.0)
+}
+
+/// Run a `SELECT` as [`run_select_in`] does. Also gives the affinity of
+/// each result column: a column of a table has one, other expressions do
+/// not.
+pub(super) fn run_select_typed(
+    pager: &mut Pager,
+    select: &Select,
+    stack: &mut Vec<String>,
+    outer: Option<&Outer>,
+) -> Result<(QueryResult, Vec<Option<Affinity>>)> {
     let mut tables = Vec::new();
     // For each source: the rows of a view, which a table reads from its pages.
     let mut view_sources: Vec<Option<Rows>> = Vec::new();
@@ -655,7 +693,9 @@ pub(super) fn run_select_in(
             let (mut table, rows) = match (&table_ref.subquery, view) {
                 // A subquery in `FROM` runs first. Its rows are an in-memory table.
                 (Some(inner), _) => {
-                    let result = run_select_in(pager, inner, stack)?;
+                    // It sees the queries outside this one, but not the
+                    // other sources of this `FROM`.
+                    let result = run_select_in(pager, inner, stack, outer)?;
                     let rows = result
                         .rows
                         .into_iter()
@@ -680,10 +720,11 @@ pub(super) fn run_select_in(
     }
     let tables = tables.as_slice();
     // The subqueries run first, so the rest sees each one as its value.
-    let resolved = super::subquery::resolve_subqueries(pager, select, tables, stack)?;
+    let resolved = super::subquery::resolve_subqueries(pager, select, tables, outer, stack)?;
     let select = &resolved;
     let mut aggregates = Some(Vec::new());
     let (columns, exprs) = result_columns(select, tables, &mut aggregates)?;
+    let affinities = exprs.iter().map(|expr| affinity(expr, tables)).collect();
     // How each source joins: the first one is the outer loop. The `ON` of
     // an outer join belongs to its link. The `ON` of an inner join belongs
     // to its link too, so that a right join after it sees only the rows that
@@ -767,6 +808,46 @@ pub(super) fn run_select_in(
         return Err(Error::Sql("HAVING clause on a non-aggregate query".into()));
     }
 
+    // One table with no join: an equality on an indexed column reads only its rows.
+    let sources: Vec<Rows> = match tables {
+        [table] => match view_sources[0].take() {
+            Some(rows) => vec![rows],
+            None => match index_rows(pager, table, select.where_clause.as_ref())? {
+                Some(rows) => vec![rows],
+                None => vec![read_rows(pager, table)?],
+            },
+        },
+        _ => tables
+            .iter()
+            .zip(view_sources.iter_mut())
+            .map(|(table, rows)| match rows.take() {
+                Some(rows) => Ok(rows),
+                None => read_rows(pager, table),
+            })
+            .collect::<Result<_>>()?,
+    };
+    // A correlated subquery runs for one row with the pager and the stack.
+    let width = tables.iter().map(|table| table.columns.len()).sum();
+    let context = RefCell::new((pager, stack));
+    let run_inner = |inner: &Select, rowids: &[Option<i64>], values: &[Value]| {
+        // A group with no row has no values: its columns read as NULL.
+        let (nulls, no_rowids) = (vec![Value::Null; width], vec![None; tables.len()]);
+        let (rowids, values) = match values.len() == width {
+            true => (rowids, values),
+            false => (no_rowids.as_slice(), nulls.as_slice()),
+        };
+        let used = Cell::new(false);
+        let frame = Outer {
+            tables,
+            rowids,
+            values,
+            used: &used,
+            parent: outer,
+        };
+        let (pager, stack) = &mut *context.borrow_mut();
+        run_select_in(pager, inner, stack, Some(&frame))
+    };
+    let inner: Option<RunInner> = Some(&run_inner);
     // Each kept row: its sort values, then its result values.
     let mut kept: Vec<(Vec<Value>, Vec<Value>)> = Vec::new();
     let mut groups: Vec<(Vec<Value>, Group)> = Vec::new();
@@ -808,26 +889,8 @@ pub(super) fn run_select_in(
         kept.push((sort_values, output));
         Ok(())
     };
-    // One table with no join: an equality on an indexed column reads only its rows.
-    let sources: Vec<Rows> = match tables {
-        [table] => match view_sources[0].take() {
-            Some(rows) => vec![rows],
-            None => match index_rows(pager, table, select.where_clause.as_ref())? {
-                Some(rows) => vec![rows],
-                None => vec![read_rows(pager, table)?],
-            },
-        },
-        _ => tables
-            .iter()
-            .zip(view_sources.iter_mut())
-            .map(|(table, rows)| match rows.take() {
-                Some(rows) => Ok(rows),
-                None => read_rows(pager, table),
-            })
-            .collect::<Result<_>>()?,
-    };
     let widths: Vec<usize> = tables.iter().map(|table| table.columns.len()).collect();
-    for_each_combination(&sources, &widths, &links, &mut keep)?;
+    for_each_combination(&sources, &widths, &links, inner, &mut keep)?;
     if grouped {
         // Without `GROUP BY`, an aggregate query has one group even with no
         // row. With `GROUP BY`, no row gives no group.
@@ -835,7 +898,7 @@ pub(super) fn run_select_in(
             groups.push((Vec::new(), Group::new(&specs)));
         }
         for (_, group) in groups {
-            if let Some(pair) = group.finish(&exprs, having.as_ref(), &keys)? {
+            if let Some(pair) = group.finish(&exprs, having.as_ref(), &keys, inner)? {
                 kept.push(pair);
             }
         }
@@ -866,10 +929,11 @@ pub(super) fn run_select_in(
     let offset = usize::try_from(select.offset).unwrap_or(0);
     let limit = select.limit.and_then(|limit| usize::try_from(limit).ok());
     let rows = kept.into_iter().map(|(_, output)| output).skip(offset);
-    Ok(QueryResult {
+    let result = QueryResult {
         columns,
         rows: rows.take(limit.unwrap_or(usize::MAX)).collect(),
-    })
+    };
+    Ok((result, affinities))
 }
 
 #[cfg(test)]
@@ -1099,6 +1163,7 @@ mod tests {
         let row = Row {
             rowids: &[],
             values: &[],
+            inner: None,
         };
         eval(&substitute(&bound, results, true), &row).unwrap()
     }
@@ -1501,6 +1566,7 @@ mod tests {
             "SELECT CASE WHEN 1 THEN count(*) END FROM g GROUP BY 1",
             "SELECT CASE WHEN 0 THEN 1 ELSE count(*) END FROM g GROUP BY 1",
             "SELECT abs(count(*)) FROM g GROUP BY 1",
+            "SELECT count(*) IN (SELECT 1) FROM g GROUP BY 1",
         ] {
             assert_eq!(
                 db.query(sql).unwrap_err(),
@@ -1511,6 +1577,7 @@ mod tests {
         // A position term without an aggregate is still accepted.
         assert!(db.query("SELECT a FROM g GROUP BY 1").is_ok());
         assert!(db.query("SELECT 1 FROM g GROUP BY 1").is_ok());
+        assert!(db.query("SELECT a IN (SELECT 1) FROM g GROUP BY 1").is_ok());
         // A `CASE` without an aggregate in any part is accepted too.
         assert!(db
             .query("SELECT CASE a WHEN 1 THEN 2 ELSE 3 END FROM g GROUP BY 1")

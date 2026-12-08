@@ -29,7 +29,7 @@ pub use ast::{
     AddColumn, Affinity, AggregateFunc, AlterAction, AlterTable, BinaryOp, Check, ColumnDefault,
     CompareOp, Compound, CreateIndex, CreateTable, CreateView, Delete, DropIndex, DropTable,
     DropView, Expr, Insert, InsertSource, JoinKind, OrderTerm, PatternOp, ResultColumn, SchemaName,
-    Select, SetOp, Statement, Update,
+    Select, SetOp, Statement, SubqueryTest, Update,
 };
 #[cfg(test)]
 pub use ast::{ColumnDef, FromClause, Join, TableRef};

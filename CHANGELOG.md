@@ -9,12 +9,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `RIGHT [OUTER] JOIN` and `FULL [OUTER] JOIN`, as in SQLite 3.39 and later
   ([#258](https://github.com/faberline/rsqlite/issues/258)).
+- Correlated subqueries in a `SELECT`: a scalar subquery, `EXISTS` and
+  `IN (SELECT ...)` can name a column of an outer query
+  ([#259](https://github.com/faberline/rsqlite/issues/259)).
 
 ### Fixed
 
 - An `ON` that names a table to its right gives the error of SQLite when the
   join is an outer join, or when the `FROM` has a right join
   ([#258](https://github.com/faberline/rsqlite/issues/258)).
+- A comparison with a scalar subquery or with `IN (SELECT ...)` uses the
+  affinity of the result column of the subquery, as SQLite does
+  ([#259](https://github.com/faberline/rsqlite/issues/259)).
 
 ## [0.2.0] - 2026-12-08
 

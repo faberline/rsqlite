@@ -97,7 +97,7 @@ fn table_ref_tables(table: &TableRef, out: &mut Vec<TableName>) {
 /// a new kind of expression must be added here.
 fn expr_tables(expr: &Expr, out: &mut Vec<TableName>) {
     match expr {
-        Expr::Literal(_) | Expr::Column { .. } => {}
+        Expr::Literal(_) | Expr::Column { .. } | Expr::Outer { .. } | Expr::Inner { .. } => {}
         Expr::Not(inner) | Expr::Negate(inner) | Expr::BitNot(inner) => expr_tables(inner, out),
         Expr::Compare(_, left, right)
         | Expr::And(left, right)

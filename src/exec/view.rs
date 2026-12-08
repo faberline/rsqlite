@@ -112,7 +112,7 @@ pub(super) fn view_rows(
         return Err(corrupt());
     };
     stack.push(entry.name.clone());
-    let outcome = run_select_in(pager, &create.select, stack);
+    let outcome = run_select_in(pager, &create.select, stack, None);
     stack.pop();
     let result = outcome.map_err(named_for_reference)?;
     if !create.columns.is_empty() && create.columns.len() != result.columns.len() {
