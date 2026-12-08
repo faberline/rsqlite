@@ -6,8 +6,8 @@
 > - On platforms other than unix, do not open the same database file from
 >   another program at the same time: there `rsqlite` does not take the file
 >   locks of SQLite. See [Known differences](#known-differences-from-sqlite-3541).
-> - Large parts of SQL are missing. The main gaps are `WITH`, correlated
->   subqueries, `INSERT OR REPLACE` and triggers.
+> - Large parts of SQL are missing. The main gaps are `WITH`,
+>   `INSERT OR REPLACE` and triggers.
 >   See [Not supported](#not-supported).
 
 SQLite made again in Rust.
@@ -118,24 +118,32 @@ A statement text can have more than one statement, with `;` between them.
   - Scalar subqueries `(SELECT ...)` and `[NOT] EXISTS (SELECT ...)` in every
     place of an expression of a `SELECT`: result columns, `WHERE`, `ON`,
     `GROUP BY`, `HAVING`, `ORDER BY`, `CASE` and function arguments, also
-    inside another subquery, and the `SELECT` of `INSERT ... SELECT`. An inner
-    query runs once. Its value is the first column of its first row, or NULL
-    for no row. An inner query with more than one column gives the error
+    inside another subquery, and the `SELECT` of `INSERT ... SELECT`. Its
+    value is the first column of its first row, or NULL for no row. A
+    comparison with it uses the affinity of its result column. An inner query
+    with more than one column gives the error
     `sub-select returns 2 columns - expected 1`, or `row value misused` when it
-    is an operand of a comparison. A correlated subquery (the inner query names
-    a column of the outer query) gives the error `unsupported: a correlated subquery`.
-    A subquery in `INSERT ... VALUES`, `UPDATE`, `DELETE` and `CHECK` gives the
+    is an operand of a comparison.
+  - Correlated subqueries: the inner query can name a column of an outer
+    query, also through more than one level and with `rowid`. The inner query
+    then runs again for each outer row (each group with `GROUP BY`). The name
+    of the innermost query that has the column wins. An uncorrelated inner
+    query runs once. An aggregate in an inner query whose arguments name only
+    columns of an outer query (for example `SELECT (SELECT count(t.a)) FROM t`)
+    gives the error "unsupported". An inner query cannot use a result column
+    alias of an outer query. A subquery in `INSERT ... VALUES`, `UPDATE`, `DELETE` and `CHECK` gives the
     error "unsupported".
   - `value [NOT] IN (SELECT ...)` in the same places. The inner query has one
     column and runs once. Its rows are the list of the `IN`, so a NULL in the
     result and a NULL value follow the rules of `IN (list)`. An inner query with
     no row gives 0 for `IN` and 1 for `NOT IN`. An inner query with more than
     one column gives the error `sub-select returns 2 columns - expected 1`. A
-    correlated inner query gives `unsupported: a correlated subquery`. `WITH`
+    correlated inner query runs again for each outer row. `WITH`
     and `VALUES` inside the parentheses give the error "unsupported".
   - A subquery in `FROM`: `FROM (SELECT ...) [AS] name`, also in a join and
     inside another subquery. The inner query runs first and its rows are a
-    table. Its columns have the names of the result columns of the inner
+    table. It can name a column of an enclosing query only when it is itself
+    inside a subquery of that query. Its columns have the names of the result columns of the inner
     query. Without a name for the subquery, only unqualified column names work.
     `WITH` and `VALUES` inside the parentheses give the error "unsupported".
   - Another name for the one table in `FROM`: `FROM t AS x` or `FROM t x`.
@@ -263,8 +271,8 @@ for each line. The number is the issue that adds the feature.
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
 - `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN` and
   `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
-- A correlated subquery, `WITH` and
-  `CREATE TABLE ... AS SELECT`
+- `WITH`, `CREATE TABLE ... AS SELECT`, an aggregate of an outer query in a
+  subquery, and an outer result column alias in a subquery
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER`,

@@ -97,6 +97,39 @@ pub enum Expr {
     Subquery(Box<Select>),
     /// `EXISTS (SELECT ...)`. `NOT EXISTS` is `Not(Exists(..))`.
     Exists(Box<Select>),
+    /// A value with an affinity: the value of a column of an outer query
+    /// for its current row (`name` is the declared name of the column), or
+    /// the value of a subquery whose result column has an affinity. Only the
+    /// executor makes it: the parser never gives it.
+    Outer {
+        value: Value,
+        affinity: Affinity,
+        name: Option<String>,
+    },
+    /// A subquery after the executor ran it once. `affinity` is the affinity
+    /// of its result column. A correlated subquery runs again for each row.
+    /// Only the executor makes it.
+    Inner {
+        test: SubqueryTest,
+        affinity: Option<Affinity>,
+        select: Box<Select>,
+    },
+}
+
+/// What a subquery in an expression gives.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SubqueryTest {
+    /// `(SELECT ...)`: the first column of the first row, or NULL.
+    Scalar,
+    /// `EXISTS (SELECT ...)`.
+    Exists,
+    /// `value [NOT] IN (SELECT ...)`. `list` has the values of an
+    /// uncorrelated subquery, which does not run again.
+    In {
+        negated: bool,
+        value: Box<Expr>,
+        list: Option<Vec<Value>>,
+    },
 }
 
 /// An aggregate function.

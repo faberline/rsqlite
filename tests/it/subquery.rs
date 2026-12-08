@@ -1,7 +1,8 @@
 //! Scalar subqueries and `EXISTS`, compared with the reference program.
 //!
 //! Each test runs its queries in rsqlite and in the reference program on the
-//! same file, and the results must be equal. A subquery here is uncorrelated.
+//! same file, and the results must be equal. The file `subquery_correlated.rs` has more
+//! correlated subqueries.
 
 use crate::differential::{rsqlite_rows, same, same_error, same_names};
 use crate::write::{check, Twins};
@@ -100,21 +101,17 @@ fn a_scalar_subquery_with_two_columns_is_an_error() {
 }
 
 #[test]
-fn a_correlated_subquery_is_unsupported() {
+fn a_correlated_subquery_over_an_empty_table() {
     let twins = Twins::new("subquery-correlated", SETUP);
-    let error = rsqlite_rows(
+    same(
         &twins.ours,
-        "SELECT (SELECT max(n) FROM e WHERE n = t.a) FROM t",
-    )
-    .unwrap_err();
-    assert_eq!(error, "unsupported: a correlated subquery");
-    let error = rsqlite_rows(
-        &twins.ours,
-        "SELECT id FROM t WHERE EXISTS (SELECT 1 FROM e WHERE n = a)",
-    )
-    .unwrap_err();
-    assert_eq!(error, "unsupported: a correlated subquery");
-    // A name that no query has is the plain error, not a correlated subquery.
+        &[
+            "SELECT id, (SELECT max(n) FROM e WHERE n = t.a) FROM t",
+            "SELECT id FROM t WHERE EXISTS (SELECT 1 FROM e WHERE n = a)",
+            "SELECT id FROM t WHERE NOT EXISTS (SELECT 1 FROM e WHERE n = a)",
+        ],
+    );
+    // A name that no query has is the plain error.
     same_error(&twins.ours, "SELECT (SELECT zzz FROM e)");
     check(&twins.ours);
 }
@@ -216,14 +213,16 @@ fn in_a_subquery_with_two_columns_is_an_error() {
 }
 
 #[test]
-fn in_a_correlated_subquery_is_unsupported() {
+fn in_a_correlated_subquery() {
     let twins = Twins::new("subquery-in-correlated", SETUP);
-    let error = rsqlite_rows(
+    same(
         &twins.ours,
-        "SELECT id FROM t WHERE a IN (SELECT n FROM e WHERE n = a)",
-    )
-    .unwrap_err();
-    assert_eq!(error, "unsupported: a correlated subquery");
+        &[
+            "SELECT id FROM t WHERE a IN (SELECT n FROM e WHERE n = a)",
+            "SELECT id FROM t WHERE a NOT IN (SELECT n FROM e WHERE n = a)",
+            "SELECT id, a IN (SELECT a), b IN (SELECT b) FROM t",
+        ],
+    );
     same_error(&twins.ours, "SELECT 1 IN (SELECT zzz FROM e)");
     check(&twins.ours);
 }
@@ -310,14 +309,15 @@ fn a_wrong_name_over_a_subquery_in_from_is_an_error() {
 }
 
 #[test]
-fn a_correlated_subquery_in_from_is_unsupported() {
+fn a_correlated_subquery_in_from_of_a_subquery() {
     let twins = Twins::new("subquery-from-correlated", SETUP);
-    let error = rsqlite_rows(
+    same(
         &twins.ours,
-        "SELECT id FROM t WHERE EXISTS (SELECT 1 FROM (SELECT n FROM e WHERE n = a) s)",
-    )
-    .unwrap_err();
-    assert_eq!(error, "unsupported: a correlated subquery");
+        &[
+            "SELECT id FROM t WHERE EXISTS (SELECT 1 FROM (SELECT n FROM e WHERE n = a) s)",
+            "SELECT id, (SELECT x FROM (SELECT t.a AS x) s) FROM t",
+        ],
+    );
     check(&twins.ours);
 }
 

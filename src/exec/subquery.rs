@@ -1,271 +1,351 @@
-//! Subqueries: each uncorrelated inner query runs once, before the outer query.
+//! Subqueries. Before a `SELECT` runs, each of its subqueries runs once,
+//! with NULLs for the row of the `SELECT`. A subquery that reads no column
+//! of that row is uncorrelated: the `SELECT` gets a copy of itself in which
+//! the subquery is a literal of its value. Each other subquery is
+//! correlated: it stays, and it runs again for each row.
 //!
-//! The outer query gets a copy of its `SELECT` in which each subquery is a
-//! literal of its value. The rest of the executor then runs that copy.
+//! In the copy, a name that no table of the `SELECT` has, but a table of an
+//! outer query has, is the value of that column in the current row of the
+//! outer query. The innermost query that has the name wins.
 
-use super::select::{run_select_in, QueryResult};
+use super::expr::{has_column, outer_column, Outer};
+use super::select::{alias_expr, run_select_typed, QueryResult};
 use super::table::Table;
 use crate::error::{Error, Result};
-use crate::sql::{Affinity, Expr, ResultColumn, Select};
+use crate::sql::{Affinity, Expr, ResultColumn, Select, SubqueryTest};
 use crate::storage::Pager;
 use crate::value::Value;
+use std::cell::Cell;
 
-/// A copy of `select` in which each subquery is replaced by its value.
-/// `tables` are the tables of the outer `FROM`: a name that one of them has
-/// is a column of the outer query.
+/// A copy of `select` in which each uncorrelated subquery is replaced by its
+/// value, and each name of a column of an outer query by its value.
+/// `tables` are the tables of the `FROM` of `select`, and `outer` is the
+/// current row of the query outside it, if any.
 pub(super) fn resolve_subqueries(
     pager: &mut Pager,
     select: &Select,
     tables: &[Table],
+    outer: Option<&Outer>,
     stack: &mut Vec<String>,
 ) -> Result<Select> {
+    let mut resolver = Resolver {
+        pager,
+        select,
+        tables,
+        outer,
+        stack,
+        aliases: false,
+        own: 0,
+        outside: 0,
+    };
     let mut resolved = select.clone();
     for column in &mut resolved.columns {
         if let ResultColumn::Expr { expr, .. } = column {
-            resolve_in_place(pager, expr, tables, stack)?;
+            resolver.in_place(expr)?;
         }
     }
     if let Some(from) = &mut resolved.from {
         for join in &mut from.joins {
             if let Some(on) = &mut join.on {
-                resolve_in_place(pager, on, tables, stack)?;
+                resolver.in_place(on)?;
             }
         }
     }
     if let Some(where_clause) = &mut resolved.where_clause {
-        resolve_in_place(pager, where_clause, tables, stack)?;
+        resolver.in_place(where_clause)?;
     }
+    // A name in these clauses can be the alias of a result column.
+    resolver.aliases = true;
     for term in &mut resolved.group_by {
-        resolve_term(pager, term, tables, stack)?;
+        resolver.term(term)?;
     }
     if let Some(having) = &mut resolved.having {
-        resolve_in_place(pager, having, tables, stack)?;
+        resolver.in_place(having)?;
     }
     for term in &mut resolved.order_by {
-        resolve_term(pager, &mut term.expr, tables, stack)?;
+        resolver.term(&mut term.expr)?;
     }
     Ok(resolved)
 }
 
-fn resolve_in_place(
-    pager: &mut Pager,
-    expr: &mut Expr,
-    tables: &[Table],
-    stack: &mut Vec<String>,
-) -> Result<()> {
-    let resolved = resolve_expr(pager, expr, tables, stack)?;
-    *expr = resolved;
-    Ok(())
+struct Resolver<'a> {
+    pager: &'a mut Pager,
+    select: &'a Select,
+    tables: &'a [Table],
+    outer: Option<&'a Outer<'a>>,
+    stack: &'a mut Vec<String>,
+    /// Whether a name can be the alias of a result column.
+    aliases: bool,
+    /// How many names so far are columns of `tables`.
+    own: usize,
+    /// How many names so far are columns of an outer query.
+    outside: usize,
 }
 
-/// A top-level term of `GROUP BY` or `ORDER BY`. A bare integer there is the
-/// position of a result column, but a subquery that gives an integer is a
-/// value. So such a value is wrapped in a cast, which is not a position.
-fn resolve_term(
-    pager: &mut Pager,
-    term: &mut Expr,
-    tables: &[Table],
-    stack: &mut Vec<String>,
-) -> Result<()> {
-    let was_subquery = matches!(term, Expr::Subquery(_));
-    let resolved = resolve_expr(pager, term, tables, stack)?;
-    *term = match resolved {
-        Expr::Literal(value) if was_subquery && matches!(value, Value::Integer(_)) => Expr::Cast {
-            value: Box::new(Expr::Literal(value)),
-            affinity: Affinity::Integer,
-        },
-        other => other,
-    };
-    Ok(())
-}
+impl Resolver<'_> {
+    fn in_place(&mut self, expr: &mut Expr) -> Result<()> {
+        *expr = self.expr(expr)?;
+        Ok(())
+    }
 
-/// `expr` with each subquery replaced by its value.
-fn resolve_expr(
-    pager: &mut Pager,
-    expr: &Expr,
-    tables: &[Table],
-    stack: &mut Vec<String>,
-) -> Result<Expr> {
-    Ok(match expr {
-        Expr::Subquery(inner) => Expr::Literal(scalar(pager, inner, tables, stack)?),
-        Expr::Exists(inner) => {
-            let found = !run_inner(pager, inner, tables, stack)?.rows.is_empty();
-            Expr::Literal(Value::Integer(i64::from(found)))
-        }
-        Expr::InSelect {
-            negated,
-            value,
-            select,
-        } => {
-            let result = run_inner(pager, select, tables, stack)?;
-            if result.columns.len() != 1 {
-                return Err(Error::Sql(format!(
-                    "sub-select returns {} columns - expected 1",
-                    result.columns.len()
-                )));
+    /// A top-level term of `GROUP BY` or `ORDER BY`. A bare integer there is
+    /// the position of a result column, but a subquery that gives an integer
+    /// is a value. So such a value is wrapped in a cast, which is not a
+    /// position.
+    fn term(&mut self, term: &mut Expr) -> Result<()> {
+        let was_subquery = matches!(term, Expr::Subquery(_));
+        *term = match self.expr(term)? {
+            Expr::Literal(value) if was_subquery && matches!(value, Value::Integer(_)) => {
+                Expr::Cast {
+                    value: Box::new(Expr::Literal(value)),
+                    affinity: Affinity::Integer,
+                }
             }
-            let list = result
-                .rows
-                .into_iter()
-                .map(|row| Expr::Literal(row.into_iter().next().unwrap_or(Value::Null)))
-                .collect();
-            Expr::InList {
+            other => other,
+        };
+        Ok(())
+    }
+
+    /// Run a subquery once, with NULLs for the row of this query. Also
+    /// gives the affinity of its first result column, and whether the
+    /// subquery read a column of that row.
+    fn probe(&mut self, inner: &Select) -> Result<Probe> {
+        let used = Cell::new(false);
+        let width = self.tables.iter().map(|table| table.columns.len()).sum();
+        let values = vec![Value::Null; width];
+        let rowids = vec![None; self.tables.len()];
+        let frame = Outer {
+            tables: self.tables,
+            rowids: &rowids,
+            values: &values,
+            used: &used,
+            parent: self.outer,
+        };
+        let (result, affinities) = run_select_typed(self.pager, inner, self.stack, Some(&frame))?;
+        Ok(Probe {
+            affinity: affinities.first().copied().flatten(),
+            result,
+            correlated: used.get(),
+        })
+    }
+
+    /// A subquery as a value: its first value, or the subquery itself when
+    /// it is correlated.
+    fn scalar(&mut self, inner: &Select, probe: Probe) -> Expr {
+        match (probe.correlated, probe.affinity) {
+            (true, affinity) => Expr::Inner {
+                test: SubqueryTest::Scalar,
+                affinity,
+                select: Box::new(inner.clone()),
+            },
+            (false, Some(affinity)) => Expr::Outer {
+                value: first_value(probe.result),
+                affinity,
+                name: None,
+            },
+            (false, None) => Expr::Literal(first_value(probe.result)),
+        }
+    }
+
+    /// A name: a column of this query stays. A column of an outer query is
+    /// its value. Other names stay, and binding gives their error.
+    fn column(&mut self, expr: &Expr, qualifier: &Option<String>, name: &str) -> Result<Expr> {
+        if self.outer.is_none() || has_column(qualifier, name, self.tables)? {
+            self.own += 1;
+            return Ok(expr.clone());
+        }
+        if self.aliases && qualifier.is_none() && alias_expr(name, self.select).is_some() {
+            return Ok(expr.clone());
+        }
+        match outer_column(qualifier, name, self.outer)? {
+            Some(value) => {
+                self.outside += 1;
+                Ok(value)
+            }
+            None => Ok(expr.clone()),
+        }
+    }
+
+    /// `expr` with each subquery and each name of an outer query resolved.
+    fn expr(&mut self, expr: &Expr) -> Result<Expr> {
+        Ok(match expr {
+            Expr::Subquery(inner) => {
+                let probe = self.probe(inner)?;
+                one_column(&probe.result)?;
+                self.scalar(inner, probe)
+            }
+            Expr::Exists(inner) => {
+                let probe = self.probe(inner)?;
+                match probe.correlated {
+                    true => Expr::Inner {
+                        test: SubqueryTest::Exists,
+                        affinity: None,
+                        select: inner.clone(),
+                    },
+                    false => {
+                        let found = !probe.result.rows.is_empty();
+                        Expr::Literal(Value::Integer(i64::from(found)))
+                    }
+                }
+            }
+            Expr::InSelect {
+                negated,
+                value,
+                select,
+            } => {
+                let probe = self.probe(select)?;
+                one_column(&probe.result)?;
+                let first = |row: Vec<Value>| row.into_iter().next().unwrap_or(Value::Null);
+                let list =
+                    (!probe.correlated).then(|| probe.result.rows.into_iter().map(first).collect());
+                Expr::Inner {
+                    test: SubqueryTest::In {
+                        negated: *negated,
+                        value: self.boxed(value)?,
+                        list,
+                    },
+                    affinity: probe.affinity,
+                    select: select.clone(),
+                }
+            }
+            Expr::Column { table, name } => self.column(expr, table, name)?,
+            Expr::Literal(_) | Expr::Outer { .. } | Expr::Inner { .. } => expr.clone(),
+            Expr::Compare(op, left, right) => {
+                Expr::Compare(*op, self.operand(left)?, self.operand(right)?)
+            }
+            Expr::Not(inner) => Expr::Not(self.boxed(inner)?),
+            Expr::And(left, right) => Expr::And(self.boxed(left)?, self.boxed(right)?),
+            Expr::Or(left, right) => Expr::Or(self.boxed(left)?, self.boxed(right)?),
+            Expr::Binary(op, left, right) => {
+                Expr::Binary(*op, self.boxed(left)?, self.boxed(right)?)
+            }
+            Expr::Negate(inner) => Expr::Negate(self.boxed(inner)?),
+            Expr::BitNot(inner) => Expr::BitNot(self.boxed(inner)?),
+            Expr::Cast { value, affinity } => Expr::Cast {
+                value: self.boxed(value)?,
+                affinity: *affinity,
+            },
+            Expr::Pattern {
+                op,
+                negated,
+                value,
+                pattern,
+                escape,
+            } => Expr::Pattern {
+                op: *op,
                 negated: *negated,
-                value: boxed(pager, value, tables, stack)?,
+                value: self.boxed(value)?,
+                pattern: self.boxed(pattern)?,
+                escape: self.optional(escape)?,
+            },
+            Expr::Aggregate {
+                func,
+                arg,
+                distinct,
+                separator,
+            } => {
+                let (own, outside) = (self.own, self.outside);
+                let arg = self.optional(arg)?;
+                let separator = self.optional(separator)?;
+                // An aggregate whose arguments name only columns of an outer
+                // query is an aggregate of that query, as in SQLite.
+                if self.outside > outside && self.own == own {
+                    let what = "an aggregate of an outer query in a subquery";
+                    return Err(Error::Unsupported(what.to_string()));
+                }
+                Expr::Aggregate {
+                    func: *func,
+                    arg,
+                    distinct: *distinct,
+                    separator,
+                }
+            }
+            Expr::InList {
+                negated,
+                value,
                 list,
-            }
-        }
-        Expr::Literal(_) | Expr::Column { .. } => expr.clone(),
-        Expr::Compare(op, left, right) => Expr::Compare(
-            *op,
-            operand(pager, left, tables, stack)?,
-            operand(pager, right, tables, stack)?,
-        ),
-        Expr::Not(inner) => Expr::Not(boxed(pager, inner, tables, stack)?),
-        Expr::And(left, right) => Expr::And(
-            boxed(pager, left, tables, stack)?,
-            boxed(pager, right, tables, stack)?,
-        ),
-        Expr::Or(left, right) => Expr::Or(
-            boxed(pager, left, tables, stack)?,
-            boxed(pager, right, tables, stack)?,
-        ),
-        Expr::Binary(op, left, right) => Expr::Binary(
-            *op,
-            boxed(pager, left, tables, stack)?,
-            boxed(pager, right, tables, stack)?,
-        ),
-        Expr::Negate(inner) => Expr::Negate(boxed(pager, inner, tables, stack)?),
-        Expr::BitNot(inner) => Expr::BitNot(boxed(pager, inner, tables, stack)?),
-        Expr::Cast { value, affinity } => Expr::Cast {
-            value: boxed(pager, value, tables, stack)?,
-            affinity: *affinity,
-        },
-        Expr::Pattern {
-            op,
-            negated,
-            value,
-            pattern,
-            escape,
-        } => Expr::Pattern {
-            op: *op,
-            negated: *negated,
-            value: boxed(pager, value, tables, stack)?,
-            pattern: boxed(pager, pattern, tables, stack)?,
-            escape: optional(pager, escape, tables, stack)?,
-        },
-        Expr::Aggregate {
-            func,
-            arg,
-            distinct,
-            separator,
-        } => Expr::Aggregate {
-            func: *func,
-            arg: optional(pager, arg, tables, stack)?,
-            distinct: *distinct,
-            separator: optional(pager, separator, tables, stack)?,
-        },
-        Expr::InList {
-            negated,
-            value,
-            list,
-        } => {
-            let mut items = Vec::with_capacity(list.len());
-            for item in list {
-                items.push(resolve_expr(pager, item, tables, stack)?);
-            }
-            Expr::InList {
-                negated: *negated,
-                value: boxed(pager, value, tables, stack)?,
-                list: items,
-            }
-        }
-        Expr::Case {
-            base,
-            branches,
-            otherwise,
-        } => {
-            let mut resolved = Vec::with_capacity(branches.len());
-            for (when, then) in branches {
-                resolved.push((
-                    resolve_expr(pager, when, tables, stack)?,
-                    resolve_expr(pager, then, tables, stack)?,
-                ));
+            } => {
+                let mut items = Vec::with_capacity(list.len());
+                for item in list {
+                    items.push(self.expr(item)?);
+                }
+                Expr::InList {
+                    negated: *negated,
+                    value: self.boxed(value)?,
+                    list: items,
+                }
             }
             Expr::Case {
-                base: optional(pager, base, tables, stack)?,
-                branches: resolved,
-                otherwise: optional(pager, otherwise, tables, stack)?,
+                base,
+                branches,
+                otherwise,
+            } => {
+                let base = self.optional(base)?;
+                let mut resolved = Vec::with_capacity(branches.len());
+                for (when, then) in branches {
+                    resolved.push((self.expr(when)?, self.expr(then)?));
+                }
+                Expr::Case {
+                    base,
+                    branches: resolved,
+                    otherwise: self.optional(otherwise)?,
+                }
             }
-        }
-        Expr::Function { name, args } => {
-            let mut resolved = Vec::with_capacity(args.len());
-            for arg in args {
-                resolved.push(resolve_expr(pager, arg, tables, stack)?);
+            Expr::Function { name, args } => {
+                let mut resolved = Vec::with_capacity(args.len());
+                for arg in args {
+                    resolved.push(self.expr(arg)?);
+                }
+                Expr::Function {
+                    name: name.clone(),
+                    args: resolved,
+                }
             }
-            Expr::Function {
-                name: name.clone(),
-                args: resolved,
-            }
-        }
-    })
-}
-
-/// An operand of a comparison. A subquery there must give one column: its
-/// row is a row value, which a comparison does not take.
-fn operand(
-    pager: &mut Pager,
-    expr: &Expr,
-    tables: &[Table],
-    stack: &mut Vec<String>,
-) -> Result<Box<Expr>> {
-    if let Expr::Subquery(inner) = expr {
-        let result = run_inner(pager, inner, tables, stack)?;
-        if result.columns.len() != 1 {
-            return Err(Error::Sql("row value misused".to_string()));
-        }
-        return Ok(Box::new(Expr::Literal(first_value(result))));
+        })
     }
-    boxed(pager, expr, tables, stack)
-}
 
-fn boxed(
-    pager: &mut Pager,
-    expr: &Expr,
-    tables: &[Table],
-    stack: &mut Vec<String>,
-) -> Result<Box<Expr>> {
-    Ok(Box::new(resolve_expr(pager, expr, tables, stack)?))
-}
+    /// An operand of a comparison. A subquery there must give one column:
+    /// its row is a row value, which a comparison does not take.
+    fn operand(&mut self, expr: &Expr) -> Result<Box<Expr>> {
+        if let Expr::Subquery(inner) = expr {
+            let probe = self.probe(inner)?;
+            if probe.result.columns.len() != 1 {
+                return Err(Error::Sql("row value misused".to_string()));
+            }
+            return Ok(Box::new(self.scalar(inner, probe)));
+        }
+        self.boxed(expr)
+    }
 
-fn optional(
-    pager: &mut Pager,
-    expr: &Option<Box<Expr>>,
-    tables: &[Table],
-    stack: &mut Vec<String>,
-) -> Result<Option<Box<Expr>>> {
-    match expr {
-        Some(inner) => Ok(Some(boxed(pager, inner, tables, stack)?)),
-        None => Ok(None),
+    fn boxed(&mut self, expr: &Expr) -> Result<Box<Expr>> {
+        Ok(Box::new(self.expr(expr)?))
+    }
+
+    fn optional(&mut self, expr: &Option<Box<Expr>>) -> Result<Option<Box<Expr>>> {
+        match expr {
+            Some(inner) => Ok(Some(self.boxed(inner)?)),
+            None => Ok(None),
+        }
     }
 }
 
-/// The value of a subquery in an expression: the first column of the first
-/// row, or NULL when there is no row.
-fn scalar(
-    pager: &mut Pager,
-    inner: &Select,
-    tables: &[Table],
-    stack: &mut Vec<String>,
-) -> Result<Value> {
-    let result = run_inner(pager, inner, tables, stack)?;
-    if result.columns.len() != 1 {
-        return Err(Error::Sql(format!(
-            "sub-select returns {} columns - expected 1",
-            result.columns.len()
-        )));
+/// What the first run of a subquery gives.
+struct Probe {
+    result: QueryResult,
+    /// The affinity of the first result column.
+    affinity: Option<Affinity>,
+    /// Whether the subquery read a column of the row of the query.
+    correlated: bool,
+}
+
+/// A subquery as a value, or in `IN`, gives one column.
+fn one_column(result: &QueryResult) -> Result<()> {
+    match result.columns.len() {
+        1 => Ok(()),
+        count => Err(Error::Sql(format!(
+            "sub-select returns {count} columns - expected 1"
+        ))),
     }
-    Ok(first_value(result))
 }
 
 fn first_value(result: QueryResult) -> Value {
@@ -275,40 +355,6 @@ fn first_value(result: QueryResult) -> Value {
         .next()
         .and_then(|row| row.into_iter().next())
         .unwrap_or(Value::Null)
-}
-
-/// Run an inner query. A `no such column` error that names a column of the
-/// outer query is a correlated subquery, which is not supported. A name that
-/// no query has keeps its plain error.
-fn run_inner(
-    pager: &mut Pager,
-    inner: &Select,
-    tables: &[Table],
-    stack: &mut Vec<String>,
-) -> Result<QueryResult> {
-    let result = run_select_in(pager, inner, stack);
-    let correlated = match &result {
-        Err(Error::Sql(message)) => message
-            .strip_prefix("no such column: ")
-            .is_some_and(|name| outer_has_column(tables, name)),
-        _ => false,
-    };
-    if correlated {
-        return Err(Error::Unsupported("a correlated subquery".to_string()));
-    }
-    result
-}
-
-/// Whether the outer query has the column `name`, or `table.column`.
-fn outer_has_column(tables: &[Table], name: &str) -> bool {
-    match name.split_once('.') {
-        Some((qualifier, column)) => tables.iter().any(|table| {
-            table.name.eq_ignore_ascii_case(qualifier) && table.column_index(column).is_some()
-        }),
-        None => tables
-            .iter()
-            .any(|table| table.column_index(name).is_some()),
-    }
 }
 
 #[cfg(test)]
@@ -365,15 +411,16 @@ mod tests {
     }
 
     #[test]
-    fn a_correlated_subquery_is_unsupported_and_a_wrong_name_is_not() {
-        let mut db = database("CREATE TABLE t(a); CREATE TABLE u(b);");
-        let error = db
-            .query("SELECT (SELECT b FROM u WHERE b = a) FROM t")
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            Error::Unsupported(ref message) if message == "a correlated subquery"
-        ));
+    fn a_correlated_subquery_runs_for_each_row_and_a_wrong_name_is_an_error() {
+        let mut db = database(
+            "CREATE TABLE t(a); CREATE TABLE u(b); INSERT INTO t VALUES (1), (2); INSERT INTO u VALUES (2);",
+        );
+        assert_eq!(
+            db.query("SELECT (SELECT b FROM u WHERE b = a) FROM t")
+                .unwrap()
+                .rows,
+            vec![vec![Value::Null], vec![Value::Integer(2)]]
+        );
         assert_eq!(
             sql_error(&mut db, "SELECT (SELECT b FROM u WHERE b = zzz) FROM t"),
             "no such column: zzz"
@@ -418,13 +465,17 @@ mod tests {
             sql_error(&mut db, "SELECT 1 IN (SELECT 1, 2)"),
             "sub-select returns 2 columns - expected 1"
         );
-        let error = db
-            .query("SELECT 1 IN (SELECT n FROM e WHERE n = a) FROM t")
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            Error::Unsupported(ref message) if message == "a correlated subquery"
-        ));
+        assert_eq!(
+            one(
+                &mut db,
+                "SELECT a IN (SELECT n FROM e WHERE n = a), a IN (SELECT a) FROM t"
+            ),
+            vec![
+                vec![Value::Integer(0), Value::Integer(1)],
+                vec![Value::Integer(0), Value::Integer(1)],
+                vec![Value::Integer(0), Value::Null],
+            ]
+        );
     }
 
     #[test]
@@ -494,14 +545,19 @@ mod tests {
     }
 
     #[test]
-    fn a_qualified_outer_name_is_correlated() {
-        let mut db = database("CREATE TABLE t(a); CREATE TABLE u(b);");
+    fn an_outer_name_that_is_ambiguous_or_an_aggregate_of_the_outer_query() {
+        let mut db = database("CREATE TABLE t(a); CREATE TABLE u(b); INSERT INTO t VALUES (1);");
+        assert_eq!(
+            sql_error(&mut db, "SELECT (SELECT a) FROM t, t AS t2"),
+            "ambiguous column name: a"
+        );
         let error = db
-            .query("SELECT (SELECT b FROM u WHERE b = t.a) FROM t")
+            .query("SELECT (SELECT count(t.a) FROM u) FROM t")
             .unwrap_err();
         assert!(matches!(
             error,
-            Error::Unsupported(ref message) if message == "a correlated subquery"
+            Error::Unsupported(ref message)
+                if message == "an aggregate of an outer query in a subquery"
         ));
     }
 

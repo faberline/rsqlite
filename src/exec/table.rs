@@ -33,6 +33,7 @@ impl Column {
         let no_row = Row {
             rowids: &[],
             values: &[],
+            inner: None,
         };
         let value = eval(&bind(expr, &[])?, &no_row)?;
         Ok(apply_affinity(value, self.affinity))

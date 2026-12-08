@@ -38,6 +38,7 @@ mod reference;
 mod schema_name;
 mod select;
 mod subquery;
+mod subquery_correlated;
 mod temp_schema;
 mod temp_table;
 mod vacuum;

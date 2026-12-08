@@ -78,6 +78,7 @@ pub(super) fn check_constraints(table: &Table, rowid: i64, values: &[Value]) -> 
     let row = Row {
         rowids: &[Some(rowid)],
         values,
+        inner: None,
     };
     for check in &table.checks {
         let bound = bind(&check.expr, std::slice::from_ref(table))?;
@@ -107,6 +108,7 @@ pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<()> {
             let no_row = Row {
                 rowids: &[],
                 values: &[],
+                inner: None,
             };
             let mut rows = Vec::with_capacity(lists.len());
             for exprs in lists {

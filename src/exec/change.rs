@@ -33,6 +33,7 @@ fn matching(
         let row = Row {
             rowids: &[Some(rowid)],
             values: &values,
+            inner: None,
         };
         let keep = match &filter {
             Some(f) => truth(&eval(f, &row)?) == Some(true),
@@ -76,6 +77,7 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<()> {
         let row = Row {
             rowids: &[Some(rowid)],
             values: &old,
+            inner: None,
         };
         let mut new = old.clone();
         let mut new_rowid = Value::Integer(rowid);
