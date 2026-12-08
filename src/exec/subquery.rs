@@ -11,6 +11,7 @@
 use super::expr::{has_column, outer_column, Outer};
 use super::select::{alias_expr, run_select_typed, QueryResult};
 use super::table::Table;
+use super::with::Context;
 use crate::error::{Error, Result};
 use crate::sql::{Affinity, Expr, ResultColumn, Select, SubqueryTest};
 use crate::storage::Pager;
@@ -26,14 +27,14 @@ pub(super) fn resolve_subqueries(
     select: &Select,
     tables: &[Table],
     outer: Option<&Outer>,
-    stack: &mut Vec<String>,
+    cx: &mut Context,
 ) -> Result<Select> {
     let mut resolver = Resolver {
         pager,
         select,
         tables,
         outer,
-        stack,
+        cx,
         aliases: false,
         own: 0,
         outside: 0,
@@ -73,7 +74,7 @@ struct Resolver<'a> {
     select: &'a Select,
     tables: &'a [Table],
     outer: Option<&'a Outer<'a>>,
-    stack: &'a mut Vec<String>,
+    cx: &'a mut Context,
     /// Whether a name can be the alias of a result column.
     aliases: bool,
     /// How many names so far are columns of `tables`.
@@ -121,9 +122,9 @@ impl Resolver<'_> {
             used: &used,
             parent: self.outer,
         };
-        let (result, affinities) = run_select_typed(self.pager, inner, self.stack, Some(&frame))?;
+        let (result, types) = run_select_typed(self.pager, inner, self.cx, Some(&frame))?;
         Ok(Probe {
-            affinity: affinities.first().copied().flatten(),
+            affinity: types.first().and_then(|column| column.affinity),
             result,
             correlated: used.get(),
         })

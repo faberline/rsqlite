@@ -2,7 +2,9 @@
 //! left to right. One sort and one limit apply to the whole result.
 
 use super::compare::compare_values;
-use super::select::{ordinal, run_select, same_row, QueryResult};
+use super::expr::Outer;
+use super::select::{ordinal, run_select_typed, same_row, QueryResult};
+use super::with::{compound_types, ColumnType, Context};
 use crate::error::{Error, Result};
 use crate::sql::{Compound, Expr, OrderTerm, ResultColumn, Select, SetOp};
 use crate::storage::Pager;
@@ -10,12 +12,37 @@ use crate::value::Value;
 
 /// Run a compound `SELECT`.
 pub(crate) fn run_compound(pager: &mut Pager, compound: &Compound) -> Result<QueryResult> {
-    let first = run_select(pager, &compound.first)?;
+    let mut cx = Context::default();
+    Ok(run_compound_typed(pager, compound, &mut cx, None)?.0)
+}
+
+/// Run a compound `SELECT` in the context `cx`, as a part of the query with
+/// the row `outer`. Also gives the type of each result column.
+pub(super) fn run_compound_typed(
+    pager: &mut Pager,
+    compound: &Compound,
+    cx: &mut Context,
+    outer: Option<&Outer>,
+) -> Result<(QueryResult, Vec<ColumnType>)> {
+    cx.scoped(&compound.with, |cx| {
+        compound_body(pager, compound, cx, outer)
+    })
+}
+
+/// [`run_compound_typed`] with the common tables of `compound` in scope.
+fn compound_body(
+    pager: &mut Pager,
+    compound: &Compound,
+    cx: &mut Context,
+    outer: Option<&Outer>,
+) -> Result<(QueryResult, Vec<ColumnType>)> {
+    let (first, first_types) = run_select_typed(pager, &compound.first, cx, outer)?;
     let count = first.columns.len();
     let mut names = vec![first.columns];
+    let mut types = vec![first_types];
     let mut rows = first.rows;
     for (op, select) in &compound.rest {
-        let part = run_select(pager, select)?;
+        let (part, part_types) = run_select_typed(pager, select, cx, outer)?;
         if part.columns.len() != count {
             return Err(Error::Sql(format!(
                 "SELECTs to the left and right of {} do not have the same number of result columns",
@@ -24,6 +51,7 @@ pub(crate) fn run_compound(pager: &mut Pager, compound: &Compound) -> Result<Que
         }
         rows = combine(*op, rows, part.rows);
         names.push(part.columns);
+        types.push(part_types);
     }
     let selects: Vec<&Select> = std::iter::once(&compound.first)
         .chain(compound.rest.iter().map(|(_, select)| select))
@@ -52,10 +80,11 @@ pub(crate) fn run_compound(pager: &mut Pager, compound: &Compound) -> Result<Que
         .skip(offset)
         .take(limit.unwrap_or(usize::MAX))
         .collect();
-    Ok(QueryResult {
+    let result = QueryResult {
         columns: names.swap_remove(0),
         rows,
-    })
+    };
+    Ok((result, compound_types(&types)))
 }
 
 /// The rows of `left` and `right` under one operator. `UNION`, `INTERSECT`

@@ -6,7 +6,7 @@
 > - On platforms other than unix, do not open the same database file from
 >   another program at the same time: there `rsqlite` does not take the file
 >   locks of SQLite. See [Known differences](#known-differences-from-sqlite-3541).
-> - Large parts of SQL are missing. The main gaps are `WITH`,
+> - Large parts of SQL are missing. The main gaps are `WITH RECURSIVE`,
 >   `INSERT OR REPLACE` and triggers.
 >   See [Not supported](#not-supported).
 
@@ -115,6 +115,27 @@ A statement text can have more than one statement, with `;` between them.
     `INTERSECT` and `EXCEPT` remove duplicate rows, with NULL equal to NULL.
     Without `ORDER BY` the rows of these operators can come in another order
     than in the reference version.
+  - `VALUES (...), (...)` as a query: alone, as a part of a compound, in a
+    subquery and in `INSERT ... SELECT`. Its columns are `column1`,
+    `column2` and so on. All rows must have the same number of values, or
+    the error is `all VALUES must have the same number of terms`. Several
+    rows after a compound operator are one part. `ORDER BY` or `LIMIT` after
+    `VALUES` is a syntax error, as in the reference version.
+  - `WITH name [(columns)] AS [[NOT] MATERIALIZED] (query), ...` before a
+    `SELECT`, a compound `SELECT`, a subquery, the query of a view and the
+    `SELECT` of `INSERT ... SELECT`. The query of a common table can be a
+    compound, can have its own `WITH` and can name the common tables before
+    it. A common table hides a table or a view with its name; `main.name`
+    and `temp.name` still name the table. An inner `WITH` hides an outer one
+    with the same name. The common table runs each time a query names it.
+    The errors are those of the reference version: `duplicate WITH table name: x`,
+    `table x has 1 values for 2 columns` and `circular reference: x`.
+    `MATERIALIZED` changes nothing in the result.
+  - A subquery, a common table and a view have no rowid: `rowid` names the
+    rowid of the only real table of the `FROM`, or gives
+    `no such column: rowid`. Their columns have the affinity of the result
+    columns of their query. For a compound, a column has the affinity of the
+    first part that gives one, by the rules of the reference version.
   - Scalar subqueries `(SELECT ...)` and `[NOT] EXISTS (SELECT ...)` in every
     place of an expression of a `SELECT`: result columns, `WHERE`, `ON`,
     `GROUP BY`, `HAVING`, `ORDER BY`, `CASE` and function arguments, also
@@ -138,14 +159,14 @@ A statement text can have more than one statement, with `;` between them.
     result and a NULL value follow the rules of `IN (list)`. An inner query with
     no row gives 0 for `IN` and 1 for `NOT IN`. An inner query with more than
     one column gives the error `sub-select returns 2 columns - expected 1`. A
-    correlated inner query runs again for each outer row. `WITH`
-    and `VALUES` inside the parentheses give the error "unsupported".
+    correlated inner query runs again for each outer row. The inner query
+    can have `WITH`, be `VALUES` or be a compound.
   - A subquery in `FROM`: `FROM (SELECT ...) [AS] name`, also in a join and
     inside another subquery. The inner query runs first and its rows are a
     table. It can name a column of an enclosing query only when it is itself
     inside a subquery of that query. Its columns have the names of the result columns of the inner
     query. Without a name for the subquery, only unqualified column names work.
-    `WITH` and `VALUES` inside the parentheses give the error "unsupported".
+    The inner query can have `WITH`, be `VALUES` or be a compound.
   - Another name for the one table in `FROM`: `FROM t AS x` or `FROM t x`.
     The qualifier of a column is then `x`, and `t.a` is an error.
   - `WHERE` with `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NOT`,
@@ -214,7 +235,8 @@ A statement text can have more than one statement, with `;` between them.
   `DROP VIEW [IF EXISTS] name`. A `SELECT` reads a view as a table, also a view
   over a view; the view runs when it is read. `INSERT`, `UPDATE` and `DELETE`
   of a view give the error `cannot modify <name> because it is a view`. A view
-  column has no type affinity in rsqlite. `CREATE TEMP VIEW` is not supported.
+  column has the affinity of the result column of its query. The query can
+  have `WITH` and can be a compound. `CREATE TEMP VIEW` is not supported.
 - `ALTER TABLE name RENAME TO new_name`: the schema rows of the table and of
   its indexes get the new name, and the SQL text of each one names the new
   name. The row of an `AUTOINCREMENT` table in `sqlite_sequence` gets the new
@@ -271,9 +293,11 @@ for each line. The number is the issue that adds the feature.
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
 - `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN` and
   `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
-- `WITH`, `CREATE TABLE ... AS SELECT`, an aggregate of an outer query in a
-  subquery, and an outer result column alias in a subquery
-  ([#35](https://github.com/faberline/rsqlite/issues/35)).
+- `WITH RECURSIVE` and a common table that names itself
+  ([#261](https://github.com/faberline/rsqlite/issues/261)).
+- `WITH` before `INSERT`, `UPDATE` or `DELETE`, `CREATE TABLE ... AS SELECT`,
+  an aggregate of an outer query in a subquery, and an outer result column
+  alias in a subquery ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER`,
   `CREATE VIRTUAL TABLE`, `NATURAL` joins,

@@ -1,12 +1,13 @@
 //! `CREATE VIEW` and `DROP VIEW`: a view has a row in the schema table and
 //! no pages. A query that reads it runs its stored `SELECT`.
 
-use super::select::{run_select_in, Rows};
+use super::select::{numbered, run_select_typed, Rows};
+use super::with::Context;
 use crate::btree::{delete_row, insert_row, max_rowid};
 use crate::error::{Error, Result};
 use crate::format::encode_record;
 use crate::schema::{read_schema, ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
-use crate::sql::{parse_statement, CreateView, DropView, Statement};
+use crate::sql::{parse_statement, Affinity, CreateView, DropView, Statement};
 use crate::storage::Pager;
 use crate::value::Value;
 
@@ -85,14 +86,16 @@ fn named_for_reference(error: Error) -> Error {
     }
 }
 
-/// The columns and rows of a view, for a query that reads it. `stack` holds
-/// the views that are being run now, to refuse a view that reads itself.
+/// The columns, their affinities and the rows of a view, for a query that
+/// reads it. `cx` holds the views that are being run now, to refuse a view
+/// that reads itself.
 pub(super) fn view_rows(
     pager: &mut Pager,
     entry: &SchemaEntry,
-    stack: &mut Vec<String>,
-) -> Result<(Vec<String>, Rows)> {
-    if stack
+    cx: &mut Context,
+) -> Result<(Vec<String>, Vec<Option<Affinity>>, Rows)> {
+    if cx
+        .views
         .iter()
         .any(|name| name.eq_ignore_ascii_case(&entry.name))
     {
@@ -111,10 +114,10 @@ pub(super) fn view_rows(
     let Some((Statement::CreateView(create), _)) = parse_statement(sql, 0)? else {
         return Err(corrupt());
     };
-    stack.push(entry.name.clone());
-    let outcome = run_select_in(pager, &create.select, stack, None);
-    stack.pop();
-    let result = outcome.map_err(named_for_reference)?;
+    cx.views.push(entry.name.clone());
+    let outcome = cx.outside(|cx| run_select_typed(pager, &create.select, cx, None));
+    cx.views.pop();
+    let (result, types) = outcome.map_err(named_for_reference)?;
     if !create.columns.is_empty() && create.columns.len() != result.columns.len() {
         return Err(Error::Sql(format!(
             "expected {} columns for '{}' but got {}",
@@ -128,11 +131,6 @@ pub(super) fn view_rows(
     } else {
         create.columns
     };
-    let rows = result
-        .rows
-        .into_iter()
-        .enumerate()
-        .map(|(index, row)| (index as i64 + 1, row))
-        .collect();
-    Ok((names, rows))
+    let affinities = types.iter().map(|column| column.affinity).collect();
+    Ok((names, affinities, numbered(result.rows)))
 }

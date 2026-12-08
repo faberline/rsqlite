@@ -1,12 +1,14 @@
 //! The parsers of `SELECT`, `INSERT`, `DELETE` and `UPDATE`.
 
 use super::ast::{
-    Compound, Delete, Expr, FromClause, Insert, InsertSource, Join, JoinKind, OrderTerm,
-    ResultColumn, SchemaName, Select, SetOp, Statement, TableRef, Update, SUBQUERY_NAME,
+    CommonTable, Compound, Delete, Expr, FromClause, Insert, InsertSource, Join, JoinKind,
+    OrderTerm, Query, ResultColumn, SchemaName, Select, SetOp, Statement, TableRef, Update, With,
+    SUBQUERY_NAME,
 };
 use super::parser::{unsupported, Parser};
 use super::token::Token;
-use crate::error::Result;
+use crate::error::{Error, Result};
+use std::rc::Rc;
 
 /// The words that end a table in `FROM` and are not another name for it.
 /// The reserved words are not in this list: they are never a name.
@@ -33,11 +35,25 @@ const ALIAS_STOP: [&str; 19] = [
 ];
 
 impl Parser<'_> {
-    /// A statement that starts with `SELECT`: one select, or a compound of
-    /// selects with one `ORDER BY` and one `LIMIT` for the whole result.
-    pub(super) fn select_statement(&mut self) -> Result<Statement> {
-        let first = self.select_core()?;
-        let mut rest = Vec::new();
+    /// A query: an optional `WITH`, then one `SELECT` or `VALUES`, or a
+    /// compound of them with one `ORDER BY` and one `LIMIT` for the whole
+    /// result. The next token is `WITH`, `SELECT` or `VALUES`.
+    pub(super) fn query(&mut self) -> Result<Query> {
+        let with = match self.keyword("WITH") {
+            true => Some(self.with_clause()?),
+            false => None,
+        };
+        self.query_after(with)
+    }
+
+    /// A query after its `WITH` clause, if any.
+    pub(super) fn query_after(&mut self, with: Option<Rc<With>>) -> Result<Query> {
+        let (mut parts, mut values) = self.query_part()?;
+        let first = parts.remove(0);
+        let mut rest: Vec<(SetOp, Select)> = parts
+            .into_iter()
+            .map(|row| (SetOp::UnionAll, row))
+            .collect();
         loop {
             let op = if self.keyword("UNION") {
                 match self.keyword("ALL") {
@@ -51,37 +67,123 @@ impl Parser<'_> {
             } else {
                 break;
             };
-            self.expect_keyword("SELECT")?;
-            rest.push((op, self.select_core()?));
+            let (mut part, is_values) = self.query_part()?;
+            values = is_values;
+            // A `VALUES` with more than one row is one operand: its rows
+            // are a subquery.
+            let select = match part.len() {
+                1 => part.remove(0),
+                _ => wrap(Query::Compound(Box::new(compound(part)))),
+            };
+            rest.push((op, select));
+        }
+        // The reference version refuses `ORDER BY` and `LIMIT` after `VALUES`.
+        if values && self.at_any_keyword(&["ORDER", "LIMIT"]) {
+            return Err(self.syntax_error());
         }
         let (order_by, limit, offset) = self.select_tail()?;
         if rest.is_empty() {
-            return Ok(Statement::Select(Select {
+            return Ok(Query::Select(Box::new(Select {
+                with,
                 order_by,
                 limit,
                 offset,
                 ..first
-            }));
+            })));
         }
-        Ok(Statement::Compound(Compound {
+        Ok(Query::Compound(Box::new(Compound {
+            with,
             first,
             rest,
             order_by,
             limit,
             offset,
-        }))
+        })))
     }
 
-    /// A `SELECT` that a view body or a view must not extend with `UNION`.
-    /// The compound operators are refused here.
-    pub(super) fn select(&mut self) -> Result<Select> {
-        let mut select = self.select_core()?;
-        self.reject(&["UNION", "EXCEPT", "INTERSECT"], "a compound SELECT")?;
-        let (order_by, limit, offset) = self.select_tail()?;
-        select.order_by = order_by;
-        select.limit = limit;
-        select.offset = offset;
-        Ok(select)
+    /// A query in a place that takes one `SELECT`: a subquery, a view body
+    /// or the `SELECT` of `INSERT ... SELECT`. A compound is a select of all
+    /// columns of a common table that is the compound.
+    pub(super) fn subquery(&mut self) -> Result<Select> {
+        Ok(wrap(self.query()?))
+    }
+
+    /// One operand of a compound: a `SELECT` up to its end, or the rows of
+    /// `VALUES`, one select for each row. The flag is true for `VALUES`.
+    fn query_part(&mut self) -> Result<(Vec<Select>, bool)> {
+        if self.keyword("SELECT") {
+            return Ok((vec![self.select_core()?], false));
+        }
+        self.expect_keyword("VALUES")?;
+        let mut rows: Vec<Select> = Vec::new();
+        loop {
+            self.expect_symbol("(")?;
+            let mut columns = Vec::new();
+            loop {
+                let start = self.at;
+                let expr = self.expr()?;
+                let text =
+                    self.sql[self.tokens[start].start..self.tokens[self.at - 1].end].to_string();
+                let alias = Some(format!("column{}", columns.len() + 1));
+                columns.push(ResultColumn::Expr { expr, alias, text });
+                if !self.symbol(",") {
+                    break;
+                }
+            }
+            self.expect_symbol(")")?;
+            if rows
+                .first()
+                .is_some_and(|row| row.columns.len() != columns.len())
+            {
+                let message = "all VALUES must have the same number of terms";
+                return Err(Error::Sql(message.to_string()));
+            }
+            rows.push(Select {
+                columns,
+                ..Select::default()
+            });
+            if !self.symbol(",") {
+                return Ok((rows, true));
+            }
+        }
+    }
+
+    /// `[RECURSIVE] name [(columns)] AS [[NOT] MATERIALIZED] (query), ...`
+    /// after the word `WITH`.
+    pub(super) fn with_clause(&mut self) -> Result<Rc<With>> {
+        let recursive = self.keyword("RECURSIVE");
+        let mut tables: Vec<CommonTable> = Vec::new();
+        loop {
+            let name = self.name()?;
+            let mut columns = Vec::new();
+            if self.symbol("(") {
+                columns.push(self.name()?);
+                while self.symbol(",") {
+                    columns.push(self.name()?);
+                }
+                self.expect_symbol(")")?;
+            }
+            self.expect_keyword("AS")?;
+            if self.keyword("NOT") {
+                self.expect_keyword("MATERIALIZED")?;
+            } else {
+                let _ = self.keyword("MATERIALIZED");
+            }
+            self.expect_symbol("(")?;
+            let query = self.query()?;
+            self.expect_symbol(")")?;
+            if tables.iter().any(|t| t.name.eq_ignore_ascii_case(&name)) {
+                return Err(Error::Sql(format!("duplicate WITH table name: {name}")));
+            }
+            tables.push(CommonTable {
+                name,
+                columns,
+                query,
+            });
+            if !self.symbol(",") {
+                return Ok(Rc::new(With { recursive, tables }));
+            }
+        }
     }
 
     /// One `SELECT` up to, not including, `ORDER BY` and `LIMIT`. Its
@@ -121,9 +223,7 @@ impl Parser<'_> {
             where_clause,
             group_by,
             having,
-            order_by: Vec::new(),
-            limit: None,
-            offset: 0,
+            ..Select::default()
         })
     }
 
@@ -227,11 +327,11 @@ impl Parser<'_> {
     fn table_ref(&mut self) -> Result<TableRef> {
         let (schema, name, subquery) = if self.at_symbol("(") {
             self.advance(1);
-            // `WITH`, `VALUES` and a join in the parentheses are not yet supported.
-            if !self.keyword("SELECT") {
+            // A join in the parentheses is not yet supported.
+            if !self.at_any_keyword(&["SELECT", "WITH", "VALUES"]) {
                 return Err(unsupported("a subquery in FROM"));
             }
-            let select = self.select()?;
+            let select = self.subquery()?;
             self.expect_symbol(")")?;
             (
                 SchemaName::Unspecified,
@@ -309,8 +409,8 @@ impl Parser<'_> {
                 source: InsertSource::Values(vec![Vec::new()]),
             });
         }
-        if self.keyword("SELECT") {
-            let select = self.select()?;
+        if self.at_any_keyword(&["SELECT", "WITH"]) {
+            let select = self.subquery()?;
             return Ok(Insert {
                 schema,
                 table,
@@ -318,7 +418,6 @@ impl Parser<'_> {
                 source: InsertSource::Select(Box::new(select)),
             });
         }
-        self.reject(&["WITH"], "INSERT with a WITH clause")?;
         self.expect_keyword("VALUES")?;
         let mut rows = Vec::new();
         loop {
@@ -399,5 +498,51 @@ impl Parser<'_> {
         };
         self.advance(1);
         Ok(value)
+    }
+}
+
+/// A compound of `selects` joined with `UNION ALL`: the rows of `VALUES`.
+/// `selects` has two or more.
+fn compound(mut selects: Vec<Select>) -> Compound {
+    let first = selects.remove(0);
+    Compound {
+        with: None,
+        first,
+        rest: selects.into_iter().map(|s| (SetOp::UnionAll, s)).collect(),
+        order_by: Vec::new(),
+        limit: None,
+        offset: 0,
+    }
+}
+
+/// `query` as one select. A compound becomes `SELECT *` from a common table
+/// whose query is the compound. The table has the name `SUBQUERY_NAME`,
+/// which the SQL cannot give without quotes.
+fn wrap(query: Query) -> Select {
+    let compound = match query {
+        Query::Select(select) => return *select,
+        compound => compound,
+    };
+    let table = CommonTable {
+        name: SUBQUERY_NAME.to_string(),
+        columns: Vec::new(),
+        query: compound,
+    };
+    Select {
+        with: Some(Rc::new(With {
+            recursive: false,
+            tables: vec![table],
+        })),
+        columns: vec![ResultColumn::Star],
+        from: Some(FromClause {
+            first: TableRef {
+                schema: SchemaName::Unspecified,
+                name: SUBQUERY_NAME.to_string(),
+                alias: None,
+                subquery: None,
+            },
+            joins: Vec::new(),
+        }),
+        ..Select::default()
     }
 }

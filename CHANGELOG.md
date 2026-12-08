@@ -12,6 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Correlated subqueries in a `SELECT`: a scalar subquery, `EXISTS` and
   `IN (SELECT ...)` can name a column of an outer query
   ([#259](https://github.com/faberline/rsqlite/issues/259)).
+- `WITH` before a `SELECT`, a compound, a subquery, a view and
+  `INSERT ... SELECT`; `VALUES` as a query; a compound `SELECT` as a
+  subquery and as the query of a view
+  ([#260](https://github.com/faberline/rsqlite/issues/260)).
 
 ### Fixed
 
@@ -21,6 +25,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A comparison with a scalar subquery or with `IN (SELECT ...)` uses the
   affinity of the result column of the subquery, as SQLite does
   ([#259](https://github.com/faberline/rsqlite/issues/259)).
+- A subquery in `FROM` and a view have no rowid, and their columns have the
+  affinity of the result columns of their query, as in SQLite
+  ([#260](https://github.com/faberline/rsqlite/issues/260)).
 
 ## [0.2.0] - 2026-12-08
 

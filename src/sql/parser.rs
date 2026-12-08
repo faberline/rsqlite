@@ -68,7 +68,7 @@ const RESERVED: [&str; 58] = [
 ];
 
 /// The statements that SQLite has and rsqlite does not.
-const OTHER_STATEMENTS: [&str; 11] = [
+const OTHER_STATEMENTS: [&str; 9] = [
     "ANALYZE",
     "ATTACH",
     "DETACH",
@@ -78,8 +78,6 @@ const OTHER_STATEMENTS: [&str; 11] = [
     "RELEASE",
     "REPLACE",
     "SAVEPOINT",
-    "VALUES",
-    "WITH",
 ];
 
 pub(super) fn unsupported(feature: &str) -> Error {
@@ -238,8 +236,15 @@ impl Parser<'_> {
     }
 
     fn statement(&mut self) -> Result<Statement> {
-        if self.keyword("SELECT") {
-            return self.select_statement();
+        if self.at_any_keyword(&["SELECT", "VALUES"]) {
+            return self.query_after(None).map(Statement::from);
+        }
+        if self.keyword("WITH") {
+            let with = self.with_clause()?;
+            if self.at_any_keyword(&["INSERT", "UPDATE", "DELETE", "REPLACE"]) {
+                return Err(unsupported("WITH before INSERT, UPDATE or DELETE"));
+            }
+            return self.query_after(Some(with)).map(Statement::from);
         }
         if self.keyword("CREATE") {
             self.params = None;

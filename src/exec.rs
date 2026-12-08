@@ -22,6 +22,7 @@ mod subquery;
 mod table;
 mod vacuum;
 mod view;
+mod with;
 
 pub(crate) use alter::run_alter_table;
 pub(crate) use change::{run_delete, run_update};

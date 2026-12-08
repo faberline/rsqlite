@@ -390,7 +390,7 @@ fn resolve(qualifier: &Option<String>, name: &str, tables: &[Table]) -> Result<B
             .ok_or_else(|| no_such_column(qualifier, name))?;
         return match tables[source].column_index(name) {
             Some(index) => Ok(Bound::Column(offset_of(tables, source) + index)),
-            None if is_rowid_name(name) => Ok(Bound::Rowid(source)),
+            None if is_rowid_name(name) && tables[source].has_rowid() => Ok(Bound::Rowid(source)),
             None => Err(no_such_column(qualifier, name)),
         };
     }
@@ -399,10 +399,14 @@ fn resolve(qualifier: &Option<String>, name: &str, tables: &[Table]) -> Result<B
         .enumerate()
         .filter_map(|(source, table)| table.column_index(name).map(|index| (source, index)))
         .collect();
+    // A view, a subquery and a common table have no rowid.
+    let with_rowid: Vec<usize> = (0..tables.len())
+        .filter(|&source| tables[source].has_rowid())
+        .collect();
     match found.as_slice() {
         [(source, index)] => Ok(Bound::Column(offset_of(tables, *source) + index)),
-        [] if is_rowid_name(name) && tables.len() == 1 => Ok(Bound::Rowid(0)),
-        [] if is_rowid_name(name) && tables.len() > 1 => Err(ambiguous(name)),
+        [] if is_rowid_name(name) && with_rowid.len() == 1 => Ok(Bound::Rowid(with_rowid[0])),
+        [] if is_rowid_name(name) && with_rowid.len() > 1 => Err(ambiguous(name)),
         [] => Err(no_such_column(qualifier, name)),
         _ => Err(ambiguous(name)),
     }

@@ -4,7 +4,7 @@
 //! same file, and the results must be equal. The file `subquery_correlated.rs` has more
 //! correlated subqueries.
 
-use crate::differential::{rsqlite_rows, same, same_error, same_names};
+use crate::differential::{same, same_error, same_names};
 use crate::write::{check, Twins};
 
 const SETUP: &str = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT);
@@ -117,10 +117,25 @@ fn a_correlated_subquery_over_an_empty_table() {
 }
 
 #[test]
-fn a_compound_select_in_a_subquery_is_unsupported() {
+fn a_compound_select_in_a_subquery() {
     let twins = Twins::new("subquery-compound", SETUP);
-    let error = rsqlite_rows(&twins.ours, "SELECT (SELECT 1 UNION SELECT 2)").unwrap_err();
-    assert!(error.starts_with("unsupported"), "{error}");
+    same(
+        &twins.ours,
+        &[
+            "SELECT (SELECT 1 UNION SELECT 2)",
+            "SELECT (SELECT a FROM t UNION SELECT 5 ORDER BY 1 DESC)",
+            "SELECT id FROM t WHERE a IN (SELECT 10 UNION ALL SELECT 30) ORDER BY id",
+            "SELECT id FROM t WHERE a NOT IN (VALUES (10), (NULL)) ORDER BY id",
+            "SELECT id FROM t WHERE EXISTS (SELECT 1 EXCEPT SELECT 1) ORDER BY id",
+            "SELECT * FROM (SELECT b FROM t UNION SELECT 'w') ORDER BY 1",
+            "SELECT x FROM (SELECT a AS x FROM t INTERSECT SELECT 20) AS s",
+            "SELECT id, (SELECT b UNION SELECT 'q' ORDER BY 1 LIMIT 1) FROM t ORDER BY id",
+            "SELECT id FROM t WHERE a IN (SELECT a + 0 FROM t AS u WHERE u.id = t.id \
+             UNION SELECT 30) ORDER BY id",
+        ],
+    );
+    same_error(&twins.ours, "SELECT (SELECT 1, 2 UNION SELECT 3, 4)");
+    same_error(&twins.ours, "SELECT 1 IN (SELECT 1 UNION SELECT 2, 3)");
     check(&twins.ours);
 }
 

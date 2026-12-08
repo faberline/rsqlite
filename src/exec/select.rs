@@ -5,16 +5,17 @@
 use super::aggregate::Accumulator;
 use super::compare::{compare_values, truth};
 use super::expr::{
-    affinity, bind, bind_with, column_name, eval, AggregateSpec, Bound, Outer, Row, RunInner, Test,
+    bind, bind_with, column_name, eval, AggregateSpec, Bound, Outer, Row, RunInner, Test,
 };
 use super::lookup::index_rows;
 use super::table::Table;
 use super::view::view_rows;
+use super::with::{common_table, ColumnType, Context};
 use crate::btree::TableCursor;
 use crate::error::{Error, Result};
 use crate::format::decode_record;
 use crate::schema::{read_schema, ObjectKind};
-use crate::sql::{Affinity, AggregateFunc, Expr, JoinKind, OrderTerm, ResultColumn, Select};
+use crate::sql::{AggregateFunc, Expr, JoinKind, OrderTerm, ResultColumn, Select};
 use crate::storage::Pager;
 use crate::value::Value;
 use std::cell::{Cell, RefCell};
@@ -656,30 +657,49 @@ pub(super) fn same_row(left: &[Value], right: &[Value]) -> bool {
 
 /// Run a `SELECT`.
 pub(crate) fn run_select(pager: &mut Pager, select: &Select) -> Result<QueryResult> {
-    run_select_in(pager, select, &mut Vec::new(), None)
+    run_select_in(pager, select, &mut Context::default(), None)
 }
 
-/// Run a `SELECT` that is part of the views in `stack`: the names of the
-/// views that are being run now, outside in. For a subquery, `outer` is the
-/// current row of the query that has it.
+/// Run a `SELECT` in the context `cx`: the views and the common tables of
+/// the queries that run now. For a subquery, `outer` is the current row of
+/// the query that has it.
 pub(super) fn run_select_in(
     pager: &mut Pager,
     select: &Select,
-    stack: &mut Vec<String>,
+    cx: &mut Context,
     outer: Option<&Outer>,
 ) -> Result<QueryResult> {
-    Ok(run_select_typed(pager, select, stack, outer)?.0)
+    Ok(run_select_typed(pager, select, cx, outer)?.0)
 }
 
-/// Run a `SELECT` as [`run_select_in`] does. Also gives the affinity of
-/// each result column: a column of a table has one, other expressions do
-/// not.
+/// Run a `SELECT` as [`run_select_in`] does. Also gives the type of each
+/// result column: a column of a table has an affinity, other expressions
+/// do not.
 pub(super) fn run_select_typed(
     pager: &mut Pager,
     select: &Select,
-    stack: &mut Vec<String>,
+    cx: &mut Context,
     outer: Option<&Outer>,
-) -> Result<(QueryResult, Vec<Option<Affinity>>)> {
+) -> Result<(QueryResult, Vec<ColumnType>)> {
+    cx.scoped(&select.with, |cx| select_body(pager, select, cx, outer))
+}
+
+/// The rows of a query result, numbered from 1: the rows of a table that
+/// has no pages.
+pub(super) fn numbered(rows: Vec<Vec<Value>>) -> Rows {
+    rows.into_iter()
+        .enumerate()
+        .map(|(index, row)| (index as i64 + 1, row))
+        .collect()
+}
+
+/// [`run_select_typed`] with the common tables of `select` in scope.
+fn select_body(
+    pager: &mut Pager,
+    select: &Select,
+    cx: &mut Context,
+    outer: Option<&Outer>,
+) -> Result<(QueryResult, Vec<ColumnType>)> {
     let mut tables = Vec::new();
     // For each source: the rows of a view, which a table reads from its pages.
     let mut view_sources: Vec<Option<Rows>> = Vec::new();
@@ -690,23 +710,24 @@ pub(super) fn run_select_typed(
             let view = schema.iter().find(|entry| {
                 entry.kind == ObjectKind::View && entry.name.eq_ignore_ascii_case(&table_ref.name)
             });
-            let (mut table, rows) = match (&table_ref.subquery, view) {
-                // A subquery in `FROM` runs first. Its rows are an in-memory table.
-                (Some(inner), _) => {
-                    // It sees the queries outside this one, but not the
-                    // other sources of this `FROM`.
-                    let result = run_select_in(pager, inner, stack, outer)?;
-                    let rows = result
-                        .rows
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, row)| (index as i64 + 1, row))
-                        .collect();
-                    (Table::view(&table_ref.name, &result.columns), Some(rows))
+            let derived = match &table_ref.subquery {
+                // A subquery in `FROM` runs first. Its rows are an in-memory
+                // table. It sees the queries outside this one, but not the
+                // other sources of this `FROM`.
+                Some(inner) => {
+                    let (result, types) = run_select_typed(pager, inner, cx, outer)?;
+                    let affinities: Vec<_> = types.iter().map(|column| column.affinity).collect();
+                    let table = Table::view(&table_ref.name, &result.columns, &affinities);
+                    Some((table, numbered(result.rows)))
                 }
+                // A common table hides a table or a view with its name.
+                None => common_table(pager, cx, table_ref, outer)?,
+            };
+            let (mut table, rows) = match (derived, view) {
+                (Some((table, rows)), _) => (table, Some(rows)),
                 (None, Some(entry)) => {
-                    let (names, rows) = view_rows(pager, entry, stack)?;
-                    (Table::view(&entry.name, &names), Some(rows))
+                    let (names, affinities, rows) = view_rows(pager, entry, cx)?;
+                    (Table::view(&entry.name, &names, &affinities), Some(rows))
                 }
                 (None, None) => (Table::find(&schema, &table_ref.name)?, None),
             };
@@ -720,11 +741,14 @@ pub(super) fn run_select_typed(
     }
     let tables = tables.as_slice();
     // The subqueries run first, so the rest sees each one as its value.
-    let resolved = super::subquery::resolve_subqueries(pager, select, tables, outer, stack)?;
+    let resolved = super::subquery::resolve_subqueries(pager, select, tables, outer, cx)?;
     let select = &resolved;
     let mut aggregates = Some(Vec::new());
     let (columns, exprs) = result_columns(select, tables, &mut aggregates)?;
-    let affinities = exprs.iter().map(|expr| affinity(expr, tables)).collect();
+    let types = exprs
+        .iter()
+        .map(|expr| ColumnType::of(expr, tables))
+        .collect();
     // How each source joins: the first one is the outer loop. The `ON` of
     // an outer join belongs to its link. The `ON` of an inner join belongs
     // to its link too, so that a right join after it sees only the rows that
@@ -826,9 +850,9 @@ pub(super) fn run_select_typed(
             })
             .collect::<Result<_>>()?,
     };
-    // A correlated subquery runs for one row with the pager and the stack.
+    // A correlated subquery runs for one row with the pager and the context.
     let width = tables.iter().map(|table| table.columns.len()).sum();
-    let context = RefCell::new((pager, stack));
+    let context = RefCell::new((pager, cx));
     let run_inner = |inner: &Select, rowids: &[Option<i64>], values: &[Value]| {
         // A group with no row has no values: its columns read as NULL.
         let (nulls, no_rowids) = (vec![Value::Null; width], vec![None; tables.len()]);
@@ -844,8 +868,8 @@ pub(super) fn run_select_typed(
             used: &used,
             parent: outer,
         };
-        let (pager, stack) = &mut *context.borrow_mut();
-        run_select_in(pager, inner, stack, Some(&frame))
+        let (pager, cx) = &mut *context.borrow_mut();
+        run_select_in(pager, inner, cx, Some(&frame))
     };
     let inner: Option<RunInner> = Some(&run_inner);
     // Each kept row: its sort values, then its result values.
@@ -933,7 +957,7 @@ pub(super) fn run_select_typed(
         columns,
         rows: rows.take(limit.unwrap_or(usize::MAX)).collect(),
     };
-    Ok((result, affinities))
+    Ok((result, types))
 }
 
 #[cfg(test)]

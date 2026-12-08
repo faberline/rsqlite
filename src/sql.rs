@@ -28,11 +28,11 @@ pub(crate) use alter::rename_table_in_sql;
 pub use ast::{
     AddColumn, Affinity, AggregateFunc, AlterAction, AlterTable, BinaryOp, Check, ColumnDefault,
     CompareOp, Compound, CreateIndex, CreateTable, CreateView, Delete, DropIndex, DropTable,
-    DropView, Expr, Insert, InsertSource, JoinKind, OrderTerm, PatternOp, ResultColumn, SchemaName,
-    Select, SetOp, Statement, SubqueryTest, Update,
+    DropView, Expr, Insert, InsertSource, JoinKind, OrderTerm, PatternOp, Query, ResultColumn,
+    SchemaName, Select, SetOp, Statement, SubqueryTest, TableRef, Update, With,
 };
 #[cfg(test)]
-pub use ast::{ColumnDef, FromClause, Join, TableRef};
+pub use ast::{ColumnDef, FromClause, Join};
 #[cfg(test)]
 pub use parser::parse;
 pub use parser::{parse_statement, parse_statement_with};
