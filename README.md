@@ -1,5 +1,16 @@
 # rsqlite
 
+> **Warning: `rsqlite` is experimental.**
+>
+> - Do not use it for data that you cannot lose.
+> - Do not open the same database file from another program (the official
+>   SQLite or another process) at the same time. The write lock of `rsqlite`
+>   uses `flock`, and it is not compatible with the locks of SQLite. The file
+>   can become corrupt. See [Known differences](#known-differences-from-sqlite-3541).
+> - Large parts of SQL are missing. The main gaps are `WITH`, correlated
+>   subqueries, `INSERT OR REPLACE`, `RIGHT JOIN`, `FULL JOIN` and triggers.
+>   See [Not supported](#not-supported).
+
 SQLite made again in Rust.
 
 `rsqlite` is an independent project. Its goal is a library that reads and writes
