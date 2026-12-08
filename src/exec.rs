@@ -17,6 +17,7 @@ mod keys;
 mod lookup;
 mod pattern;
 mod pragma;
+mod recursive;
 mod select;
 mod subquery;
 mod table;

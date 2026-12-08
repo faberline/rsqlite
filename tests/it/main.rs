@@ -47,4 +47,5 @@ mod wal_checkpoint;
 mod wal_read;
 mod wal_write;
 mod with;
+mod with_recursive;
 mod write;

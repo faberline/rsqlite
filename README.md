@@ -6,8 +6,8 @@
 > - On platforms other than unix, do not open the same database file from
 >   another program at the same time: there `rsqlite` does not take the file
 >   locks of SQLite. See [Known differences](#known-differences-from-sqlite-3541).
-> - Large parts of SQL are missing. The main gaps are `WITH RECURSIVE`,
->   `INSERT OR REPLACE` and triggers.
+> - Large parts of SQL are missing. The main gaps are `INSERT OR REPLACE`
+>   and triggers.
 >   See [Not supported](#not-supported).
 
 SQLite made again in Rust.
@@ -131,6 +131,23 @@ A statement text can have more than one statement, with `;` between them.
     The errors are those of the reference version: `duplicate WITH table name: x`,
     `table x has 1 values for 2 columns` and `circular reference: x`.
     `MATERIALIZED` changes nothing in the result.
+  - `WITH [RECURSIVE]`: a common table whose query is a compound and whose
+    last selects name the table in their `FROM` is a recursive table. The
+    selects before them are the setup. Each step takes one row from a
+    queue, gives it as a result row, and runs each recursive select with
+    that row as the table. Without `ORDER BY` the queue is first in, first
+    out; with `ORDER BY` the step takes the smallest row, and of equal rows
+    the oldest one. After `UNION` a row that was in the queue before does
+    not go into it again (NULL equals NULL). `LIMIT` and `OFFSET` in the
+    compound count the result rows. A loop does the steps, so a deep
+    recursion (100000 rows) uses no stack. Inside a step the table has the
+    affinity of the whole compound. The errors are those of the reference
+    version: `recursive aggregate queries not supported`,
+    `circular reference: x`, `multiple references to recursive table: x`
+    and `multiple recursive references: x`.
+    rsqlite makes all rows of a common table before the outer query reads
+    them. Thus a `LIMIT` in the outer query does not stop a recursive table
+    that has no end: put the `LIMIT` in the compound of the table.
   - A subquery, a common table and a view have no rowid: `rowid` names the
     rowid of the only real table of the `FROM`, or gives
     `no such column: rowid`. Their columns have the affinity of the result
@@ -293,8 +310,6 @@ for each line. The number is the issue that adds the feature.
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
 - `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN` and
   `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
-- `WITH RECURSIVE` and a common table that names itself
-  ([#261](https://github.com/faberline/rsqlite/issues/261)).
 - `WITH` before `INSERT`, `UPDATE` or `DELETE`, `CREATE TABLE ... AS SELECT`,
   an aggregate of an outer query in a subquery, and an outer result column
   alias in a subquery ([#35](https://github.com/faberline/rsqlite/issues/35)).
