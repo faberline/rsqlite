@@ -18,6 +18,10 @@ pub enum Error {
     /// The SQL text is correct SQL, but the database cannot run it. For
     /// example, the SQL names a table that the database does not have.
     Sql(String),
+    /// Another connection or another program holds a lock of the database
+    /// file that this operation needs (`SQLITE_BUSY`). The operation changed
+    /// nothing. A later try can work.
+    Busy(String),
 }
 
 /// The result type of the crate.
@@ -30,7 +34,7 @@ impl fmt::Display for Error {
             Error::NotADatabase(m) => write!(f, "file is not a database: {m}"),
             Error::Corrupt(m) => write!(f, "database disk image is malformed: {m}"),
             Error::Unsupported(m) => write!(f, "unsupported: {m}"),
-            Error::Syntax(m) | Error::Sql(m) => write!(f, "{m}"),
+            Error::Syntax(m) | Error::Sql(m) | Error::Busy(m) => write!(f, "{m}"),
         }
     }
 }
@@ -62,6 +66,7 @@ mod tests {
         assert_eq!(text(Error::Unsupported("x".into())), "unsupported: x");
         assert_eq!(text(Error::Syntax("x".into())), "x");
         assert_eq!(text(Error::Sql("x".into())), "x");
+        assert_eq!(text(Error::Busy("x".into())), "x");
     }
 
     #[test]

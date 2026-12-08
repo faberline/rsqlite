@@ -274,11 +274,12 @@ fn only_one_pager_changes_a_file_at_a_time() {
     assert_eq!(err.to_string(), "database is locked");
     assert!(!second.in_transaction());
 
-    // A journal is there and its owner has the lock: the open must wait.
+    // A journal is there and its owner has the write lock: it is not hot.
+    // The open reads the file and leaves the journal alone.
     let journal = dir.file("a.db-journal");
     std::fs::write(&journal, b"not complete").unwrap();
-    let err = Pager::open(&db).err().unwrap();
-    assert_eq!(err.to_string(), "database is locked");
+    assert_eq!(Pager::open(&db).unwrap().page_count(), before);
+    assert_eq!(std::fs::read(&journal).unwrap(), b"not complete");
     std::fs::remove_file(&journal).unwrap();
 
     let page = first.allocate_page().unwrap();
