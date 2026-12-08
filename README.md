@@ -3,10 +3,9 @@
 > **Warning: `rsqlite` is experimental.**
 >
 > - Do not use it for data that you cannot lose.
-> - Do not open the same database file from another program (the official
->   SQLite or another process) at the same time. On unix, `rsqlite` now takes
->   the file locks of SQLite, but the tests with other programs are not
->   complete. The file can become corrupt. See [Known differences](#known-differences-from-sqlite-3541).
+> - On platforms other than unix, do not open the same database file from
+>   another program at the same time: there `rsqlite` does not take the file
+>   locks of SQLite. See [Known differences](#known-differences-from-sqlite-3541).
 > - Large parts of SQL are missing. The main gaps are `WITH`, correlated
 >   subqueries, `INSERT OR REPLACE`, `RIGHT JOIN`, `FULL JOIN` and triggers.
 >   See [Not supported](#not-supported).
@@ -27,8 +26,10 @@ named `rsqlite` (`use rsqlite::...`), and the program is named `rsqlite`. The
 owner publishes the crate and makes the tag `rsqlite@0.1.0` by hand; until
 then the crate is not on crates.io.
 
-The next milestone is `rsqlite@0.2.0`: the file locks of SQLite and the
-features of [Not supported](#not-supported). See the
+Milestone `rsqlite@0.2.0` adds the file locks of SQLite. On unix, `rsqlite`
+and the reference `sqlite3` can use one database file at the same time; see
+"Locks" in [Known differences](#known-differences-from-sqlite-3541). The next
+milestones add the features of [Not supported](#not-supported). See the
 [issues](https://github.com/faberline/rsqlite/issues).
 
 What exists:
@@ -292,15 +293,29 @@ These are the differences in the features that `rsqlite` has.
 
 - **Locks.** On unix, `rsqlite` takes the byte-range locks of the reference
   version (`fcntl`): SHARED for a reader, RESERVED for a writer, and
-  EXCLUSIVE while a commit changes the file. A journal that no writer holds
-  is put back before a read. `rsqlite` has no busy handler and no busy
-  timeout: a lock that another connection or program holds gives the error
-  "database is locked" (`Error::Busy`) at once. A failed `COMMIT` keeps the
-  transaction, and a later `COMMIT` can work. In WAL mode `rsqlite` also
-  locks the `-shm` file (see the next item). On other platforms, a write
-  transaction locks the whole file, and a reader takes no lock. The file
-  locks are the reason for the one dependency of the product: `nix`, on unix
-  only (the standard library has only locks of the whole file).
+  EXCLUSIVE while a commit changes the file. So `rsqlite` and the reference
+  `sqlite3` can use one database file at the same time. A journal that no
+  writer holds (a hot journal) is put back before a read. Tests run the two
+  programs on one file: readers at the same time, a writer with readers, two
+  writers that take turns, and a program that is killed in a write. The
+  limits:
+  - `rsqlite` has no busy handler and no busy timeout. A lock that another
+    connection or program holds gives the error "database is locked"
+    (`Error::Busy`) at once. The caller tries again. A failed `COMMIT` keeps
+    the transaction, and a later `COMMIT` can work. A failed statement
+    outside `BEGIN` changes nothing.
+  - `BEGIN` takes SHARED at once, and the lock stays until `COMMIT` or
+    `ROLLBACK`.
+  - In WAL mode, `rsqlite` and another program cannot use the WAL at the
+    same time (see the next item). WAL readers of two programs do not run at
+    the same time.
+  - On other platforms, a write transaction locks the whole file, and a
+    reader takes no lock. These locks do not work with the locks of the
+    reference version.
+
+  The file locks are the reason for the one dependency of the product:
+  `nix`, on unix only (the standard library has only locks of the whole
+  file).
 - **The `-shm` file.** `rsqlite` keeps the index of the WAL in memory and
   builds it by a scan of the `-wal` file. On unix, while a statement or a
   transaction uses a database in WAL mode, `rsqlite` holds the write lock on
