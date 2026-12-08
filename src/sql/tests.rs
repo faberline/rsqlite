@@ -1,5 +1,6 @@
 //! Tests of the parser: the statements and the expressions.
 
+use super::ast::SUBQUERY_NAME;
 use super::parser::{parse_statement_temp, parse_statement_with};
 use super::*;
 use crate::error::Error;
@@ -77,6 +78,7 @@ fn a_select_with_every_clause() {
         descending,
     };
     let want = Select {
+        with: None,
         distinct: false,
         columns: vec![
             ResultColumn::Star,
@@ -1049,13 +1051,12 @@ fn bad_case_and_in_are_syntax_errors() {
         "SELECT 1 IN (1",
         "SELECT 1 BETWEEN 2",
         "SELECT 1 BETWEEN 2 3",
+        "SELECT 1 IN (WITH x AS (SELECT 1))",
+        "SELECT 1 IN (VALUES 1)",
+        "SELECT EXISTS (1)",
     ] {
         assert!(matches!(error(sql), Error::Syntax(_)), "{sql}");
     }
-    assert_eq!(
-        unsupported("SELECT 1 IN (WITH x AS (SELECT 1) SELECT 1)"),
-        "a subquery"
-    );
 }
 
 #[test]
@@ -1532,7 +1533,9 @@ fn a_table_before_union_is_not_given_an_alias() {
 #[test]
 fn a_compound_select_needs_a_select_after_its_operator() {
     assert!(parse("SELECT 1 UNION").is_err());
-    assert!(parse("SELECT 1 UNION ALL VALUES (1)").is_err());
+    assert!(parse("SELECT 1 UNION WITH x AS (SELECT 1) SELECT 1").is_err());
+    let got = compound("SELECT 1 UNION ALL VALUES (1)");
+    assert_eq!(got.rest[0].0, SetOp::UnionAll);
 }
 
 #[test]
@@ -1584,7 +1587,14 @@ fn in_select_parses() {
             "{sql}"
         );
     }
-    assert_eq!(unsupported("SELECT 1 IN (VALUES (1))"), "a subquery");
+    let Expr::InSelect { select, .. } = expr("1 IN (VALUES (1))") else {
+        panic!("not IN (SELECT ...)")
+    };
+    assert!(select.from.is_none());
+    let Expr::InSelect { select, .. } = expr("1 IN (WITH x AS (SELECT 1) SELECT 1)") else {
+        panic!("not IN (SELECT ...)")
+    };
+    assert_eq!(select.with.unwrap().tables[0].name, "x");
 }
 
 #[test]
@@ -1604,28 +1614,37 @@ fn a_subquery_in_from_parses() {
         .unwrap();
     assert!(from.first.subquery.is_none());
     assert!(from.joins[0].table.subquery.is_some());
-    assert_eq!(
-        unsupported("SELECT 1 FROM (WITH x AS (SELECT 1) SELECT 1)"),
-        "a subquery in FROM"
-    );
-    assert_eq!(
-        unsupported("SELECT 1 FROM (VALUES (1))"),
-        "a subquery in FROM"
-    );
+    for sql in [
+        "SELECT 1 FROM (WITH x AS (SELECT 1) SELECT 1)",
+        "SELECT 1 FROM (VALUES (1))",
+    ] {
+        let from = select(sql).from.unwrap();
+        assert!(from.first.subquery.is_some(), "{sql}");
+    }
+    assert_eq!(unsupported("SELECT 1 FROM (t)"), "a subquery in FROM");
 }
 
 #[test]
-fn a_subquery_that_is_not_a_plain_select_is_unsupported() {
-    assert_eq!(
-        unsupported("SELECT EXISTS (WITH x AS (SELECT 1) SELECT 1)"),
-        "a subquery"
-    );
-    assert_eq!(
-        unsupported("SELECT (WITH x AS (SELECT 1) SELECT 1)"),
-        "a subquery"
-    );
-    assert_eq!(
-        unsupported("SELECT (SELECT 1 UNION SELECT 2)"),
-        "a compound SELECT"
-    );
+fn a_subquery_can_have_with_and_be_a_compound() {
+    let column = |sql: &str| match select(sql).columns.remove(0) {
+        ResultColumn::Expr { expr, .. } => expr,
+        ResultColumn::Star => panic!("not an expression"),
+    };
+    let Expr::Exists(inner) = column("SELECT EXISTS (WITH x AS (SELECT 1) SELECT 1)") else {
+        panic!("not EXISTS")
+    };
+    assert_eq!(inner.with.unwrap().tables[0].name, "x");
+    assert!(matches!(
+        column("SELECT (WITH x AS (SELECT 1) SELECT 1)"),
+        Expr::Subquery(inner) if inner.with.is_some()
+    ));
+    // A compound is `SELECT *` from a common table that is the compound.
+    let Expr::Subquery(inner) = column("SELECT (SELECT 1 UNION SELECT 2)") else {
+        panic!("not a subquery")
+    };
+    assert_eq!(inner.columns, vec![ResultColumn::Star]);
+    let with = inner.with.unwrap();
+    assert_eq!(with.tables[0].name, SUBQUERY_NAME);
+    assert!(matches!(with.tables[0].query, Query::Compound(_)));
+    assert_eq!(inner.from.unwrap().first.name, SUBQUERY_NAME);
 }

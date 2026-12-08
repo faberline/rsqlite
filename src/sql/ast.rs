@@ -1,6 +1,7 @@
 //! The syntax tree of the SQL statements that rsqlite accepts.
 
 use crate::value::Value;
+use std::rc::Rc;
 
 /// One SQL statement.
 #[derive(Clone, Debug, PartialEq)]
@@ -273,8 +274,11 @@ pub enum JoinKind {
     Full,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Select {
+    /// The common table expressions of `WITH` before this select. `None`
+    /// when the SQL gives none.
+    pub with: Option<Rc<With>>,
     /// True for `SELECT DISTINCT`. `SELECT ALL` and `SELECT` give false.
     pub distinct: bool,
     pub columns: Vec<ResultColumn>,
@@ -320,6 +324,9 @@ impl SetOp {
 /// offset of 0: those belong to the whole result. `rest` is never empty.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Compound {
+    /// The common table expressions of `WITH` before the compound. The
+    /// selects of `first` and `rest` have none.
+    pub with: Option<Rc<With>>,
     pub first: Select,
     pub rest: Vec<(SetOp, Select)>,
     pub order_by: Vec<OrderTerm>,
@@ -327,6 +334,43 @@ pub struct Compound {
     pub limit: Option<i64>,
     /// The value of `OFFSET`. 0 when the SQL gives none.
     pub offset: i64,
+}
+
+/// `WITH [RECURSIVE] name [(columns)] AS (query), ...`: tables that the
+/// query after the clause can name in `FROM`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct With {
+    /// The SQL gives `RECURSIVE`.
+    pub recursive: bool,
+    /// The tables, in the order of the SQL. No two have the same name.
+    pub tables: Vec<CommonTable>,
+}
+
+/// One common table expression of a `WITH` clause.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommonTable {
+    pub name: String,
+    /// The column names after the table name. Empty when the SQL gives none:
+    /// then the columns have the names of the result columns of `query`.
+    pub columns: Vec<String>,
+    pub query: Query,
+}
+
+/// A query that can be a compound: the body of a common table expression.
+/// `VALUES` is a select for each row, joined with `UNION ALL`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Query {
+    Select(Box<Select>),
+    Compound(Box<Compound>),
+}
+
+impl From<Query> for Statement {
+    fn from(query: Query) -> Statement {
+        match query {
+            Query::Select(select) => Statement::Select(*select),
+            Query::Compound(compound) => Statement::Compound(*compound),
+        }
+    }
 }
 
 /// Where the rows of an `INSERT` come from.

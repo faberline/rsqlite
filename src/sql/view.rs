@@ -32,8 +32,10 @@ impl Parser<'_> {
             self.expect_symbol(")")?;
         }
         self.expect_keyword("AS")?;
-        self.expect_keyword("SELECT")?;
-        let select = self.select()?;
+        if !self.at_any_keyword(&["SELECT", "WITH", "VALUES"]) {
+            return Err(self.syntax_error());
+        }
+        let select = self.subquery()?;
         // The text of the statement as SQLite keeps it: from the name to the
         // last token, without `IF NOT EXISTS`.
         let start = self.tokens[name_at].start;

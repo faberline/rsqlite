@@ -1,6 +1,7 @@
 //! Unit tests of `CREATE VIEW`, `DROP VIEW` and the rows of a view.
 
 use super::view::view_rows;
+use super::with::Context;
 use crate::error::Error;
 use crate::schema::{ObjectKind, SchemaEntry};
 use crate::storage::Pager;
@@ -73,7 +74,7 @@ fn a_view_reads_a_missing_table_by_its_schema_name() {
 fn a_view_row_without_a_create_view_statement_is_corrupt() {
     let mut pager = Pager::from_storage(Box::new(MemStorage::new(Vec::new()))).unwrap();
     for sql in [None, Some("CREATE TABLE v(a)")] {
-        let error = view_rows(&mut pager, &view_entry(sql), &mut Vec::new()).unwrap_err();
+        let error = view_rows(&mut pager, &view_entry(sql), &mut Context::default()).unwrap_err();
         assert!(
             matches!(error, Error::Corrupt(ref m) if m == "the view v has no CREATE VIEW statement")
         );
@@ -83,9 +84,10 @@ fn a_view_row_without_a_create_view_statement_is_corrupt() {
 #[test]
 fn a_view_that_names_itself_is_circular_in_the_rows() {
     let mut pager = Pager::from_storage(Box::new(MemStorage::new(Vec::new()))).unwrap();
-    let mut stack = vec!["V".to_string()];
+    let mut cx = Context::default();
+    cx.views.push("V".to_string());
     let entry = view_entry(Some("CREATE VIEW v AS SELECT 1"));
-    let error = view_rows(&mut pager, &entry, &mut stack).unwrap_err();
+    let error = view_rows(&mut pager, &entry, &mut cx).unwrap_err();
     assert_eq!(error.to_string(), "view v is circularly defined");
 }
 

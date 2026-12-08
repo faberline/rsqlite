@@ -95,10 +95,6 @@ fn features_that_are_not_supported() {
         ("SELECT * FROM a NATURAL JOIN b", "NATURAL joins"),
         ("SELECT * FROM a JOIN b USING (a)", "JOIN ... USING"),
         ("SELECT a FROM t WINDOW w AS ()", "a window definition"),
-        (
-            "CREATE VIEW v AS SELECT 1 UNION SELECT 2",
-            "a compound SELECT",
-        ),
         ("SELECT a FROM t WHERE a REGEXP 'x'", "the operator REGEXP"),
         (
             "SELECT a FROM t ORDER BY a COLLATE NOCASE",
@@ -137,8 +133,18 @@ fn features_that_are_not_supported() {
             "the expression CURRENT_TIMESTAMP",
         ),
         ("SELECT max(DISTINCT a, b) FROM t", "the function max()"),
-        ("SELECT EXISTS (VALUES (1))", "a subquery"),
-        ("WITH x AS (SELECT 1) SELECT * FROM x", "the statement WITH"),
+        (
+            "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x",
+            "WITH before INSERT, UPDATE or DELETE",
+        ),
+        (
+            "WITH x AS (SELECT 1) UPDATE t SET a = 1",
+            "WITH before INSERT, UPDATE or DELETE",
+        ),
+        (
+            "with x AS (SELECT 1) delete FROM t",
+            "WITH before INSERT, UPDATE or DELETE",
+        ),
     ];
     for (sql, feature) in cases {
         assert_eq!(unsupported(sql), feature, "{sql}");

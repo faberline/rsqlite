@@ -46,4 +46,5 @@ mod view;
 mod wal_checkpoint;
 mod wal_read;
 mod wal_write;
+mod with;
 mod write;

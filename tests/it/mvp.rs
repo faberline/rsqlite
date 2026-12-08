@@ -236,7 +236,8 @@ fn each_unsupported_statement_says_so() {
         "VACUUM INTO 'x.db'",
         "ATTACH 'x.db' AS x",
         "EXPLAIN SELECT 1",
-        "WITH w AS (SELECT 1) SELECT * FROM w",
+        "WITH w AS (SELECT 1) DELETE FROM plain",
+        "WITH RECURSIVE w(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM w) SELECT * FROM w",
         "SELECT name FROM users ORDER BY age NULLS LAST",
         "CREATE TRIGGER g AFTER INSERT ON plain BEGIN SELECT 1; END",
         "CREATE VIRTUAL TABLE n USING fts5(a)",
@@ -293,12 +294,16 @@ fn not_supported_list_matches_the_code() {
     assert!(!agents.contains("Not there yet"));
     let twins = Twins::new("mvp-not-supported-list", SETUP);
     let section = not_supported_section(readme);
-    let features: [(&str, &str); 22] = [
+    let features: [(&str, &str); 23] = [
         ("WITHOUT ROWID", "CREATE TABLE n(a) WITHOUT ROWID"),
         ("STRICT", "CREATE TABLE n(a) STRICT"),
         ("COLLATE", "CREATE TABLE n(a COLLATE NOCASE)"),
         ("CREATE TABLE ... AS SELECT", "CREATE TABLE n AS SELECT 1"),
-        ("WITH", "WITH w AS (SELECT 1) SELECT * FROM w"),
+        ("`WITH` before", "WITH w AS (SELECT 1) DELETE FROM plain"),
+        (
+            "WITH RECURSIVE",
+            "WITH w(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM w) SELECT * FROM w",
+        ),
         (
             "INSERT OR ...",
             "INSERT OR REPLACE INTO plain VALUES (1, 2, 3)",

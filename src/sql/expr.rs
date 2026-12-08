@@ -137,11 +137,11 @@ impl Parser<'_> {
         })
     }
 
-    /// The list or the subquery of `value [NOT] IN (...)`. `WITH` and `VALUES` are unsupported.
+    /// The list or the subquery of `value [NOT] IN (...)`.
     fn in_list(&mut self, value: Expr, negated: bool) -> Result<Expr> {
         self.expect_symbol("(")?;
-        if self.keyword("SELECT") {
-            let select = self.select()?;
+        if self.at_any_keyword(&["SELECT", "WITH", "VALUES"]) {
+            let select = self.subquery()?;
             self.expect_symbol(")")?;
             return Ok(Expr::InSelect {
                 negated,
@@ -149,7 +149,6 @@ impl Parser<'_> {
                 select: Box::new(select),
             });
         }
-        self.reject(&["WITH", "VALUES"], "a subquery")?;
         let mut list = Vec::new();
         if !self.symbol(")") {
             loop {
@@ -369,12 +368,11 @@ impl Parser<'_> {
 
     fn brackets(&mut self) -> Result<Expr> {
         self.advance(1);
-        if self.keyword("SELECT") {
-            let select = self.select()?;
+        if self.at_any_keyword(&["SELECT", "WITH", "VALUES"]) {
+            let select = self.subquery()?;
             self.expect_symbol(")")?;
             return Ok(Expr::Subquery(Box::new(select)));
         }
-        self.reject(&["SELECT", "WITH", "VALUES"], "a subquery")?;
         let expr = self.expr()?;
         if self.at_symbol(",") {
             return Err(unsupported("a row value"));
@@ -490,11 +488,10 @@ impl Parser<'_> {
                 .is_some_and(|t| t.token == Token::Symbol("("))
         {
             self.advance(2);
-            // Only `EXISTS (SELECT ...)`: `WITH` and `VALUES` are not yet supported.
-            if !self.keyword("SELECT") {
-                return Err(unsupported("a subquery"));
+            if !self.at_any_keyword(&["SELECT", "WITH", "VALUES"]) {
+                return Err(self.syntax_error());
             }
-            let select = self.select()?;
+            let select = self.subquery()?;
             self.expect_symbol(")")?;
             return Ok(Expr::Exists(Box::new(select)));
         }

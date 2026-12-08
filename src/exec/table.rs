@@ -147,17 +147,20 @@ fn readable_index(table: &Table, root_page: u32, sql: &str) -> Option<TableIndex
 }
 
 impl Table {
-    /// The columns of a view, for a query that reads it. A view has no pages
-    /// and no affinity, and a change of it is an error.
-    pub(crate) fn view(name: &str, columns: &[String]) -> Table {
+    /// The columns of a view, a subquery in `FROM` or a common table, for a
+    /// query that reads it. Each column has the affinity of the result column
+    /// of its query, or none. Such a table has no pages and no rowid, and a
+    /// change of it is an error.
+    pub(crate) fn view(name: &str, columns: &[String], affinities: &[Option<Affinity>]) -> Table {
         Table {
             name: name.to_string(),
             root_page: 0,
             columns: columns
                 .iter()
-                .map(|column| Column {
+                .zip(affinities)
+                .map(|(column, affinity)| Column {
                     name: column.clone(),
-                    affinity: Affinity::Blob,
+                    affinity: affinity.unwrap_or(Affinity::Blob),
                     default: Some(Value::Null),
                     default_expr: None,
                     not_null: false,
@@ -171,6 +174,12 @@ impl Table {
                 "cannot modify {name} because it is a view"
             ))),
         }
+    }
+
+    /// Whether the table has a rowid: a view, a subquery in `FROM` and a
+    /// common table have none.
+    pub(crate) fn has_rowid(&self) -> bool {
+        self.root_page != 0
     }
 
     /// Find the table `name` that a change writes to. A view is refused
