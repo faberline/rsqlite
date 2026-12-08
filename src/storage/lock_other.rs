@@ -45,6 +45,11 @@ impl Locked {
         self.level = self.level.min(to);
     }
 
+    /// The `-shm` file has no lock here.
+    pub fn hold_dms(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// No other user is seen.
     pub fn reserved_by_other(&self) -> Result<bool> {
         Ok(false)

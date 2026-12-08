@@ -183,6 +183,60 @@ impl FileStorage {
     }
 }
 
+/// The `-shm` file of a database in WAL mode. rsqlite does not keep the
+/// index of the WAL in it. So it holds the write lock on the DMS byte while
+/// it uses the WAL: then no SQLite connection of another process has the
+/// WAL open. The lock goes at the end of each access, and the next access
+/// opens the file again, because SQLite can remove it and make a new one.
+#[derive(Debug)]
+pub(crate) struct Shm {
+    path: PathBuf,
+    held: Option<Locked>,
+}
+
+impl Shm {
+    pub(crate) fn new(path: &Path) -> Shm {
+        Shm {
+            path: path.to_path_buf(),
+            held: None,
+        }
+    }
+
+    /// True when the access holds the lock.
+    pub(crate) fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Take the lock. It gives [`Error::Busy`] when another program has the
+    /// WAL open. The file is made when it does not exist. A file that cannot
+    /// be opened for writing gives an error: without the lock, the WAL is
+    /// not safe from other programs.
+    pub(crate) fn hold(&mut self) -> Result<()> {
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true);
+        let file = options.open(&self.path).map_err(|e| {
+            let name = self.path.display();
+            Error::Io(format!("cannot open {name}: {e}"))
+        })?;
+        let mut locked = Locked::join(file)?;
+        locked.hold_dms()?;
+        self.held = Some(locked);
+        Ok(())
+    }
+
+    /// Release the lock.
+    pub(crate) fn free(&mut self) {
+        self.held = None;
+    }
+
+    /// Make the file empty while the lock is held: the next SQLite
+    /// connection builds its index of the WAL again.
+    pub(crate) fn clear(&mut self) -> Result<()> {
+        let held = self.held.as_ref();
+        Ok(held.map_or(Ok(()), |locked| locked.file().set_len(0))?)
+    }
+}
+
 /// Read `buf.len()` bytes at `offset`.
 #[cfg(unix)]
 fn read_exact_at(file: &File, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
@@ -209,9 +263,9 @@ fn write_all_at(mut file: &File, offset: u64, bytes: &[u8]) -> std::io::Result<(
 
 impl Storage for FileStorage {
     fn size(&mut self) -> Result<u64> {
-        if self.remove_when_empty {
-            // Another program can remove a journal and make a new one: a
-            // journal is opened again at each look.
+        if !self.database {
+            // Another program can remove a journal or a WAL file and make a
+            // new one: such a file is opened again at each look.
             self.file = None;
         }
         match self.handle(false)? {
