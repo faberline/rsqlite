@@ -6,8 +6,7 @@
 > - Do not open the same database file from another program (the official
 >   SQLite or another process) at the same time. On unix, `rsqlite` now takes
 >   the file locks of SQLite, but the tests with other programs are not
->   complete, and WAL mode has no shared locks yet. The file can become
->   corrupt. See [Known differences](#known-differences-from-sqlite-3541).
+>   complete. The file can become corrupt. See [Known differences](#known-differences-from-sqlite-3541).
 > - Large parts of SQL are missing. The main gaps are `WITH`, correlated
 >   subqueries, `INSERT OR REPLACE`, `RIGHT JOIN`, `FULL JOIN` and triggers.
 >   See [Not supported](#not-supported).
@@ -276,7 +275,8 @@ read-only in the same way. In WAL mode a commit appends frames to the `-wal`
 file and does not change the database file. `rsqlite` reads the newest
 committed version of each page from the WAL file. A checkpoint copies the
 committed pages to the database file, as described in `PRAGMA wal_checkpoint`
-above. `rsqlite` does not use the `-shm` file.
+above. `rsqlite` does not keep the index of the WAL in the `-shm` file; it
+locks that file (see "The `-shm` file" below).
 
 The library can read an index B-tree (`IndexCursor`), insert a key in it
 (`insert_index_key`) and delete a key from it (`delete_index_key`).
@@ -296,16 +296,24 @@ These are the differences in the features that `rsqlite` has.
   is put back before a read. `rsqlite` has no busy handler and no busy
   timeout: a lock that another connection or program holds gives the error
   "database is locked" (`Error::Busy`) at once. A failed `COMMIT` keeps the
-  transaction, and a later `COMMIT` can work. In WAL mode the locks of the
-  `-shm` file are not taken (see the next item). On other platforms, a write
+  transaction, and a later `COMMIT` can work. In WAL mode `rsqlite` also
+  locks the `-shm` file (see the next item). On other platforms, a write
   transaction locks the whole file, and a reader takes no lock. The file
   locks are the reason for the one dependency of the product: `nix`, on unix
   only (the standard library has only locks of the whole file).
 - **The `-shm` file.** `rsqlite` keeps the index of the WAL in memory and
-  builds it by a scan of the `-wal` file. It deletes the `<db>-shm` file at
-  each commit in WAL mode, so the reference version builds its own index again
-  at its next open. Do not open one database with `rsqlite` and with another
-  program at the same time (see "Locks").
+  builds it by a scan of the `-wal` file. On unix, while a statement or a
+  transaction uses a database in WAL mode, `rsqlite` holds the write lock on
+  the DMS byte (byte 128) of `<db>-shm`. So two programs never use the WAL at
+  the same time. While a SQLite connection of another program has the WAL
+  open, `rsqlite` gives "database is locked" (`Error::Busy`). While `rsqlite`
+  holds the lock, the reference version gives the error "locking protocol"
+  after its own retries (some seconds). At each commit in WAL mode, `rsqlite`
+  makes the `-shm` file empty, so the reference version builds its own index
+  again at its next open. `rsqlite` makes the `-shm` file when it does not
+  exist. A `-shm` file that `rsqlite` cannot open for writing gives an error,
+  also for a read. On other platforms `rsqlite` does not lock the `-shm`
+  file.
 - **Page layout.** The pages of a file that `rsqlite` wrote are valid, and
   `PRAGMA integrity_check` of the reference version gives `ok`. They are not
   byte-for-byte the pages that the reference version writes for the same

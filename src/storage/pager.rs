@@ -1,15 +1,14 @@
 //! The pager: it gives the bytes of page N of a database, and it writes
 //! changed pages in a transaction with a rollback journal.
 
-use super::file::{FileStorage, MemStorage, Storage};
+use super::file::{FileStorage, MemStorage, Shm, Storage};
 use super::journal::{roll_back, write_journal};
 use super::savepoint::Undo;
 use super::wal::{append_commit, checkpoint, WalIndex};
 use crate::error::{Error, Result};
 use crate::format::{Header, TextEncoding, HEADER_SIZE, REFERENCE_VERSION_NUMBER};
 use std::collections::BTreeMap;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The page size of a database that rsqlite makes.
@@ -39,9 +38,10 @@ pub struct Pager {
     /// The frame count of the last checkpoint, kept while the WAL is empty
     /// (the reference reports it again until a TRUNCATE checkpoint).
     checkpointed: u32,
-    /// The `-shm` file of the database. A WAL commit deletes it, because
-    /// rsqlite does not keep it correct.
-    shm: Option<PathBuf>,
+    /// The `-shm` file of the database. In WAL mode each access holds its
+    /// lock, and a WAL commit makes it empty, because rsqlite does not keep
+    /// it correct.
+    shm: Option<Shm>,
     /// The changed pages of the transaction.
     pub(super) dirty: BTreeMap<u32, Vec<u8>>,
     /// The undo of the statement that runs now.
@@ -101,7 +101,7 @@ impl Pager {
             file_exists,
             Some(Box::new(wal)),
         )?;
-        pager.shm = Some(PathBuf::from(beside("-shm")));
+        pager.shm = Some(Shm::new(Path::new(&beside("-shm"))));
         Ok(pager)
     }
 
@@ -180,7 +180,7 @@ impl Pager {
     /// keeps its locks until its end.
     pub fn end_read(&mut self) {
         if self.reading && self.saved.is_none() {
-            self.storage.unlock();
+            self.unlock_all();
         }
         self.reading = false;
     }
@@ -189,9 +189,12 @@ impl Pager {
     /// an error the lock is released.
     fn take_read(&mut self) -> Result<()> {
         self.storage.lock_shared()?;
-        let result = self.recover().and_then(|()| self.load());
+        let result = self
+            .recover()
+            .and_then(|()| self.load())
+            .and_then(|()| self.guard_wal());
         if result.is_err() {
-            self.storage.unlock();
+            self.unlock_all();
         }
         result
     }
@@ -213,13 +216,32 @@ impl Pager {
         result
     }
 
+    /// In WAL mode, take the lock of the `-shm` file when the access does
+    /// not have it yet, and read the state again under the lock.
+    fn guard_wal(&mut self) -> Result<()> {
+        let wal_mode = self.wal_mode();
+        match self.shm.as_mut() {
+            Some(shm) if wal_mode && !shm.is_held() => shm.hold()?,
+            _ => return Ok(()),
+        }
+        self.load()
+    }
+
+    /// Release all locks of the database file and of the `-shm` file.
+    fn unlock_all(&mut self) {
+        self.storage.unlock();
+        if let Some(shm) = self.shm.as_mut() {
+            shm.free();
+        }
+    }
+
     /// Release the locks of a write transaction: SHARED stays when
     /// [`Pager::begin_read`] took it.
     fn release(&mut self) {
         if self.reading {
             self.storage.unlock_to_shared();
         } else {
-            self.storage.unlock();
+            self.unlock_all();
         }
     }
 
@@ -286,7 +308,7 @@ impl Pager {
             return Ok(());
         }
         self.take_read()?;
-        self.storage.unlock();
+        self.unlock_all();
         Ok(())
     }
 
@@ -382,6 +404,7 @@ impl Pager {
             .storage
             .lock()
             .and_then(|()| self.load())
+            .and_then(|()| self.guard_wal())
             .and_then(|()| self.check_writable());
         match result {
             Ok(()) => self.saved = Some((self.header.clone(), self.page_count)),
@@ -557,7 +580,7 @@ impl Pager {
         result
     }
 
-    /// Append the changed pages to the WAL as one commit, then delete the
+    /// Append the changed pages to the WAL as one commit, then empty the
     /// `-shm` file. `before` is the page count before the transaction. A new
     /// page that got no content is written as a page of zeros.
     fn write_wal(&mut self, before: u32) -> Result<()> {
@@ -587,16 +610,10 @@ impl Pager {
             nonce,
         )?;
         self.wal_index = WalIndex::scan(wal.as_mut(), page_size)?;
-        if let Some(shm) = &self.shm {
-            match std::fs::remove_file(shm) {
-                Err(e) if e.kind() != ErrorKind::NotFound => {
-                    let name = shm.display();
-                    return Err(Error::Io(format!("cannot remove {name}: {e}")));
-                }
-                _ => {}
-            }
+        match self.shm.as_mut() {
+            Some(shm) => shm.clear(),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// After a WAL commit: run a checkpoint when the WAL has the frames of

@@ -27,6 +27,9 @@ pub const RESERVED_BYTE: i64 = PENDING_BYTE + 1;
 pub const SHARED_FIRST: i64 = PENDING_BYTE + 2;
 /// The number of bytes of the shared range.
 pub const SHARED_SIZE: i64 = 510;
+/// The DMS byte of a `-shm` file. Each SQLite connection that has a WAL
+/// database open holds a read lock on it.
+pub const DMS_BYTE: i64 = 128;
 
 /// The state of one file in this process.
 struct Entry {
@@ -38,6 +41,8 @@ struct Entry {
     shared: usize,
     /// The number of handles that use the entry.
     users: usize,
+    /// The number of handles that hold the DMS byte.
+    held: usize,
     /// Other open files of the same file. A close would drop the locks, so
     /// they stay open until the entry goes.
     spare: Vec<File>,
@@ -55,6 +60,8 @@ pub struct Locked {
     key: (u64, u64),
     file: Arc<File>,
     level: Level,
+    /// The handle holds the DMS byte.
+    holding: bool,
 }
 
 /// The kinds of a byte-range lock.
@@ -132,6 +139,7 @@ impl Locked {
                     level: Level::None,
                     shared: 0,
                     users: 1,
+                    held: 0,
                     spare: Vec::new(),
                 });
                 file
@@ -141,6 +149,7 @@ impl Locked {
             key,
             file: shared,
             level: Level::None,
+            holding: false,
         })
     }
 
@@ -247,6 +256,21 @@ impl Locked {
         }
     }
 
+    /// Take the write lock on the DMS byte of a `-shm` file: no SQLite
+    /// connection of another process has the WAL open, and none can open it
+    /// until the handle goes. The lock of another process gives
+    /// [`Error::Busy`].
+    pub fn hold_dms(&mut self) -> Result<()> {
+        let mut table = table();
+        let entry = entry(&mut table, self.key);
+        if entry.held == 0 && !set(&self.file, Kind::Write, DMS_BYTE, 1)? {
+            return Err(busy());
+        }
+        entry.held += 1;
+        self.holding = true;
+        Ok(())
+    }
+
     /// True when another handle or another process holds RESERVED or more.
     pub fn reserved_by_other(&self) -> Result<bool> {
         let mut table = table();
@@ -265,6 +289,12 @@ impl Drop for Locked {
         self.unlock(Level::None);
         let mut table = table();
         let entry = entry(&mut table, self.key);
+        if self.holding {
+            entry.held -= 1;
+            if entry.held == 0 {
+                let _ = set(&self.file, Kind::Free, DMS_BYTE, 1);
+            }
+        }
         entry.users -= 1;
         if entry.users == 0 {
             table.retain(|e| e.key != self.key);

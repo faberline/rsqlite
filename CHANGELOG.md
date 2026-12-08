@@ -13,6 +13,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   RESERVED. One dependency is new: `nix`, on unix only.
 - A busy lock gives `Error::Busy` ("database is locked"). A busy `COMMIT` keeps
   the transaction.
+- WAL mode on unix: `rsqlite` holds the write lock on the DMS byte of the
+  `-shm` file while it uses the WAL. It makes the `-shm` file empty at each
+  commit, in place of a delete. A `-shm` file that cannot be opened for
+  writing gives an error.
 
 ## [0.1.0] - Unreleased
 

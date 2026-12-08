@@ -634,7 +634,7 @@ fn fail_at_writes_like_its_inner_storage() {
 }
 
 #[test]
-fn a_wal_commit_deletes_the_shm_file() {
+fn a_wal_commit_empties_the_shm_file() {
     let dir = std::env::temp_dir().join(format!("rsqlite-{}-wal-shm", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -645,17 +645,19 @@ fn a_wal_commit_deletes_the_shm_file() {
     let mut pager = Pager::open(dir.join("a.db")).unwrap();
     pager.write_page(2, fill(9)).unwrap();
     pager.commit().unwrap();
-    assert!(!shm.exists());
+    assert_eq!(std::fs::read(&shm).unwrap(), b"");
     assert!(dir.join("a.db-wal").exists());
 
-    // No shm file now: the commit goes on.
+    // No shm file now: the next access makes it.
+    std::fs::remove_file(&shm).unwrap();
     pager.write_page(2, fill(8)).unwrap();
     pager.commit().unwrap();
+    assert!(shm.exists());
 
-    // A folder cannot be removed as a file, so the commit gives an error.
+    // A folder cannot be opened as the shm file: the access gives an error.
+    std::fs::remove_file(&shm).unwrap();
     std::fs::create_dir(&shm).unwrap();
-    pager.write_page(2, fill(7)).unwrap();
-    let err = pager.commit().unwrap_err();
+    let err = pager.write_page(2, fill(7)).unwrap_err();
     assert!(matches!(err, Error::Io(_)), "{err}");
     std::fs::remove_dir_all(dir).unwrap();
 }
