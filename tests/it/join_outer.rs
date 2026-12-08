@@ -205,3 +205,33 @@ fn names_and_errors_of_outer_joins() {
     same_error(&db, "SELECT * FROM a RIGHT JOIN");
     same_error(&db, "SELECT * FROM a FULL OUTER JOIN b ON a.x =");
 }
+
+/// An `ON` that names a source to its right: an inner join puts it in the
+/// filter, but an outer join, or a right join in the same `FROM`, refuses it.
+#[test]
+fn an_on_that_names_a_source_to_its_right() {
+    let dir = TempDir::new("outer-on-right");
+    let db = outer_db(&dir);
+    same(
+        &db,
+        &[
+            "SELECT * FROM a JOIN b ON b.x = c.x JOIN c ON c.x = a.x",
+            "SELECT * FROM a JOIN b ON b.x = c.x JOIN c ON 1",
+            "SELECT * FROM a JOIN b ON b.x = c.x JOIN c ON 1 WHERE a.y <> 'a2'",
+            "SELECT * FROM a JOIN b ON b.x = c.x LEFT JOIN c ON c.x = a.x",
+            "SELECT * FROM a LEFT JOIN b ON 1 JOIN c ON c.x = e.x JOIN e ON 1",
+            "SELECT * FROM a, b JOIN c ON c.x = a.x",
+        ],
+    );
+    for sql in [
+        "SELECT * FROM a LEFT JOIN b ON b.x = c.x JOIN c ON 1",
+        "SELECT * FROM a FULL JOIN b ON b.x = c.x JOIN c ON 1",
+        "SELECT * FROM a RIGHT JOIN b ON b.x = c.x JOIN c ON 1",
+        "SELECT * FROM a JOIN b ON b.x = c.x RIGHT JOIN c ON 1",
+        "SELECT * FROM a JOIN b ON b.x = c.x JOIN c ON 1 FULL JOIN e ON 1",
+        "SELECT * FROM a RIGHT JOIN b ON 1 JOIN c ON c.x = e.x JOIN e ON 1",
+        "SELECT * FROM a JOIN b ON b.x = c.x, c RIGHT JOIN e ON 1",
+    ] {
+        same_error(&db, sql);
+    }
+}

@@ -10,6 +10,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `RIGHT [OUTER] JOIN` and `FULL [OUTER] JOIN`, as in SQLite 3.39 and later
   ([#258](https://github.com/faberline/rsqlite/issues/258)).
 
+### Fixed
+
+- An `ON` that names a table to its right gives the error of SQLite when the
+  join is an outer join, or when the `FROM` has a right join
+  ([#258](https://github.com/faberline/rsqlite/issues/258)).
+
 ## [0.2.0] - 2026-12-08
 
 The file locks of SQLite: on unix, `rsqlite` and the reference `sqlite3` can

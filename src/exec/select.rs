@@ -688,29 +688,39 @@ pub(super) fn run_select_in(
     // an outer join belongs to its link. The `ON` of an inner join belongs
     // to its link too, so that a right join after it sees only the rows that
     // pass it; an `ON` that names a source to its right is in the filter.
+    // As in SQLite, an `ON` cannot name a source to its right when the join
+    // is an outer join, or when a right join is in the `FROM`.
     let mut links = Vec::new();
     let mut conditions = Vec::new();
     if let Some(from) = &select.from {
         links.push(Link::inner(None));
+        let right = |kind| matches!(kind, JoinKind::Right | JoinKind::Full);
+        let has_right = from.joins.iter().any(|join| right(join.kind));
         for (index, join) in from.joins.iter().enumerate() {
-            let on = join.on.as_ref().map(|on| bind(on, tables)).transpose()?;
-            let link = match (join.kind, on) {
-                (JoinKind::Inner, None) => Link::inner(None),
-                (JoinKind::Inner, Some(on)) => {
-                    let expr = join.on.as_ref().expect("the ON of the join");
-                    match bind(expr, &tables[..index + 2]) {
-                        Ok(bound) => Link::inner(Some(bound)),
-                        Err(_) => {
-                            conditions.push(on);
-                            Link::inner(None)
-                        }
-                    }
-                }
-                (kind, on) => Link {
-                    on,
-                    keep_left: matches!(kind, JoinKind::Left | JoinKind::Full),
-                    keep_right: matches!(kind, JoinKind::Right | JoinKind::Full),
+            let Some(expr) = &join.on else {
+                links.push(Link {
+                    on: None,
+                    keep_left: matches!(join.kind, JoinKind::Left | JoinKind::Full),
+                    keep_right: right(join.kind),
+                });
+                continue;
+            };
+            let on = bind(expr, tables)?;
+            let left_of = bind(expr, &tables[..index + 2]);
+            let link = match left_of {
+                Ok(bound) => Link {
+                    on: Some(bound),
+                    keep_left: matches!(join.kind, JoinKind::Left | JoinKind::Full),
+                    keep_right: right(join.kind),
                 },
+                Err(_) if join.kind == JoinKind::Inner && !has_right => {
+                    conditions.push(on);
+                    Link::inner(None)
+                }
+                Err(_) => {
+                    let message = "ON clause references tables to its right";
+                    return Err(Error::Sql(message.to_string()));
+                }
             };
             links.push(link);
         }
