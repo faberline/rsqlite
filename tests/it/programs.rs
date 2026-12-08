@@ -212,9 +212,10 @@ fn rsqlite_puts_back_the_hot_journal_of_a_killed_sqlite3() {
 const WRITER: &str = "RSQLITE_TEST_PROGRAMS_WRITER";
 
 /// In a child process: change the database of [`WRITER`] until the process
-/// is killed (at most a million times). Transaction `i` inserts one row and puts `i` (6 digits) at the
-/// start of the first 50 rows. It prints the number of each committed
-/// transaction. In a normal test run it does nothing.
+/// is killed (at most a million times). Transaction `i` inserts one row and
+/// puts `i` (6 digits) at the start of the first 50 rows. It prints the
+/// number of each committed transaction. In a normal test run it does
+/// nothing.
 #[test]
 fn rsqlite_writer() {
     let Ok(path) = std::env::var(WRITER) else {
