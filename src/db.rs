@@ -135,7 +135,23 @@ impl Database {
         params: &[Value],
         each: &mut dyn FnMut(QueryResult),
     ) -> Result<()> {
-        self.pager.refresh()?;
+        let result = self.run_statements(sql, params, each);
+        // A transaction of BEGIN keeps its SHARED lock until its end.
+        if !self.explicit {
+            self.pager.end_read();
+        }
+        result
+    }
+
+    /// The body of [`Database::run`]. The statements read under the SHARED
+    /// lock of the database file.
+    fn run_statements(
+        &mut self,
+        sql: &str,
+        params: &[Value],
+        each: &mut dyn FnMut(QueryResult),
+    ) -> Result<()> {
+        self.pager.begin_read()?;
         let mut from = 0;
         while let Some((statement, next)) = parse_statement_with(sql, from, params)? {
             from = next;
@@ -232,6 +248,11 @@ impl Database {
                 Statement::Commit => {
                     self.transaction(true, "cannot commit - no")?;
                     let main = self.pager.commit();
+                    if self.pager.in_transaction() {
+                        // Busy: the transaction stays, and COMMIT can run again.
+                        self.explicit = true;
+                        return main;
+                    }
                     let temp = match self.temp.as_mut() {
                         Some(temp) => temp.commit(),
                         None => Ok(()),
@@ -413,7 +434,12 @@ fn change_in(
         return result;
     }
     match result {
-        Ok(()) => pager.commit(),
+        Ok(()) => {
+            let committed = pager.commit();
+            // A busy commit leaves the transaction open: drop it.
+            pager.rollback();
+            committed
+        }
         Err(error) => {
             pager.rollback();
             Err(error)

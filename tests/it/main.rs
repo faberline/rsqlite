@@ -23,6 +23,7 @@ mod index;
 mod index_merge;
 mod insert_select;
 mod join;
+mod locks;
 mod mvp;
 mod package;
 mod params;

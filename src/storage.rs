@@ -3,6 +3,12 @@
 mod file;
 mod freelist;
 mod journal;
+mod level;
+#[cfg(unix)]
+mod lock;
+#[cfg(not(unix))]
+#[path = "storage/lock_other.rs"]
+mod lock;
 mod pager;
 mod savepoint;
 mod wal;
@@ -14,6 +20,8 @@ pub use pager::Pager;
 mod tests_file;
 #[cfg(test)]
 mod tests_journal_it;
+#[cfg(all(test, unix))]
+mod tests_lock;
 #[cfg(test)]
 mod tests_open;
 #[cfg(test)]

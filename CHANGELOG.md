@@ -3,6 +3,17 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- The file locks of SQLite 3.54.1 on unix: byte-range `fcntl` locks (SHARED,
+  RESERVED, PENDING, EXCLUSIVE) in place of a `flock` lock of the whole file.
+  A reader takes SHARED. A hot journal is put back only when no writer holds
+  RESERVED. One dependency is new: `nix`, on unix only.
+- A busy lock gives `Error::Busy` ("database is locked"). A busy `COMMIT` keeps
+  the transaction.
+
 ## [0.1.0] - Unreleased
 
 ### Added

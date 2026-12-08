@@ -4,9 +4,10 @@
 >
 > - Do not use it for data that you cannot lose.
 > - Do not open the same database file from another program (the official
->   SQLite or another process) at the same time. The write lock of `rsqlite`
->   uses `flock`, and it is not compatible with the locks of SQLite. The file
->   can become corrupt. See [Known differences](#known-differences-from-sqlite-3541).
+>   SQLite or another process) at the same time. On unix, `rsqlite` now takes
+>   the file locks of SQLite, but the tests with other programs are not
+>   complete, and WAL mode has no shared locks yet. The file can become
+>   corrupt. See [Known differences](#known-differences-from-sqlite-3541).
 > - Large parts of SQL are missing. The main gaps are `WITH`, correlated
 >   subqueries, `INSERT OR REPLACE`, `RIGHT JOIN`, `FULL JOIN` and triggers.
 >   See [Not supported](#not-supported).
@@ -289,13 +290,17 @@ expression) is read-only. `SELECT` on one table uses an index for `WHERE col = l
 
 These are the differences in the features that `rsqlite` has.
 
-- **Locks.** A write transaction of `rsqlite` locks the whole file with
-  `flock`. A reader takes no lock. The reference version uses other locks
-  (byte ranges), and on Linux it does not see the `flock` lock. `rsqlite` has
-  no dependency and no `unsafe` code, so it cannot take those locks. Do not
-  open one database file with `rsqlite` and with another program at the same
-  time. A second `rsqlite` user of the file gets the error "database is
-  locked" when a write transaction is open.
+- **Locks.** On unix, `rsqlite` takes the byte-range locks of the reference
+  version (`fcntl`): SHARED for a reader, RESERVED for a writer, and
+  EXCLUSIVE while a commit changes the file. A journal that no writer holds
+  is put back before a read. `rsqlite` has no busy handler and no busy
+  timeout: a lock that another connection or program holds gives the error
+  "database is locked" (`Error::Busy`) at once. A failed `COMMIT` keeps the
+  transaction, and a later `COMMIT` can work. In WAL mode the locks of the
+  `-shm` file are not taken (see the next item). On other platforms, a write
+  transaction locks the whole file, and a reader takes no lock. The file
+  locks are the reason for the one dependency of the product: `nix`, on unix
+  only (the standard library has only locks of the whole file).
 - **The `-shm` file.** `rsqlite` keeps the index of the WAL in memory and
   builds it by a scan of the `-wal` file. It deletes the `<db>-shm` file at
   each commit in WAL mode, so the reference version builds its own index again
@@ -422,7 +427,9 @@ This goal is a draft. The owner can change it.
    the developer machine, because its version is not fixed. A difference is a
    bug, or it is in a written list of known differences.
 5. **Pure Rust.** The product links no C code. The crate forbids `unsafe`
-   code. The real `sqlite3` is used only by tests, as a separate program.
+   code. The product has one dependency: `nix`, on unix only, for the file
+   locks of SQLite. The real `sqlite3` is used only by tests, as a separate
+   program.
 
 ## Names and other projects
 

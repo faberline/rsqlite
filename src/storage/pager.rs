@@ -57,6 +57,9 @@ pub struct Pager {
     /// True while a journal-mode switch commits. Such a commit goes through
     /// the rollback journal, even when the new header says WAL mode.
     journal_commit: bool,
+    /// [`Pager::begin_read`] took the SHARED lock. It stays until
+    /// [`Pager::end_read`], also after the end of a write transaction.
+    reading: bool,
 }
 
 /// A master journal is taken as there: a storage has no file names.
@@ -91,7 +94,7 @@ impl Pager {
             name
         };
         let journal = FileStorage::journal(Path::new(&beside("-journal")));
-        let wal = FileStorage::open(Path::new(&beside("-wal")))?;
+        let wal = FileStorage::side(Path::new(&beside("-wal")));
         let mut pager = Pager::build(
             Box::new(storage),
             Box::new(journal),
@@ -148,29 +151,81 @@ impl Pager {
             master_exists,
             pages_read: 0,
             journal_commit: false,
+            reading: false,
         };
-        pager.load(false)?;
+        // Another user can hold a lock now: then the first statement reads
+        // the state.
+        match pager.begin_read() {
+            Err(Error::Busy(_)) => {}
+            other => other?,
+        }
+        pager.end_read();
         Ok(pager)
     }
 
-    /// Read the state of the database from the storage. When the journal
-    /// holds a transaction that was not completed, put the old pages back
-    /// first. `locked` tells that the caller has the write lock.
-    fn load(&mut self, locked: bool) -> Result<()> {
-        if self.journal.size()? > 0 {
-            if !locked {
-                self.storage.lock()?;
-            }
-            let result = roll_back(
-                self.storage.as_mut(),
-                self.journal.as_mut(),
-                &self.master_exists,
-            );
-            if !locked {
-                self.storage.unlock();
-            }
-            result?;
+    /// Take the SHARED lock and read the state of the database, when the
+    /// pager does not have the lock yet. The lock stays until
+    /// [`Pager::end_read`]: no other program changes the database file in
+    /// that time.
+    pub fn begin_read(&mut self) -> Result<()> {
+        if self.reading || self.saved.is_some() {
+            return Ok(());
         }
+        self.take_read()?;
+        self.reading = true;
+        Ok(())
+    }
+
+    /// Release the SHARED lock of [`Pager::begin_read`]. A write transaction
+    /// keeps its locks until its end.
+    pub fn end_read(&mut self) {
+        if self.reading && self.saved.is_none() {
+            self.storage.unlock();
+        }
+        self.reading = false;
+    }
+
+    /// Take the SHARED lock, put a hot journal back and read the state. On
+    /// an error the lock is released.
+    fn take_read(&mut self) -> Result<()> {
+        self.storage.lock_shared()?;
+        let result = self.recover().and_then(|()| self.load());
+        if result.is_err() {
+            self.storage.unlock();
+        }
+        result
+    }
+
+    /// The caller has the SHARED lock. A journal is hot when no other user
+    /// holds the write lock: its writer stopped before the end. Then the
+    /// EXCLUSIVE lock is taken and the old pages are put back.
+    fn recover(&mut self) -> Result<()> {
+        if self.journal.size()? == 0 || self.storage.reserved_by_other()? {
+            return Ok(());
+        }
+        self.storage.lock_exclusive()?;
+        let result = roll_back(
+            self.storage.as_mut(),
+            self.journal.as_mut(),
+            &self.master_exists,
+        );
+        self.storage.unlock_to_shared();
+        result
+    }
+
+    /// Release the locks of a write transaction: SHARED stays when
+    /// [`Pager::begin_read`] took it.
+    fn release(&mut self) {
+        if self.reading {
+            self.storage.unlock_to_shared();
+        } else {
+            self.storage.unlock();
+        }
+    }
+
+    /// Read the state of the database from the storage. The caller has a
+    /// lock.
+    fn load(&mut self) -> Result<()> {
         let size = self.storage.size()?;
         if size == 0 {
             self.header = Header::new(NEW_PAGE_SIZE, 1);
@@ -227,10 +282,12 @@ impl Pager {
     /// because another process can change the files. It does nothing in a
     /// transaction.
     pub fn refresh(&mut self) -> Result<()> {
-        match self.saved {
-            Some(_) => Ok(()),
-            None => self.load(false),
+        if self.saved.is_some() || self.reading {
+            return Ok(());
         }
+        self.take_read()?;
+        self.storage.unlock();
+        Ok(())
     }
 
     /// The database header. In a transaction, it has the changes of the
@@ -318,11 +375,17 @@ impl Pager {
         if self.saved.is_some() {
             return Ok(());
         }
-        self.storage.lock()?;
-        let result = self.load(true).and_then(|_| self.check_writable());
+        if !self.reading {
+            self.take_read()?;
+        }
+        let result = self
+            .storage
+            .lock()
+            .and_then(|()| self.load())
+            .and_then(|()| self.check_writable());
         match result {
             Ok(()) => self.saved = Some((self.header.clone(), self.page_count)),
-            Err(_) => self.storage.unlock(),
+            Err(_) => self.release(),
         }
         result
     }
@@ -450,7 +513,7 @@ impl Pager {
             self.header = header;
             self.page_count = page_count;
             self.dirty.clear();
-            self.storage.unlock();
+            self.release();
         }
     }
 
@@ -465,8 +528,14 @@ impl Pager {
             return Ok(());
         };
         if self.dirty.is_empty() && (&header, page_count) == (&self.header, self.page_count) {
-            self.storage.unlock();
+            self.release();
             return Ok(());
+        }
+        // No other user reads while the files change. When a reader is
+        // there, the transaction stays open, and a later commit can work.
+        if let Err(error) = self.storage.lock_exclusive() {
+            self.saved = Some((header, page_count));
+            return Err(error);
         }
         self.header.change_counter = self.header.change_counter.wrapping_add(1);
         self.header.version_valid_for = self.header.change_counter;
@@ -479,7 +548,7 @@ impl Pager {
         } else {
             self.write_out()
         };
-        self.storage.unlock();
+        self.release();
         self.dirty.clear();
         self.failed = result.is_err();
         if !wal_mode {
@@ -591,10 +660,16 @@ impl Pager {
         if !self.wal_mode() {
             return Ok(None);
         }
-        self.storage.lock()?;
-        let result = self.checkpoint_wal();
-        self.storage.unlock();
-        self.failed = result.is_err();
+        let locked = self
+            .storage
+            .lock()
+            .and_then(|()| self.storage.lock_exclusive());
+        let result = locked.and_then(|()| {
+            let copied = self.checkpoint_wal();
+            self.failed = copied.is_err();
+            copied
+        });
+        self.release();
         if truncate && result.is_ok() {
             self.checkpointed = 0;
         }
