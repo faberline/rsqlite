@@ -1052,10 +1052,7 @@ fn bad_case_and_in_are_syntax_errors() {
     ] {
         assert!(matches!(error(sql), Error::Syntax(_)), "{sql}");
     }
-    assert_eq!(
-        unsupported("SELECT 1 IN (WITH x AS (SELECT 1) SELECT 1)"),
-        "a subquery"
-    );
+    assert_eq!(unsupported("SELECT 1 IN (VALUES (1))"), "a subquery");
 }
 
 #[test]
@@ -1605,10 +1602,6 @@ fn a_subquery_in_from_parses() {
     assert!(from.first.subquery.is_none());
     assert!(from.joins[0].table.subquery.is_some());
     assert_eq!(
-        unsupported("SELECT 1 FROM (WITH x AS (SELECT 1) SELECT 1)"),
-        "a subquery in FROM"
-    );
-    assert_eq!(
         unsupported("SELECT 1 FROM (VALUES (1))"),
         "a subquery in FROM"
     );
@@ -1616,14 +1609,8 @@ fn a_subquery_in_from_parses() {
 
 #[test]
 fn a_subquery_that_is_not_a_plain_select_is_unsupported() {
-    assert_eq!(
-        unsupported("SELECT EXISTS (WITH x AS (SELECT 1) SELECT 1)"),
-        "a subquery"
-    );
-    assert_eq!(
-        unsupported("SELECT (WITH x AS (SELECT 1) SELECT 1)"),
-        "a subquery"
-    );
+    assert_eq!(unsupported("SELECT EXISTS (VALUES (1))"), "a subquery");
+    assert_eq!(unsupported("SELECT (VALUES (1))"), "a subquery");
     assert_eq!(
         unsupported("SELECT (SELECT 1 UNION SELECT 2)"),
         "a compound SELECT"

@@ -1,6 +1,6 @@
 //! The parser of statements: tokens into a syntax tree.
 
-use super::ast::{SchemaName, Statement};
+use super::ast::{SchemaName, Select, Statement};
 use super::token::{tokenize_statement, Spanned, Token};
 use crate::error::{Error, Result};
 use crate::value::Value;
@@ -68,7 +68,7 @@ const RESERVED: [&str; 58] = [
 ];
 
 /// The statements that SQLite has and rsqlite does not.
-const OTHER_STATEMENTS: [&str; 11] = [
+const OTHER_STATEMENTS: [&str; 10] = [
     "ANALYZE",
     "ATTACH",
     "DETACH",
@@ -79,8 +79,15 @@ const OTHER_STATEMENTS: [&str; 11] = [
     "REPLACE",
     "SAVEPOINT",
     "VALUES",
-    "WITH",
 ];
+
+/// A common table expression of a `WITH` clause: its name and its `SELECT`.
+/// The parser copies `select` at each use of the name in `FROM` or `JOIN`.
+#[derive(Clone)]
+pub(super) struct Cte {
+    pub(super) name: String,
+    pub(super) select: Select,
+}
 
 pub(super) fn unsupported(feature: &str) -> Error {
     Error::Unsupported(feature.to_string())
@@ -104,6 +111,8 @@ pub(super) struct Parser<'a> {
     pub(super) names: Vec<(String, usize)>,
     /// The statement names the temp database.
     pub(super) temp: bool,
+    /// The CTEs in scope, the innermost last.
+    pub(super) ctes: Vec<Cte>,
 }
 
 impl Parser<'_> {
@@ -238,6 +247,12 @@ impl Parser<'_> {
     }
 
     fn statement(&mut self) -> Result<Statement> {
+        if self.keyword("WITH") {
+            let mark = self.ctes.len();
+            let result = self.with_clause().and_then(|()| self.with_body());
+            self.ctes.truncate(mark);
+            return result;
+        }
         if self.keyword("SELECT") {
             return self.select_statement();
         }
@@ -350,6 +365,7 @@ pub fn parse_statement_temp(
             next_number: 0,
             names: Vec::new(),
             temp: false,
+            ctes: Vec::new(),
         };
         let statement = parser.statement()?;
         if parser.peek().is_some() {

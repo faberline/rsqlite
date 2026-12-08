@@ -4,9 +4,9 @@ use super::ast::{
     Compound, Delete, Expr, FromClause, Insert, InsertSource, Join, JoinKind, OrderTerm,
     ResultColumn, SchemaName, Select, SetOp, Statement, TableRef, Update, SUBQUERY_NAME,
 };
-use super::parser::{unsupported, Parser};
+use super::parser::{unsupported, Cte, Parser};
 use super::token::Token;
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 /// The words that end a table in `FROM` and are not another name for it.
 /// The reserved words are not in this list: they are never a name.
@@ -74,6 +74,104 @@ impl Parser<'_> {
 
     /// A `SELECT` that a view body or a view must not extend with `UNION`.
     /// The compound operators are refused here.
+    /// The `WITH` clause, after the keyword `WITH` was taken. It pushes each
+    /// CTE on `self.ctes`; the caller takes them away again.
+    pub(super) fn with_clause(&mut self) -> Result<()> {
+        if self.at_keyword("RECURSIVE") {
+            return Err(unsupported("WITH RECURSIVE"));
+        }
+        let first = self.ctes.len();
+        loop {
+            let name = self.name()?;
+            let mut names = Vec::new();
+            if self.symbol("(") {
+                loop {
+                    names.push(self.name()?);
+                    if !self.symbol(",") {
+                        break;
+                    }
+                }
+                self.expect_symbol(")")?;
+            }
+            self.expect_keyword("AS")?;
+            self.reject(&["NOT", "MATERIALIZED"], "a MATERIALIZED hint")?;
+            self.expect_symbol("(")?;
+            if !self.keyword("SELECT") {
+                return Err(unsupported("a subquery"));
+            }
+            let mut select = self.select()?;
+            self.expect_symbol(")")?;
+            if self.ctes[first..]
+                .iter()
+                .any(|cte| cte.name.eq_ignore_ascii_case(&name))
+            {
+                return Err(Error::Sql(format!("duplicate WITH table name: {name}")));
+            }
+            if !names.is_empty() {
+                if select
+                    .columns
+                    .iter()
+                    .any(|c| matches!(c, ResultColumn::Star))
+                {
+                    return Err(unsupported("a column list on a CTE with *"));
+                }
+                if select.columns.len() != names.len() {
+                    return Err(Error::Sql(format!(
+                        "table {name} has {} values for {} columns",
+                        select.columns.len(),
+                        names.len()
+                    )));
+                }
+                for (column, alias) in select.columns.iter_mut().zip(names) {
+                    if let ResultColumn::Expr { alias: slot, .. } = column {
+                        *slot = Some(alias);
+                    }
+                }
+            }
+            // Pushed after the body: a CTE does not see itself.
+            self.ctes.push(Cte { name, select });
+            if !self.symbol(",") {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The statement after a `WITH` clause: `SELECT`, `INSERT`, `DELETE` or `UPDATE`.
+    pub(super) fn with_body(&mut self) -> Result<Statement> {
+        if self.keyword("SELECT") {
+            return self.select_statement();
+        }
+        if self.keyword("INSERT") {
+            return self.insert().map(Statement::Insert);
+        }
+        if self.keyword("DELETE") {
+            return self.delete().map(Statement::Delete);
+        }
+        if self.keyword("UPDATE") {
+            return self.update().map(Statement::Update);
+        }
+        Err(self.syntax_error())
+    }
+
+    /// The query in brackets, after the `(` was taken: a `SELECT`, or a
+    /// `WITH` clause and a `SELECT`. The caller takes the `)`. Returns `None`
+    /// when the brackets hold no query.
+    pub(super) fn query_in_brackets(&mut self) -> Result<Option<Select>> {
+        if self.keyword("SELECT") {
+            return self.select().map(Some);
+        }
+        if self.keyword("WITH") {
+            let mark = self.ctes.len();
+            let result = self.with_clause().and_then(|()| {
+                self.expect_keyword("SELECT")?;
+                self.select()
+            });
+            self.ctes.truncate(mark);
+            return result.map(Some);
+        }
+        Ok(None)
+    }
+
     pub(super) fn select(&mut self) -> Result<Select> {
         let mut select = self.select_core()?;
         self.reject(&["UNION", "EXCEPT", "INTERSECT"], "a compound SELECT")?;
@@ -212,13 +310,13 @@ impl Parser<'_> {
 
     /// A table with its other name: `t`, `t AS x` or `t x`.
     fn table_ref(&mut self) -> Result<TableRef> {
+        let mut cte_name = None;
         let (schema, name, subquery) = if self.at_symbol("(") {
             self.advance(1);
-            // `WITH`, `VALUES` and a join in the parentheses are not yet supported.
-            if !self.keyword("SELECT") {
+            // `VALUES` and a join in the parentheses are not yet supported.
+            let Some(select) = self.query_in_brackets()? else {
                 return Err(unsupported("a subquery in FROM"));
-            }
-            let select = self.select()?;
+            };
             self.expect_symbol(")")?;
             (
                 SchemaName::Unspecified,
@@ -227,7 +325,27 @@ impl Parser<'_> {
             )
         } else {
             let (schema, name) = self.table_name()?;
-            (schema, name, None)
+            // A CTE name is a table of the statement, and it hides a table
+            // or a view of the same name. A qualified name is never a CTE.
+            let found = match schema {
+                SchemaName::Unspecified => self
+                    .ctes
+                    .iter()
+                    .rev()
+                    .find(|cte| cte.name.eq_ignore_ascii_case(&name)),
+                _ => None,
+            };
+            match found {
+                Some(cte) => {
+                    cte_name = Some(cte.name.clone());
+                    (
+                        SchemaName::Unspecified,
+                        SUBQUERY_NAME.to_string(),
+                        Some(Box::new(cte.select.clone())),
+                    )
+                }
+                None => (schema, name, None),
+            }
         };
         // `AS` makes the name required; without it, a name that is not a word
         // of the table's end is another name.
@@ -236,6 +354,8 @@ impl Parser<'_> {
             true => Some(self.name()?),
             false => None,
         };
+        // A CTE without an alias is named by its own name, as in SQLite.
+        let alias = alias.or(cte_name);
         Ok(TableRef {
             schema,
             name,

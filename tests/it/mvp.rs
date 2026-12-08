@@ -237,7 +237,7 @@ fn each_unsupported_statement_says_so() {
         "VACUUM INTO 'x.db'",
         "ATTACH 'x.db' AS x",
         "EXPLAIN SELECT 1",
-        "WITH w AS (SELECT 1) SELECT * FROM w",
+        "WITH RECURSIVE w(n) AS (SELECT 1) SELECT n FROM w",
         "SELECT name FROM users ORDER BY age NULLS LAST",
         "CREATE TRIGGER g AFTER INSERT ON plain BEGIN SELECT 1; END",
         "CREATE VIRTUAL TABLE n USING fts5(a)",
@@ -300,7 +300,10 @@ fn not_supported_list_matches_the_code() {
         ("STRICT", "CREATE TABLE n(a) STRICT"),
         ("COLLATE", "CREATE TABLE n(a COLLATE NOCASE)"),
         ("CREATE TABLE ... AS SELECT", "CREATE TABLE n AS SELECT 1"),
-        ("WITH", "WITH w AS (SELECT 1) SELECT * FROM w"),
+        (
+            "WITH RECURSIVE",
+            "WITH RECURSIVE w(n) AS (SELECT 1) SELECT n FROM w",
+        ),
         (
             "INSERT OR ...",
             "INSERT OR REPLACE INTO plain VALUES (1, 2, 3)",

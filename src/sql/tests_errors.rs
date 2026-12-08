@@ -149,7 +149,10 @@ fn features_that_are_not_supported() {
         ),
         ("SELECT max(DISTINCT a, b) FROM t", "the function max()"),
         ("SELECT EXISTS (VALUES (1))", "a subquery"),
-        ("WITH x AS (SELECT 1) SELECT * FROM x", "the statement WITH"),
+        (
+            "WITH RECURSIVE x(n) AS (SELECT 1) SELECT n FROM x",
+            "WITH RECURSIVE",
+        ),
     ];
     for (sql, feature) in cases {
         assert_eq!(unsupported(sql), feature, "{sql}");

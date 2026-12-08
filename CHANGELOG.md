@@ -3,6 +3,13 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `WITH` (non-recursive common table expressions) before `SELECT`, `INSERT ... SELECT`,
+  `UPDATE` and `DELETE`, and inside a subquery.
+
 ## [0.2.0] - 2026-12-08
 
 The file locks of SQLite: on unix, `rsqlite` and the reference `sqlite3` can

@@ -137,11 +137,10 @@ impl Parser<'_> {
         })
     }
 
-    /// The list or the subquery of `value [NOT] IN (...)`. `WITH` and `VALUES` are unsupported.
+    /// The list or the subquery of `value [NOT] IN (...)`. `VALUES` is unsupported.
     fn in_list(&mut self, value: Expr, negated: bool) -> Result<Expr> {
         self.expect_symbol("(")?;
-        if self.keyword("SELECT") {
-            let select = self.select()?;
+        if let Some(select) = self.query_in_brackets()? {
             self.expect_symbol(")")?;
             return Ok(Expr::InSelect {
                 negated,
@@ -149,7 +148,7 @@ impl Parser<'_> {
                 select: Box::new(select),
             });
         }
-        self.reject(&["WITH", "VALUES"], "a subquery")?;
+        self.reject(&["VALUES"], "a subquery")?;
         let mut list = Vec::new();
         if !self.symbol(")") {
             loop {
@@ -369,12 +368,11 @@ impl Parser<'_> {
 
     fn brackets(&mut self) -> Result<Expr> {
         self.advance(1);
-        if self.keyword("SELECT") {
-            let select = self.select()?;
+        if let Some(select) = self.query_in_brackets()? {
             self.expect_symbol(")")?;
             return Ok(Expr::Subquery(Box::new(select)));
         }
-        self.reject(&["SELECT", "WITH", "VALUES"], "a subquery")?;
+        self.reject(&["VALUES"], "a subquery")?;
         let expr = self.expr()?;
         if self.at_symbol(",") {
             return Err(unsupported("a row value"));
@@ -490,11 +488,10 @@ impl Parser<'_> {
                 .is_some_and(|t| t.token == Token::Symbol("("))
         {
             self.advance(2);
-            // Only `EXISTS (SELECT ...)`: `WITH` and `VALUES` are not yet supported.
-            if !self.keyword("SELECT") {
+            // Only `EXISTS (SELECT ...)` and `EXISTS (WITH ... SELECT ...)`: `VALUES` is not yet supported.
+            let Some(select) = self.query_in_brackets()? else {
                 return Err(unsupported("a subquery"));
-            }
-            let select = self.select()?;
+            };
             self.expect_symbol(")")?;
             return Ok(Expr::Exists(Box::new(select)));
         }

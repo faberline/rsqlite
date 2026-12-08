@@ -23,6 +23,8 @@ mod tests_errors;
 mod tests_index;
 #[cfg(test)]
 mod tests_tables;
+#[cfg(test)]
+mod tests_with;
 
 pub(crate) use alter::rename_table_in_sql;
 pub use ast::{

@@ -6,7 +6,7 @@
 > - On platforms other than unix, do not open the same database file from
 >   another program at the same time: there `rsqlite` does not take the file
 >   locks of SQLite. See [Known differences](#known-differences-from-sqlite-3541).
-> - Large parts of SQL are missing. The main gaps are `WITH`, correlated
+> - Large parts of SQL are missing. The main gaps are `WITH RECURSIVE`, correlated
 >   subqueries, `INSERT OR REPLACE`, `RIGHT JOIN`, `FULL JOIN` and triggers.
 >   See [Not supported](#not-supported).
 
@@ -127,13 +127,13 @@ A statement text can have more than one statement, with `;` between them.
     result and a NULL value follow the rules of `IN (list)`. An inner query with
     no row gives 0 for `IN` and 1 for `NOT IN`. An inner query with more than
     one column gives the error `sub-select returns 2 columns - expected 1`. A
-    correlated inner query gives `unsupported: a correlated subquery`. `WITH`
-    and `VALUES` inside the parentheses give the error "unsupported".
+    correlated inner query gives `unsupported: a correlated subquery`. `VALUES`
+    inside the parentheses gives the error "unsupported".
   - A subquery in `FROM`: `FROM (SELECT ...) [AS] name`, also in a join and
     inside another subquery. The inner query runs first and its rows are a
     table. Its columns have the names of the result columns of the inner
     query. Without a name for the subquery, only unqualified column names work.
-    `WITH` and `VALUES` inside the parentheses give the error "unsupported".
+    `VALUES` inside the parentheses gives the error "unsupported".
   - Another name for the one table in `FROM`: `FROM t AS x` or `FROM t x`.
     The qualifier of a column is then `x`, and `t.a` is an error.
   - `WHERE` with `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NOT`,
@@ -177,11 +177,18 @@ A statement text can have more than one statement, with `;` between them.
   at column and table level, with or without `CONSTRAINT <name>`, are checked
   by `INSERT` and `UPDATE`. A `CHECK` that gives false gives the error
   "CHECK constraint failed", and the statement changes nothing.
+- `WITH` (non-recursive common table expressions) before `SELECT`, `INSERT ... SELECT`,
+  `UPDATE` and `DELETE`, and inside a subquery. A CTE is a table in `FROM` and
+  `JOIN`, with an alias and an optional column list (`WITH x(p, q) AS (...)`).
+  A later CTE can use an earlier one. A CTE hides a table or a view of the same
+  name. `WITH RECURSIVE`, `MATERIALIZED` and a compound `SELECT` as the body of
+  a CTE give the error "unsupported". A CTE in a subquery of `UPDATE` or
+  `DELETE` gives the same error as any subquery there.
 - `INSERT INTO ... VALUES` with one or more rows, a column list, and
   `DEFAULT VALUES`. A row without a rowid gets the next rowid.
 - `INSERT INTO t [(columns)] SELECT ...`: the `SELECT` can be any `SELECT` that
   rsqlite runs (with `WHERE`, `ORDER BY`, `LIMIT`, joins and `GROUP BY`; not a
-  compound `SELECT` and not `WITH`). rsqlite reads all rows of the `SELECT`
+  compound `SELECT` and not a `WITH` clause before `INSERT`). rsqlite reads all rows of the `SELECT`
   first and then inserts them, so `INSERT INTO t SELECT * FROM t` copies the
   table once. A wrong number of columns gives the error of the reference
   version, and the statement changes nothing.
@@ -259,7 +266,7 @@ for each line. The number is the issue that adds the feature.
   ([#30](https://github.com/faberline/rsqlite/issues/30)).
 - `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN` and
   `STRICT` ([#34](https://github.com/faberline/rsqlite/issues/34)).
-- A correlated subquery, `WITH` and
+- A correlated subquery, `WITH RECURSIVE` and
   `CREATE TABLE ... AS SELECT`
   ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
