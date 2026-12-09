@@ -188,11 +188,16 @@ pub(super) fn stored_row(
     Ok(None)
 }
 
+/// One conflict of a new row: the rowid of the other row, the columns of the
+/// key (`None` for the rowid) and the `ON CONFLICT` action of that key.
+pub(super) type Conflict = (i64, Option<Vec<usize>>, Option<ConflictAction>);
+
 /// The rows that a new row of `rowid` and values `row` conflicts with: the
 /// row of the same rowid, when there is one (`None` for its columns), then
 /// the rows that share a value of a `UNIQUE` index (with the index columns).
-/// A row that conflicts in two indexes is listed once for each index, since
-/// each index has its own action. `except` is the rowid of a row that is
+/// Each conflict carries the `ON CONFLICT` action of its own key. A row that
+/// conflicts in two indexes is listed once for each index, since each index
+/// has its own action. `except` is the rowid of a row that is
 /// changed: that row is never a conflict of itself.
 pub(super) fn conflicts(
     pager: &mut Pager,
@@ -200,13 +205,13 @@ pub(super) fn conflicts(
     rowid: i64,
     row: &[Value],
     except: Option<i64>,
-) -> Result<Vec<(i64, Option<Vec<usize>>)>> {
+) -> Result<Vec<Conflict>> {
     let mut found = Vec::new();
     if except != Some(rowid) && stored_row(pager, table, rowid)?.is_some() {
-        found.push((rowid, None));
+        found.push((rowid, None, table.conflict_of(None)));
     }
-    for (other, columns) in find_unique_conflicts(pager, table, row, except)? {
-        found.push((other, Some(columns)));
+    for (other, columns, action) in find_unique_conflicts(pager, table, row, except)? {
+        found.push((other, Some(columns), action));
     }
     Ok(found)
 }
@@ -242,11 +247,11 @@ pub(super) fn resolve_conflicts(
     pager: &mut Pager,
     table: &Table,
     statement: Option<ConflictAction>,
-    found: &[(i64, Option<Vec<usize>>)],
+    found: &[Conflict],
 ) -> Result<bool> {
     let mut replaced = Vec::new();
-    for (rowid, columns) in found {
-        let action = action_for(statement, table.conflict_of(columns.as_deref()));
+    for (rowid, columns, constraint) in found {
+        let action = action_for(statement, *constraint);
         match action {
             ConflictAction::Replace => replaced.push(*rowid),
             ConflictAction::Ignore => return Ok(false),

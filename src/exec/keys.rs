@@ -8,6 +8,7 @@ use super::index::unique_failed;
 use super::table::{Table, TableIndex};
 use crate::btree::{delete_index_key, insert_index_key, IndexCursor};
 use crate::error::Result;
+use crate::sql::ConflictAction;
 use crate::storage::Pager;
 use crate::value::Value;
 
@@ -48,10 +49,16 @@ pub(super) fn insert_keys(
     Ok(())
 }
 
+/// One conflict in a `UNIQUE` index: the rowid of the other row, the index
+/// columns and the `ON CONFLICT` action of the index.
+pub(super) type IndexConflict = (i64, Vec<usize>, Option<ConflictAction>);
+
 /// The rows of the table that conflict with `row` in a `UNIQUE` index: for
 /// each unique index whose indexed values are all not NULL, the rowid of each
-/// entry with equal values, except the rowid `except`. A rowid that matches
-/// two indexes is listed once for each index: each index has its own action.
+/// entry with equal values, except the rowid `except`, with the index columns
+/// and the index's own `ON CONFLICT` action. A rowid that matches two indexes
+/// is listed once for each index: each index has its own action, also when
+/// two indexes have the same columns.
 /// The indexes come in SQLite's order of the checks: the index made last
 /// comes first (`Table::indexes` is in the order of creation).
 pub(super) fn find_unique_conflicts(
@@ -59,8 +66,8 @@ pub(super) fn find_unique_conflicts(
     table: &Table,
     row: &[Value],
     except: Option<i64>,
-) -> Result<Vec<(i64, Vec<usize>)>> {
-    let mut found: Vec<(i64, Vec<usize>)> = Vec::new();
+) -> Result<Vec<IndexConflict>> {
+    let mut found: Vec<IndexConflict> = Vec::new();
     for index in table.indexes.iter().rev() {
         let values: Vec<Value> = index.columns.iter().map(|c| row[*c].clone()).collect();
         if !index.unique || values.contains(&Value::Null) {
@@ -74,7 +81,7 @@ pub(super) fn find_unique_conflicts(
                     .zip(&values)
                     .all(|(a, b)| compare_values(a, b) == Ordering::Equal);
             if same && except != Some(rowid) {
-                found.push((rowid, index.columns.clone()));
+                found.push((rowid, index.columns.clone(), index.conflict));
             }
         }
     }

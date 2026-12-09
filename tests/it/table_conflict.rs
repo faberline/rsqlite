@@ -213,6 +213,43 @@ a INT UNIQUE ON CONFLICT IGNORE); INSERT INTO t VALUES (1, 1), (2, 2);",
 }
 
 #[test]
+fn a_second_index_on_the_same_key() {
+    // Each unique index has its own action, also when a later
+    // CREATE UNIQUE INDEX (ABORT) has the same columns as a key with a clause.
+    let cases: [(&str, &str, bool); 4] = [
+        (
+            "CREATE TABLE t(a INT UNIQUE ON CONFLICT IGNORE); CREATE UNIQUE INDEX i ON t(a); \
+INSERT INTO t VALUES (1);",
+            "INSERT INTO t VALUES (1)",
+            false,
+        ),
+        (
+            "CREATE TABLE t(a INT UNIQUE ON CONFLICT REPLACE, b); CREATE UNIQUE INDEX i ON t(a); \
+INSERT INTO t VALUES (1, 1);",
+            "INSERT INTO t VALUES (1, 2)",
+            false,
+        ),
+        (
+            "CREATE TABLE t(a INT, b INT, UNIQUE (a, b) ON CONFLICT IGNORE); \
+CREATE UNIQUE INDEX i ON t(a, b); INSERT INTO t VALUES (1, 1);",
+            "INSERT INTO t VALUES (1, 1)",
+            false,
+        ),
+        (
+            "CREATE TABLE t(a INT UNIQUE ON CONFLICT IGNORE); CREATE UNIQUE INDEX i ON t(a); \
+INSERT INTO t VALUES (1), (2);",
+            "UPDATE t SET a = 1 WHERE a = 2",
+            false,
+        ),
+    ];
+    for (setup, sql, accepted) in cases {
+        let twins = Twins::new("table_conflict_same_key", setup);
+        assert_eq!(twins.step(sql), accepted, "{sql}");
+        twins.compare(&["t"]);
+    }
+}
+
+#[test]
 fn check_clause_in_a_table_constraint() {
     let twins = Twins::new("table_conflict_check", "");
     assert!(twins.step("CREATE TABLE c(a INT, CHECK (a > 0) ON CONFLICT IGNORE)"));
