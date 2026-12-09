@@ -42,6 +42,7 @@ mod subquery;
 mod subquery_correlated;
 mod temp_schema;
 mod temp_table;
+mod trigger;
 mod vacuum;
 mod view;
 mod wal_checkpoint;

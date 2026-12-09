@@ -7,7 +7,7 @@
 >   another program at the same time: there `rsqlite` does not take the file
 >   locks of SQLite. See [Known differences](#known-differences-from-sqlite-3541).
 > - Large parts of SQL are missing. The main gaps are `UPDATE OR ...`
->   and triggers.
+>   and a trigger that does not fire.
 >   See [Not supported](#not-supported).
 
 SQLite made again in Rust.
@@ -282,6 +282,7 @@ A statement text can have more than one statement, with `;` between them.
   and the schema rows stay the same. `VACUUM` in a transaction gives the error
   of the reference version. See "Known differences" for the limits.
 - `UPDATE ... SET ... WHERE`. It can change the rowid.
+- `CREATE TRIGGER` and `DROP TRIGGER`. rsqlite parses a trigger, writes its row in `sqlite_schema` in the format of SQLite, and `DROP TABLE` removes the triggers of the table. The body can have `INSERT`, `UPDATE`, `DELETE` and `SELECT` statements. A trigger does not fire yet: a change to a table that has a trigger gives the error "unsupported" ([#277](https://github.com/faberline/rsqlite/issues/277)). The reference program can fire a trigger that rsqlite made.
 - `BEGIN`, `COMMIT`, `END` and `ROLLBACK`. Without `BEGIN`, each statement is
   one transaction. A statement that gives an error in a transaction changes
   nothing, and the earlier statements of the transaction stay.
@@ -324,8 +325,9 @@ for each line. The number is the issue that adds the feature.
   an aggregate of an outer query in a subquery, and an outer result column
   alias in a subquery ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - `UPDATE OR ...` ([#273](https://github.com/faberline/rsqlite/issues/273)).
+- A trigger does not fire ([#277](https://github.com/faberline/rsqlite/issues/277)). `INSTEAD OF` triggers ([#271](https://github.com/faberline/rsqlite/issues/271)).
 - No issue yet: `SAVEPOINT`,
-  `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER`,
+  `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TEMP TRIGGER`,
   `CREATE VIRTUAL TABLE`, `NATURAL` joins,
   `JOIN ... USING`, `VACUUM INTO` and `VACUUM` with a schema name.
 

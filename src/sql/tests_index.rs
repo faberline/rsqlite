@@ -160,5 +160,8 @@ fn drop_table_is_parsed() {
 fn drop_table_errors() {
     assert_eq!(syntax("DROP TABLE"), "incomplete input");
     assert!(syntax("DROP TABLE IF t").starts_with("near \"t\""));
-    assert_eq!(unsupported("DROP TRIGGER g"), "the statement DROP");
+    assert_eq!(
+        unsupported("DROP TRIGGER main.g"),
+        "a schema name before a trigger name"
+    );
 }

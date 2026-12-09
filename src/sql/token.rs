@@ -36,6 +36,29 @@ const SYMBOLS: [&str; 24] = [
     "+", "-", "/", "%", "&", "|", "~",
 ];
 
+/// True when `tokens` are the start of `CREATE [TEMP|TEMPORARY] TRIGGER ...`,
+/// the body has begun (`BEGIN`) and the last two tokens are not `;` `END`:
+/// then a `;` is part of the statement.
+fn trigger_body_open(tokens: &[Spanned]) -> bool {
+    let is = |t: &Spanned, word: &str| matches!(&t.token, Token::Word(w) if w.eq_ignore_ascii_case(word));
+    let creates = tokens.first().is_some_and(|t| is(t, "CREATE"));
+    let is_trigger = match tokens.get(1) {
+        Some(t) if is(t, "TRIGGER") => true,
+        Some(t) if is(t, "TEMP") || is(t, "TEMPORARY") => {
+            tokens.get(2).is_some_and(|t| is(t, "TRIGGER"))
+        }
+        _ => false,
+    };
+    if !creates || !is_trigger || !tokens.iter().any(|t| is(t, "BEGIN")) {
+        return false;
+    }
+    let closed = match tokens {
+        [.., semi, end] => is(end, "END") && semi.token == Token::Symbol(";"),
+        _ => false,
+    };
+    !closed
+}
+
 fn unrecognized(text: &str) -> Error {
     Error::Syntax(format!("unrecognized token: \"{text}\""))
 }
@@ -147,7 +170,9 @@ pub fn tokenize_statement(sql: &str, from: usize) -> Result<(Vec<Spanned>, usize
                 at += rest[2..].find("*/").map_or(rest.len(), |n| n + 4);
                 continue;
             }
-            b';' => return Ok((tokens, at + 1)),
+            b';' if !trigger_body_open(&tokens) => return Ok((tokens, at + 1)),
+            // A `;` inside the body of a trigger is part of the statement.
+            b';' => (Token::Symbol(";"), 1),
             b'\'' => {
                 let (text, len) = quoted(rest, '\'')?;
                 (Token::Text(text), len)
@@ -336,5 +361,31 @@ mod tests {
         assert_eq!(error("a @ b"), "unrecognized token: \"@\"");
         assert_eq!(error("a ! b"), "unrecognized token: \"!\"");
         assert_eq!(error("$ a"), "unrecognized token: \"$\"");
+    }
+
+    #[test]
+    fn a_trigger_statement_keeps_its_semicolons() {
+        let sql = "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; SELECT 2; END; SELECT 3";
+        let (first, next) = tokenize_statement(sql, 0).unwrap();
+        assert_eq!(first.last().map(|t| &t.token), Some(&word("END")));
+        assert_eq!(next, sql.find("END;").unwrap() + 4);
+        let (second, _) = tokenize_statement(sql, next).unwrap();
+        assert_eq!(second[0].token, word("SELECT"));
+    }
+
+    #[test]
+    fn a_case_end_does_not_close_a_trigger() {
+        let sql = "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT CASE WHEN 1 THEN 2 END; END";
+        let (tokens, next) = tokenize_statement(sql, 0).unwrap();
+        assert_eq!(tokens.last().map(|t| &t.token), Some(&word("END")));
+        assert_eq!(next, sql.len());
+    }
+
+    #[test]
+    fn a_semicolon_before_begin_ends_the_statement() {
+        let sql = "CREATE TRIGGER g; SELECT 1";
+        let (tokens, next) = tokenize_statement(sql, 0).unwrap();
+        assert_eq!(tokens.len(), 3);
+        assert_eq!(next, "CREATE TRIGGER g;".len());
     }
 }
