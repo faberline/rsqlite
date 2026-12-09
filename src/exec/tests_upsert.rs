@@ -102,6 +102,36 @@ fn do_update_is_unsupported() {
 }
 
 #[test]
+fn target_where_names_are_columns_of_the_table() {
+    let mut db = database(SETUP);
+    db.query("INSERT INTO t VALUES (3, 10, 7, 7) ON CONFLICT (a) WHERE t.a > 0 DO NOTHING")
+        .unwrap();
+    let cases = [
+        (
+            "ON CONFLICT (a) WHERE zz > 0 DO NOTHING",
+            "no such column: zz",
+        ),
+        (
+            "ON CONFLICT (zz) WHERE qq > 0 DO NOTHING",
+            "no such column: zz",
+        ),
+        (
+            "ON CONFLICT (b) WHERE qq > 0 DO NOTHING",
+            "no such column: qq",
+        ),
+        (
+            "ON CONFLICT (a) WHERE qq > 0 DO UPDATE SET b = 1",
+            "no such column: qq",
+        ),
+    ];
+    for (clause, message) in cases {
+        let sql = format!("INSERT INTO t VALUES (9, 99, 9, 9) {clause}");
+        assert_eq!(sql_error(&mut db, &sql), message, "{sql}");
+    }
+    assert_eq!(count(&mut db), Value::Integer(2));
+}
+
+#[test]
 fn a_column_named_rowid_is_the_column() {
     let mut db = database("CREATE TABLE u(rowid, x UNIQUE)");
     assert_eq!(

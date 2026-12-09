@@ -1,10 +1,10 @@
 //! The `ON CONFLICT` clauses of an `INSERT` (upsert).
 
-use super::expr::ROWID_NAMES;
+use super::expr::{bind, ROWID_NAMES};
 use super::insert::Conflict;
 use super::table::Table;
 use crate::error::{Error, Result};
-use crate::sql::{Upsert, UpsertAction};
+use crate::sql::{Expr, Upsert, UpsertAction};
 
 /// The key that one `ON CONFLICT` clause names.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,12 +34,17 @@ fn term(table: &Table, name: &str) -> Result<Term> {
     }
 }
 
-/// The key of `table` that the target `names` matches.
-fn target_key(table: &Table, names: &[String]) -> Result<UpsertKey> {
+/// The key of `table` that the target `names` matches. As in SQLite, the
+/// names of the target come first, then the names of the target `WHERE`
+/// (`target_where`), then the match.
+fn target_key(table: &Table, names: &[String], target_where: Option<&Expr>) -> Result<UpsertKey> {
     let terms = names
         .iter()
         .map(|name| term(table, name))
         .collect::<Result<Vec<Term>>>()?;
+    if let Some(expr) = target_where {
+        bind(expr, std::slice::from_ref(table))?;
+    }
     if terms == [Term::Rowid] {
         return Ok(UpsertKey::Key(None));
     }
@@ -72,7 +77,7 @@ pub(super) fn upsert_keys(table: &Table, upserts: &[Upsert]) -> Result<Vec<Upser
     for upsert in upserts {
         keys.push(match &upsert.target {
             None => UpsertKey::Any,
-            Some(names) => target_key(table, names)?,
+            Some(names) => target_key(table, names, upsert.target_where.as_ref())?,
         });
         if let UpsertAction::Update { .. } = upsert.action {
             return Err(Error::Unsupported("ON CONFLICT DO UPDATE".into()));

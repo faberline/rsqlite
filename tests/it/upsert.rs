@@ -66,6 +66,9 @@ fn target_column_order_case_and_terms() {
         "UNIQUE constraint failed: t.a",
     );
     assert!(twins.step("INSERT INTO main.t VALUES(3,10,7,7) ON CONFLICT(a) DO NOTHING"));
+    // A term with the schema name: `main` for a table of the main schema.
+    assert!(twins.step("INSERT INTO t VALUES(3,10,7,7) ON CONFLICT(main.t.a) DO NOTHING"));
+    assert!(twins.step("INSERT INTO main.t VALUES(3,10,7,7) ON CONFLICT(MAIN.T.a DESC) DO NOTHING"));
     twins.compare(&["t"]);
 }
 
@@ -97,6 +100,16 @@ fn targets_that_do_not_match() {
         &twins,
         "INSERT INTO t VALUES(3,10,7,7) ON CONFLICT(x.a) DO NOTHING",
         "no such column: x.a",
+    );
+    refused(
+        &twins,
+        "INSERT INTO t VALUES(3,10,7,7) ON CONFLICT(temp.t.a) DO NOTHING",
+        "no such column: temp.t.a",
+    );
+    refused(
+        &twins,
+        "INSERT INTO t VALUES(3,10,7,7) ON CONFLICT(main.x.a) DO NOTHING",
+        "no such column: main.x.a",
     );
     refused(
         &twins,
@@ -143,6 +156,36 @@ fn target_where_on_a_full_index() {
         &twins,
         "INSERT INTO t VALUES(1,99,7,7) ON CONFLICT(a) WHERE a>0 DO NOTHING",
         "UNIQUE constraint failed: t.id",
+    );
+    assert!(twins
+        .step("INSERT INTO t VALUES(3,10,7,7) ON CONFLICT(a) WHERE t.a>0 AND rowid>0 DO NOTHING"));
+    // The names of the target `WHERE` must be columns of the table, also
+    // when no row conflicts: nothing is written.
+    refused(
+        &twins,
+        "INSERT INTO t VALUES(3,30,7,7) ON CONFLICT(a) WHERE zz>0 DO NOTHING",
+        "no such column: zz",
+    );
+    refused(
+        &twins,
+        "INSERT INTO t VALUES(3,30,7,7) ON CONFLICT(a) WHERE s.x>0 DO NOTHING",
+        "no such column: s.x",
+    );
+    // The target names come first, then the `WHERE` names, then the match.
+    refused(
+        &twins,
+        "INSERT INTO t VALUES(3,30,7,7) ON CONFLICT(zz) WHERE qq>0 DO NOTHING",
+        "no such column: zz",
+    );
+    refused(
+        &twins,
+        "INSERT INTO t VALUES(3,30,7,7) ON CONFLICT(b) WHERE qq>0 DO NOTHING",
+        "no such column: qq",
+    );
+    refused(
+        &twins,
+        "INSERT INTO t VALUES(3,30,7,7) ON CONFLICT(a) WHERE qq>0 DO UPDATE SET b=1",
+        "no such column: qq",
     );
     twins.compare(&["t"]);
 }
@@ -215,8 +258,10 @@ fn not_null_and_check_are_not_caught() {
 
 #[test]
 fn insert_select_and_the_from_rule() {
-    let setup =
-        format!("{SETUP} CREATE TABLE s(x,y,z,w); INSERT INTO s VALUES(5,10,1,1),(6,60,6,6);");
+    let setup = format!(
+        "{SETUP} CREATE TABLE s(x,y,z,w); INSERT INTO s VALUES(5,10,1,1),(6,60,6,6); \
+        CREATE TABLE r(x); INSERT INTO r VALUES(5),(6);"
+    );
     let twins = Twins::new("upsert-select", &setup);
     refused(
         &twins,
@@ -228,6 +273,24 @@ fn insert_select_and_the_from_rule() {
         "INSERT INTO t SELECT 1,2,3,4 UNION SELECT * FROM s ON CONFLICT(a) DO NOTHING",
         "near \"DO\": syntax error",
     );
+    // A join without `ON` takes the `ON` as its condition.
+    refused(
+        &twins,
+        "INSERT INTO t SELECT s.x,s.y,s.z,s.w FROM s JOIN r ON CONFLICT DO NOTHING",
+        "near \"DO\": syntax error",
+    );
+    // After a join with its `ON` condition, `ON CONFLICT` is the upsert.
+    assert!(twins.step(
+        "INSERT INTO t SELECT s.x,s.y,s.z,s.w FROM s JOIN r ON s.x=r.x ON CONFLICT DO NOTHING"
+    ));
+    assert!(twins.step(
+        "INSERT INTO t SELECT s.x+40,s.y+3,s.z+40,s.w FROM s LEFT JOIN r ON s.x=r.x \
+         ON CONFLICT(a) DO NOTHING"
+    ));
+    assert!(twins.step(
+        "INSERT INTO t SELECT 1,2,3,4 UNION SELECT s.x+50,s.y+4,s.z+50,s.w FROM s JOIN r \
+         ON s.x=r.x ON CONFLICT DO NOTHING"
+    ));
     assert!(twins.step("INSERT INTO t SELECT * FROM s WHERE true ON CONFLICT(a) DO NOTHING"));
     assert!(twins.step("INSERT INTO t SELECT x+10,y,z,w FROM s GROUP BY x ON CONFLICT DO NOTHING"));
     assert!(
@@ -236,7 +299,7 @@ fn insert_select_and_the_from_rule() {
     assert!(twins.step("INSERT INTO t SELECT x+30,y+2,z,w FROM s LIMIT 5 ON CONFLICT DO NOTHING"));
     assert!(twins
         .step("INSERT INTO t SELECT 3,10,7,7 UNION ALL SELECT 4,40,8,8 ON CONFLICT DO NOTHING"));
-    twins.compare(&["t", "s"]);
+    twins.compare(&["t", "s", "r"]);
 }
 
 #[test]

@@ -1834,6 +1834,10 @@ fn upsert_target_terms() {
     assert_eq!(got[0].target, Some(vec!["a".to_string(), "B".to_string()]));
     let got = upserts_of("INSERT INTO main.T VALUES (1) ON CONFLICT (t.a) DO NOTHING");
     assert_eq!(got[0].target, Some(vec!["a".to_string()]));
+    let got = upserts_of("INSERT INTO t VALUES (1) ON CONFLICT (MAIN.t.a DESC) DO NOTHING");
+    assert_eq!(got[0].target, Some(vec!["a".to_string()]));
+    let got = upserts_of("INSERT INTO temp.t VALUES (1) ON CONFLICT (Temp.T.b) DO NOTHING");
+    assert_eq!(got[0].target, Some(vec!["b".to_string()]));
 }
 
 #[test]
@@ -1859,6 +1863,10 @@ fn upsert_parse_errors() {
             "INSERT INTO t SELECT 1 UNION SELECT * FROM s ON CONFLICT (a) DO NOTHING",
             "near \"DO\": syntax error",
         ),
+        (
+            "INSERT INTO t SELECT * FROM s JOIN r ON CONFLICT DO NOTHING",
+            "near \"DO\": syntax error",
+        ),
     ];
     for (sql, message) in syntax {
         let got = error(sql);
@@ -1870,6 +1878,14 @@ fn upsert_parse_errors() {
     assert_eq!(
         error("INSERT INTO t VALUES (1) ON CONFLICT (x.a) DO NOTHING").to_string(),
         "no such column: x.a"
+    );
+    assert_eq!(
+        error("INSERT INTO t VALUES (1) ON CONFLICT (main.x.a) DO NOTHING").to_string(),
+        "no such column: main.x.a"
+    );
+    assert_eq!(
+        error("INSERT INTO t VALUES (1) ON CONFLICT (temp.t.a) DO NOTHING").to_string(),
+        "no such column: temp.t.a"
     );
     let got = error("INSERT INTO t VALUES (1) ON CONFLICT (a + 1) DO NOTHING");
     assert!(matches!(got, Error::Unsupported(_)), "{got:?}");
@@ -1888,6 +1904,8 @@ fn upsert_after_a_select_that_does_not_end_with_from() {
         "INSERT INTO t SELECT 1 UNION SELECT * FROM s ORDER BY 1 ON CONFLICT DO NOTHING",
         "INSERT INTO t SELECT 1 UNION SELECT * FROM s LIMIT 1 ON CONFLICT DO NOTHING",
         "INSERT INTO t SELECT * FROM s",
+        "INSERT INTO t SELECT * FROM s JOIN r ON s.x = r.x ON CONFLICT DO NOTHING",
+        "INSERT INTO t SELECT 1 UNION SELECT * FROM s LEFT JOIN r ON 1 ON CONFLICT DO NOTHING",
     ];
     for sql in accepted {
         assert!(parse(sql).is_ok(), "{sql}: {:?}", parse(sql));
