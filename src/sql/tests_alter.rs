@@ -87,6 +87,7 @@ fn column(name: &str, type_name: &str, default: ColumnDefault) -> ColumnDef {
         name: name.into(),
         type_name: type_name.into(),
         not_null: false,
+        not_null_conflict: None,
         default,
     }
 }

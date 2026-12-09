@@ -178,7 +178,6 @@ fn the_parts_that_rsqlite_cannot_keep_correct_are_unsupported() {
         "INSERT INTO g VALUES (1)",
         "INSERT INTO k VALUES (1, 2)",
         "INSERT INTO full VALUES (NULL)",
-        "CREATE TABLE n(a UNIQUE ON CONFLICT IGNORE)",
         "CREATE TABLE n(a, b, PRIMARY KEY (a DESC, b))",
         "CREATE TABLE n(a DEFAULT CURRENT_TIMESTAMP)",
         "CREATE TABLE n(a PRIMARY KEY) WITHOUT ROWID",

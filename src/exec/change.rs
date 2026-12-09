@@ -3,9 +3,8 @@
 
 use super::compare::{apply_affinity, truth};
 use super::expr::{bind, eval, Row, ROWID_NAMES};
-use super::index::unique_failed;
 use super::insert::{
-    check_constraints, conflicts, delete_conflicting, fail, stored_row, unique_error,
+    action_for, check_constraints, conflicts, fail, resolve_conflicts, stored_row,
 };
 use super::keys::{delete_keys, insert_keys};
 use super::returning::returning_rows;
@@ -94,11 +93,14 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<Option<Qu
     }
     // The changed rows, with the new rowid in the alias column.
     let mut written: Vec<(i64, Vec<Value>)> = Vec::new();
+    // A plain UPDATE can replace a row too, through a constraint with REPLACE.
+    let replacing = update.conflict == Some(ConflictAction::Replace)
+        || (update.conflict.is_none() && table.can_replace());
     for (rowid, snapshot) in matching(pager, &table, &update.where_clause)? {
         // With `OR REPLACE`, an earlier row of this statement may have deleted
         // this rowid, or moved another row into it. Like SQLite, use the row
         // that is there now, and skip the rowid when no row is there.
-        let old = if update.conflict == ConflictAction::Replace {
+        let old = if replacing {
             match stored_row(pager, &table, rowid)? {
                 Some(current) => current,
                 None => continue,
@@ -129,17 +131,18 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<Option<Qu
         for index in sets.iter().filter_map(|(target, _)| *target) {
             let column = &table.columns[index];
             if new[index] == Value::Null && column.not_null {
-                if update.conflict == ConflictAction::Replace {
+                let action = action_for(update.conflict, column.not_null_conflict);
+                if action == ConflictAction::Replace {
                     new[index] = column.default_value()?;
                 }
                 if new[index] == Value::Null {
-                    if update.conflict == ConflictAction::Ignore {
+                    if action == ConflictAction::Ignore {
                         skip = true;
                         break;
                     }
                     let message =
                         format!("NOT NULL constraint failed: {}.{}", table.name, column.name);
-                    return Err(fail(pager, update.conflict, Error::Sql(message)));
+                    return Err(fail(pager, action, Error::Sql(message)));
                 }
             }
         }
@@ -152,28 +155,17 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<Option<Qu
             index_row[alias] = Value::Integer(new_rowid);
         }
         if let Err(error) = check_constraints(&table, new_rowid, &index_row) {
-            if update.conflict == ConflictAction::Ignore {
+            // A CHECK has no action of its own: its action is the OR clause or ABORT.
+            if update.conflict == Some(ConflictAction::Ignore) {
                 continue;
             }
-            return Err(fail(pager, update.conflict, error));
+            let action = update.conflict.unwrap_or(ConflictAction::Abort);
+            return Err(fail(pager, action, error));
         }
         // The rows that the new row conflicts with. The changed row itself is not one.
         let found = conflicts(pager, &table, new_rowid, &index_row, Some(rowid))?;
-        if !found.is_empty() {
-            match update.conflict {
-                ConflictAction::Ignore => continue,
-                ConflictAction::Replace => {
-                    let rowids: Vec<i64> = found.iter().map(|(other, _)| *other).collect();
-                    delete_conflicting(pager, &table, &rowids)?;
-                }
-                _ => {
-                    let error = match &found[0].1 {
-                        None => unique_error(&table),
-                        Some(columns) => unique_failed(&table, columns),
-                    };
-                    return Err(fail(pager, update.conflict, error));
-                }
-            }
+        if !resolve_conflicts(pager, &table, update.conflict, &found)? {
+            continue;
         }
         // The old keys go first: an update that keeps a unique value must not
         // find its own old key.

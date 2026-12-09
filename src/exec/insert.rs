@@ -188,26 +188,30 @@ pub(super) fn stored_row(
     Ok(None)
 }
 
+/// One conflict of a new row: the rowid of the other row, the columns of the
+/// key (`None` for the rowid) and the `ON CONFLICT` action of that key.
+pub(super) type Conflict = (i64, Option<Vec<usize>>, Option<ConflictAction>);
+
 /// The rows that a new row of `rowid` and values `row` conflicts with: the
 /// row of the same rowid, when there is one (`None` for its columns), then
 /// the rows that share a value of a `UNIQUE` index (with the index columns).
-/// Each rowid is listed once. `except` is the rowid of a row that is changed:
-/// that row is never a conflict of itself.
+/// Each conflict carries the `ON CONFLICT` action of its own key. A row that
+/// conflicts in two indexes is listed once for each index, since each index
+/// has its own action. `except` is the rowid of a row that is
+/// changed: that row is never a conflict of itself.
 pub(super) fn conflicts(
     pager: &mut Pager,
     table: &Table,
     rowid: i64,
     row: &[Value],
     except: Option<i64>,
-) -> Result<Vec<(i64, Option<Vec<usize>>)>> {
+) -> Result<Vec<Conflict>> {
     let mut found = Vec::new();
     if except != Some(rowid) && stored_row(pager, table, rowid)?.is_some() {
-        found.push((rowid, None));
+        found.push((rowid, None, table.conflict_of(None)));
     }
-    for (other, columns) in find_unique_conflicts(pager, table, row, except)? {
-        if !found.iter().any(|(seen, _)| *seen == other) {
-            found.push((other, Some(columns)));
-        }
+    for (other, columns, action) in find_unique_conflicts(pager, table, row, except)? {
+        found.push((other, Some(columns), action));
     }
     Ok(found)
 }
@@ -224,14 +228,55 @@ pub(super) fn delete_conflicting(pager: &mut Pager, table: &Table, rowids: &[i64
     Ok(())
 }
 
+/// The action for a violated constraint: the `OR` clause of the statement,
+/// else the `ON CONFLICT` clause of the constraint, else `ABORT`.
+pub(super) fn action_for(
+    statement: Option<ConflictAction>,
+    constraint: Option<ConflictAction>,
+) -> ConflictAction {
+    statement.or(constraint).unwrap_or(ConflictAction::Abort)
+}
+
+/// Decide what a new row does when it conflicts with the rows `found`. Each
+/// conflict has its own action. The first action that is not `REPLACE`
+/// decides, in the order of `found` (SQLite's order of the checks: the rowid,
+/// then the index made last first); the rows of the `REPLACE` conflicts are
+/// deleted only when none of them stops the row. Returns `false` when the row
+/// is skipped.
+pub(super) fn resolve_conflicts(
+    pager: &mut Pager,
+    table: &Table,
+    statement: Option<ConflictAction>,
+    found: &[Conflict],
+) -> Result<bool> {
+    let mut replaced = Vec::new();
+    for (rowid, columns, constraint) in found {
+        let action = action_for(statement, *constraint);
+        match action {
+            ConflictAction::Replace => replaced.push(*rowid),
+            ConflictAction::Ignore => return Ok(false),
+            _ => {
+                let error = match columns {
+                    None => unique_error(table),
+                    Some(columns) => unique_failed(table, columns),
+                };
+                return Err(fail(pager, action, error));
+            }
+        }
+    }
+    delete_conflicting(pager, table, &replaced)?;
+    Ok(true)
+}
+
 /// Write one row. `row` has one value for each target, in order. With the
-/// conflict action `conflict`, a conflicting row is replaced, skipped or
-/// reported as an error; the checks all run before the first write.
+/// `OR` clause `conflict` of the statement (or none), a conflicting row is
+/// replaced, skipped or reported as an error; the checks all run before the
+/// first write.
 fn insert_values(
     pager: &mut Pager,
     table: &Table,
     targets: &[Target],
-    conflict: ConflictAction,
+    conflict: Option<ConflictAction>,
     row: Vec<Value>,
 ) -> Result<Written> {
     let mut values: Vec<Option<Value>> = vec![None; table.columns.len()];
@@ -251,14 +296,15 @@ fn insert_values(
         };
         let is_alias = table.rowid_alias == Some(record.len());
         if value == Value::Null && column.not_null && !is_alias {
-            match conflict {
+            let action = action_for(conflict, column.not_null_conflict);
+            match action {
                 ConflictAction::Ignore => return Ok(Written::Skipped),
                 ConflictAction::Replace => value = column.default_value()?,
                 _ => {}
             }
             if value == Value::Null {
                 let message = format!("NOT NULL constraint failed: {}.{}", table.name, column.name);
-                return Err(fail(pager, conflict, Error::Sql(message)));
+                return Err(fail(pager, action, Error::Sql(message)));
             }
         }
         record.push(value);
@@ -295,27 +341,16 @@ fn insert_values(
         row[alias] = Value::Integer(rowid);
     }
     if let Err(error) = check_constraints(table, rowid, &row) {
-        if conflict == ConflictAction::Ignore {
+        // A CHECK has no action of its own: its action is the OR clause or ABORT.
+        if conflict == Some(ConflictAction::Ignore) {
             return Ok(Written::Skipped);
         }
-        return Err(fail(pager, conflict, error));
+        let action = conflict.unwrap_or(ConflictAction::Abort);
+        return Err(fail(pager, action, error));
     }
     let found = conflicts(pager, table, rowid, &row, None)?;
-    if !found.is_empty() {
-        match conflict {
-            ConflictAction::Ignore => return Ok(Written::Skipped),
-            ConflictAction::Replace => {
-                let rowids: Vec<i64> = found.iter().map(|(rowid, _)| *rowid).collect();
-                delete_conflicting(pager, table, &rowids)?;
-            }
-            _ => {
-                let error = match &found[0] {
-                    (_, None) => unique_error(table),
-                    (_, Some(columns)) => unique_failed(table, columns),
-                };
-                return Err(fail(pager, conflict, error));
-            }
-        }
+    if !resolve_conflicts(pager, table, conflict, &found)? {
+        return Ok(Written::Skipped);
     }
     // The rowid is free now, so the write cannot find it in the table.
     let written = insert_row(pager, table.root_page, rowid, &encode_record(&record))?;

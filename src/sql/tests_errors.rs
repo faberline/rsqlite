@@ -186,6 +186,15 @@ fn syntax_errors_of_create_table() {
         syntax("CREATE TABLE t(a PRIMARY KEY ON CONFLICT)"),
         "near \")\": syntax error"
     );
+    assert_eq!(
+        syntax("CREATE TABLE t(a PRIMARY KEY ON CONFLICT BOGUS)"),
+        "near \"BOGUS\": syntax error"
+    );
+    // A column CHECK takes no ON CONFLICT clause.
+    assert_eq!(
+        syntax("CREATE TABLE t(a CHECK (a > 0) ON CONFLICT IGNORE)"),
+        "near \"ON\": syntax error"
+    );
     assert_eq!(syntax("CREATE TABLE t(a NOT)"), "near \")\": syntax error");
     assert_eq!(
         syntax("CREATE TABLE t(a NOT NULL ON)"),
