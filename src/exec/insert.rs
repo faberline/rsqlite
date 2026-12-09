@@ -8,6 +8,7 @@ use super::returning::returning_rows;
 use super::select::{run_select, QueryResult};
 use super::table::Table;
 use super::trigger::{check_triggers, fire_triggers, row_triggers, Change};
+use super::upsert::{skips, upsert_keys, UpsertKey};
 use crate::btree::{delete_row, insert_row, max_rowid, TableCursor};
 use crate::error::{Error, Result};
 use crate::format::{decode_record, encode_record};
@@ -111,6 +112,7 @@ pub(crate) fn run_insert_in(
     let table = Table::find_for_change(&entries, &insert.table)?;
     table.check_writable()?;
     let targets = targets(&table, insert)?;
+    let keys = upsert_keys(&table, &insert.upserts)?;
     // A bad `RETURNING` list fails before the first row is written.
     if let Some(items) = &insert.returning {
         returning_rows(&table, items, &[])?;
@@ -177,7 +179,7 @@ pub(crate) fn run_insert_in(
             fire_triggers(pager, &table, &before, None, new, insert.conflict, running)?;
         }
         if let Written::Row(rowid, values) =
-            insert_values(pager, &table, insert.conflict, rowid, values)?
+            insert_values(pager, &table, insert.conflict, rowid, values, &keys)?
         {
             if !after.is_empty() {
                 let new = Some((rowid, values.as_slice()));
@@ -345,13 +347,15 @@ fn new_values(
 
 /// Write one new row from `new_values`. With the `OR` clause `conflict` of
 /// the statement (or none), a conflicting row is replaced, skipped or
-/// reported as an error; the checks all run before the first write.
+/// reported as an error; the checks all run before the first write. A
+/// conflict on a key of `keys` (the `ON CONFLICT` clauses) skips the row.
 fn insert_values(
     pager: &mut Pager,
     table: &Table,
     conflict: Option<ConflictAction>,
     rowid: Option<i64>,
     values: Vec<Value>,
+    keys: &[UpsertKey],
 ) -> Result<Written> {
     let mut record = values;
     for (index, column) in table.columns.iter().enumerate() {
@@ -409,6 +413,11 @@ fn insert_values(
         return Err(fail(pager, action, error));
     }
     let found = conflicts(pager, table, rowid, &row, None)?;
+    // An `ON CONFLICT ... DO NOTHING` clause skips the row before `REPLACE`
+    // deletes any other row.
+    if skips(keys, &found) {
+        return Ok(Written::Skipped);
+    }
     if !resolve_conflicts(pager, table, conflict, &found)? {
         return Ok(Written::Skipped);
     }

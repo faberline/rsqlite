@@ -3,7 +3,7 @@
 use super::ast::{
     CommonTable, Compound, ConflictAction, Delete, Expr, FromClause, Insert, InsertSource, Join,
     JoinKind, OrderTerm, Query, ResultColumn, SchemaName, Select, SetOp, Statement, TableRef,
-    Update, With, SUBQUERY_NAME,
+    Update, Upsert, UpsertAction, With, SUBQUERY_NAME,
 };
 use super::parser::{unsupported, Parser};
 use super::token::Token;
@@ -437,11 +437,20 @@ impl Parser<'_> {
                 columns: Some(Vec::new()),
                 source: InsertSource::Values(vec![Vec::new()]),
                 conflict,
+                upserts: Vec::new(),
                 returning,
             });
         }
         if self.at_any_keyword(&["SELECT", "WITH"]) {
-            let select = self.subquery()?;
+            let query = self.query()?;
+            let ends_with_from = ends_with_from(&query);
+            let select = wrap(query);
+            let (upserts, do_at) = self.upserts(schema, &table)?;
+            if let (true, Some(at)) = (ends_with_from, do_at) {
+                // As in SQLite: after `FROM s`, `ON CONFLICT` is a join condition.
+                let text = self.token_text(at);
+                return Err(Error::Syntax(format!("near \"{text}\": syntax error")));
+            }
             let returning = self.returning()?;
             return Ok(Insert {
                 schema,
@@ -449,6 +458,7 @@ impl Parser<'_> {
                 columns,
                 source: InsertSource::Select(Box::new(select)),
                 conflict,
+                upserts,
                 returning,
             });
         }
@@ -463,6 +473,7 @@ impl Parser<'_> {
             self.expect_symbol(")")?;
             rows.push(row);
             if !self.symbol(",") {
+                let (upserts, _) = self.upserts(schema, &table)?;
                 let returning = self.returning()?;
                 return Ok(Insert {
                     schema,
@@ -470,10 +481,96 @@ impl Parser<'_> {
                     columns,
                     source: InsertSource::Values(rows),
                     conflict,
+                    upserts,
                     returning,
                 });
             }
         }
+    }
+
+    /// The `ON CONFLICT` clauses of an `INSERT` into `table` of `schema`, and
+    /// the token position of the `DO` of the first clause (`None` with no
+    /// clause).
+    fn upserts(&mut self, schema: SchemaName, table: &str) -> Result<(Vec<Upsert>, Option<usize>)> {
+        let mut upserts = Vec::new();
+        let mut first_do = None;
+        while self.keyword("ON") {
+            self.expect_keyword("CONFLICT")?;
+            let (target, target_where) = match self.symbol("(") {
+                true => {
+                    let mut names = vec![self.upsert_term(schema, table)?];
+                    while self.symbol(",") {
+                        names.push(self.upsert_term(schema, table)?);
+                    }
+                    self.expect_symbol(")")?;
+                    (Some(names), self.where_clause()?)
+                }
+                false => (None, None),
+            };
+            let do_at = self.at;
+            self.expect_keyword("DO")?;
+            first_do = first_do.or(Some(do_at));
+            let action = if self.keyword("NOTHING") {
+                UpsertAction::Nothing
+            } else {
+                self.expect_keyword("UPDATE")?;
+                self.expect_keyword("SET")?;
+                let mut assignments = Vec::new();
+                loop {
+                    let column = self.name()?;
+                    self.expect_symbol("=")?;
+                    assignments.push((column, self.expr()?));
+                    if !self.symbol(",") {
+                        break;
+                    }
+                }
+                let where_clause = self.where_clause()?;
+                UpsertAction::Update {
+                    assignments,
+                    where_clause,
+                }
+            };
+            // A clause without a target must be the last clause.
+            if target.is_none() && self.at_keyword("ON") {
+                return Err(self.syntax_error());
+            }
+            upserts.push(Upsert {
+                target,
+                target_where,
+                action,
+            });
+        }
+        Ok((upserts, first_do))
+    }
+
+    /// One term of an `ON CONFLICT` target: a column name, with the table
+    /// name `table` (and the name of its schema `schema`) or none, and an
+    /// optional `ASC` or `DESC`.
+    fn upsert_term(&mut self, schema: SchemaName, table: &str) -> Result<String> {
+        let (qualifier, name) = match self.expr()? {
+            Expr::Column { table, name } => (table, name),
+            _ => return Err(unsupported("an expression in an ON CONFLICT target")),
+        };
+        // `<schema>.<table>.<column>`: the expression ends after two names.
+        let (schema_name, qualifier, name) = match qualifier {
+            Some(first) if self.symbol(".") => (Some(first), Some(name), self.name()?),
+            qualifier => (None, qualifier, name),
+        };
+        let schema_matches = schema_name.as_deref().is_none_or(|word| match schema {
+            SchemaName::Temp => word.eq_ignore_ascii_case("temp"),
+            SchemaName::Main | SchemaName::Unspecified => word.eq_ignore_ascii_case("main"),
+        });
+        if let Some(qualifier) = &qualifier {
+            if !schema_matches || !qualifier.eq_ignore_ascii_case(table) {
+                let prefix = schema_name.map_or(String::new(), |word| format!("{word}."));
+                let message = format!("no such column: {prefix}{qualifier}.{name}");
+                return Err(Error::Sql(message));
+            }
+        }
+        if !self.keyword("ASC") {
+            self.keyword("DESC");
+        }
+        Ok(name)
     }
 
     pub(super) fn delete(&mut self) -> Result<Delete> {
@@ -636,6 +733,28 @@ fn compound(mut selects: Vec<Select>) -> Compound {
         limit: None,
         offset: 0,
     }
+}
+
+/// Whether the last select of `query` ends with its `FROM` clause: it has
+/// a `FROM` whose last table has no `ON` condition, and no `WHERE`,
+/// `GROUP BY`, `HAVING`, `ORDER BY` or `LIMIT`. Then SQLite reads an `ON`
+/// after it as a join condition.
+fn ends_with_from(query: &Query) -> bool {
+    let (last, order_by, limit) = match query {
+        Query::Select(select) => (select.as_ref(), &select.order_by, select.limit),
+        Query::Compound(compound) => {
+            let last = compound.rest.last().map_or(&compound.first, |(_, s)| s);
+            (last, &compound.order_by, compound.limit)
+        }
+    };
+    last.from
+        .as_ref()
+        .is_some_and(|from| from.joins.last().is_none_or(|join| join.on.is_none()))
+        && last.where_clause.is_none()
+        && last.group_by.is_empty()
+        && last.having.is_none()
+        && order_by.is_empty()
+        && limit.is_none()
 }
 
 /// `query` as one select. A compound becomes `SELECT *` from a common table

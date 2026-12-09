@@ -24,6 +24,7 @@ mod select;
 mod subquery;
 mod table;
 mod trigger;
+mod upsert;
 mod vacuum;
 mod view;
 mod with;
@@ -57,6 +58,8 @@ mod tests_lookup;
 mod tests_returning;
 #[cfg(test)]
 mod tests_trigger;
+#[cfg(test)]
+mod tests_upsert;
 #[cfg(test)]
 mod tests_view;
 #[cfg(test)]

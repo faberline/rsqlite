@@ -410,8 +410,34 @@ pub struct Insert {
     /// The `OR` clause of the statement. `None` when it has none: then the
     /// `ON CONFLICT` clause of the violated constraint decides.
     pub conflict: Option<ConflictAction>,
+    /// The `ON CONFLICT` clauses, in the order of the SQL. Empty when the SQL
+    /// has none.
+    pub upserts: Vec<Upsert>,
     /// The `RETURNING` list. `None` when the SQL has none.
     pub returning: Option<Vec<ResultColumn>>,
+}
+
+/// One `ON CONFLICT` clause of an `INSERT` (an upsert).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Upsert {
+    /// The column names of the target, in the order of the SQL. `None` for a
+    /// clause without a target.
+    pub target: Option<Vec<String>>,
+    /// The `WHERE` after the target. Parsed and not used.
+    pub target_where: Option<Expr>,
+    pub action: UpsertAction,
+}
+
+/// What an `ON CONFLICT` clause does with a conflicting row.
+#[derive(Clone, Debug, PartialEq)]
+pub enum UpsertAction {
+    /// `DO NOTHING`: skip the row.
+    Nothing,
+    /// `DO UPDATE SET ... [WHERE ...]`.
+    Update {
+        assignments: Vec<(String, Expr)>,
+        where_clause: Option<Expr>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

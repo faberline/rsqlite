@@ -244,6 +244,7 @@ fn each_unsupported_statement_says_so() {
         "CREATE INDEX i ON plain(a COLLATE NOCASE)",
         "CREATE INDEX i ON plain(a+1)",
         "CREATE INDEX i ON plain(a) WHERE b IS NOT NULL",
+        "INSERT INTO plain VALUES (1, 2, 3) ON CONFLICT DO UPDATE SET a = 1",
     ];
     let mut wrong = Vec::new();
     for sql in statements {
@@ -288,7 +289,7 @@ fn not_supported_list_matches_the_code() {
         CREATE TRIGGER g AFTER INSERT ON gt BEGIN SELECT RAISE(IGNORE); END;";
     reference::exec(&twins.ours, raise).unwrap();
     reference::exec(&twins.theirs, raise).unwrap();
-    let features: [(&str, &str); 19] = [
+    let features: [(&str, &str); 20] = [
         ("WITHOUT ROWID", "CREATE TABLE n(a) WITHOUT ROWID"),
         ("STRICT", "CREATE TABLE n(a) STRICT"),
         ("COLLATE", "CREATE TABLE n(a COLLATE NOCASE)"),
@@ -322,6 +323,10 @@ fn not_supported_list_matches_the_code() {
         (
             "a partial index",
             "CREATE INDEX i ON plain(a) WHERE b IS NOT NULL",
+        ),
+        (
+            "ON CONFLICT ... DO UPDATE",
+            "INSERT INTO plain VALUES (1, 2, 3) ON CONFLICT DO UPDATE SET a = 1",
         ),
     ];
     let mut wrong = Vec::new();

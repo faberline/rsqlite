@@ -614,6 +614,7 @@ fn insert_statements() {
             vec![int(-2), Expr::Literal(Value::Null)],
         ]),
         conflict: None,
+        upserts: Vec::new(),
         returning: None,
     };
     assert_eq!(got, Statement::Insert(want));
@@ -624,6 +625,7 @@ fn insert_statements() {
         columns: None,
         source: InsertSource::Values(vec![vec![int(1)]]),
         conflict: None,
+        upserts: Vec::new(),
         returning: None,
     };
     assert_eq!(got, Statement::Insert(want));
@@ -634,6 +636,7 @@ fn insert_statements() {
         columns: Some(Vec::new()),
         source: InsertSource::Values(vec![Vec::new()]),
         conflict: None,
+        upserts: Vec::new(),
         returning: None,
     };
     assert_eq!(got, Statement::Insert(want));
@@ -678,6 +681,7 @@ fn insert_select_statement() {
         columns: Some(vec!["a".into()]),
         source: InsertSource::Select(Box::new(sel)),
         conflict: None,
+        upserts: Vec::new(),
         returning: None,
     };
     assert_eq!(got, Statement::Insert(want));
@@ -1758,4 +1762,152 @@ fn returning_parse_errors() {
     assert_eq!(window.to_string(), "misuse of window function row_number()");
     let nested = parse("INSERT INTO t VALUES (1) RETURNING sum(abs(a)) OVER ()").unwrap_err();
     assert_eq!(nested.to_string(), "misuse of window function sum()");
+}
+
+fn upserts_of(sql: &str) -> Vec<Upsert> {
+    match one(sql) {
+        Statement::Insert(insert) => insert.upserts,
+        other => panic!("not an INSERT: {other:?}"),
+    }
+}
+
+#[test]
+fn upsert_do_nothing_with_a_target() {
+    let got = upserts_of("INSERT INTO t VALUES (1) ON CONFLICT (a, b) WHERE a > 0 DO NOTHING");
+    let want = Upsert {
+        target: Some(vec!["a".into(), "b".into()]),
+        target_where: Some(cmp(CompareOp::Gt, col("a"), int(0))),
+        action: UpsertAction::Nothing,
+    };
+    assert_eq!(got, [want]);
+}
+
+#[test]
+fn upsert_without_a_target_and_returning() {
+    let Statement::Insert(insert) =
+        one("INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING RETURNING *")
+    else {
+        panic!()
+    };
+    let want = Upsert {
+        target: None,
+        target_where: None,
+        action: UpsertAction::Nothing,
+    };
+    assert_eq!(insert.upserts, [want]);
+    assert_eq!(insert.returning, Some(vec![ResultColumn::Star]));
+}
+
+#[test]
+fn upsert_do_update_is_parsed() {
+    let got = upserts_of(
+        "INSERT INTO t VALUES (1) ON CONFLICT (a) DO UPDATE SET b = 2, c = 3 WHERE b IS NULL",
+    );
+    assert_eq!(got.len(), 1);
+    let UpsertAction::Update {
+        assignments,
+        where_clause,
+    } = &got[0].action
+    else {
+        panic!("not DO UPDATE")
+    };
+    assert_eq!(
+        assignments,
+        &[("b".to_string(), int(2)), ("c".to_string(), int(3))]
+    );
+    assert!(where_clause.is_some());
+    assert_eq!(got[0].target, Some(vec!["a".to_string()]));
+}
+
+#[test]
+fn upsert_two_clauses() {
+    let got =
+        upserts_of("INSERT INTO t SELECT 1 ON CONFLICT (a) DO NOTHING ON CONFLICT DO NOTHING");
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].target, Some(vec!["a".to_string()]));
+    assert_eq!(got[1].target, None);
+}
+
+#[test]
+fn upsert_target_terms() {
+    let got = upserts_of("INSERT INTO t VALUES (1) ON CONFLICT (t.a DESC, \"B\" ASC) DO NOTHING");
+    assert_eq!(got[0].target, Some(vec!["a".to_string(), "B".to_string()]));
+    let got = upserts_of("INSERT INTO main.T VALUES (1) ON CONFLICT (t.a) DO NOTHING");
+    assert_eq!(got[0].target, Some(vec!["a".to_string()]));
+    let got = upserts_of("INSERT INTO t VALUES (1) ON CONFLICT (MAIN.t.a DESC) DO NOTHING");
+    assert_eq!(got[0].target, Some(vec!["a".to_string()]));
+    let got = upserts_of("INSERT INTO temp.t VALUES (1) ON CONFLICT (Temp.T.b) DO NOTHING");
+    assert_eq!(got[0].target, Some(vec!["b".to_string()]));
+}
+
+#[test]
+fn upsert_parse_errors() {
+    let syntax = [
+        (
+            "INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING ON CONFLICT (a) DO NOTHING",
+            "near \"ON\": syntax error",
+        ),
+        (
+            "INSERT INTO t VALUES (1) ON CONFLICT () DO NOTHING",
+            "near \")\": syntax error",
+        ),
+        (
+            "INSERT INTO t VALUES (1) ON CONFLICT (a) DO SOMETHING",
+            "near \"SOMETHING\": syntax error",
+        ),
+        (
+            "INSERT INTO t SELECT * FROM s ON CONFLICT DO NOTHING",
+            "near \"DO\": syntax error",
+        ),
+        (
+            "INSERT INTO t SELECT 1 UNION SELECT * FROM s ON CONFLICT (a) DO NOTHING",
+            "near \"DO\": syntax error",
+        ),
+        (
+            "INSERT INTO t SELECT * FROM s JOIN r ON CONFLICT DO NOTHING",
+            "near \"DO\": syntax error",
+        ),
+    ];
+    for (sql, message) in syntax {
+        let got = error(sql);
+        assert!(matches!(got, Error::Syntax(_)), "{sql}: {got:?}");
+        assert_eq!(got.to_string(), message, "{sql}");
+    }
+    let got = error("INSERT INTO t DEFAULT VALUES ON CONFLICT DO NOTHING");
+    assert!(matches!(got, Error::Syntax(_)), "{got:?}");
+    assert_eq!(
+        error("INSERT INTO t VALUES (1) ON CONFLICT (x.a) DO NOTHING").to_string(),
+        "no such column: x.a"
+    );
+    assert_eq!(
+        error("INSERT INTO t VALUES (1) ON CONFLICT (main.x.a) DO NOTHING").to_string(),
+        "no such column: main.x.a"
+    );
+    assert_eq!(
+        error("INSERT INTO t VALUES (1) ON CONFLICT (temp.t.a) DO NOTHING").to_string(),
+        "no such column: temp.t.a"
+    );
+    let got = error("INSERT INTO t VALUES (1) ON CONFLICT (a + 1) DO NOTHING");
+    assert!(matches!(got, Error::Unsupported(_)), "{got:?}");
+}
+
+#[test]
+fn upsert_after_a_select_that_does_not_end_with_from() {
+    let accepted = [
+        "INSERT INTO t SELECT * FROM s WHERE true ON CONFLICT DO NOTHING",
+        "INSERT INTO t SELECT x FROM s GROUP BY x ON CONFLICT DO NOTHING",
+        "INSERT INTO t SELECT x FROM s GROUP BY x HAVING x > 0 ON CONFLICT DO NOTHING",
+        "INSERT INTO t SELECT * FROM s ORDER BY 1 ON CONFLICT DO NOTHING",
+        "INSERT INTO t SELECT * FROM s LIMIT 5 ON CONFLICT DO NOTHING",
+        "INSERT INTO t SELECT 1 UNION ALL SELECT 2 ON CONFLICT DO NOTHING",
+        "INSERT INTO t SELECT * FROM s UNION SELECT 1 ON CONFLICT DO NOTHING",
+        "INSERT INTO t SELECT 1 UNION SELECT * FROM s ORDER BY 1 ON CONFLICT DO NOTHING",
+        "INSERT INTO t SELECT 1 UNION SELECT * FROM s LIMIT 1 ON CONFLICT DO NOTHING",
+        "INSERT INTO t SELECT * FROM s",
+        "INSERT INTO t SELECT * FROM s JOIN r ON s.x = r.x ON CONFLICT DO NOTHING",
+        "INSERT INTO t SELECT 1 UNION SELECT * FROM s LEFT JOIN r ON 1 ON CONFLICT DO NOTHING",
+    ];
+    for sql in accepted {
+        assert!(parse(sql).is_ok(), "{sql}: {:?}", parse(sql));
+    }
 }

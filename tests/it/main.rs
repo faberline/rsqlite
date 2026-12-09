@@ -46,6 +46,7 @@ mod temp_schema;
 mod temp_table;
 mod trigger;
 mod update_conflict;
+mod upsert;
 mod vacuum;
 mod view;
 mod wal_checkpoint;

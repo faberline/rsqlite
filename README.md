@@ -322,6 +322,14 @@ A statement text can have more than one statement, with `;` between them.
   With `REPLACE`, a `NOT NULL` column that gets `NULL` takes its default,
   and a failed `CHECK` is an error. The rows that `REPLACE` deletes do not
   fire `DELETE` triggers, as in SQLite with `recursive_triggers` off.
+- `INSERT ... ON CONFLICT [(<columns>) [WHERE ...]] DO NOTHING`, also more than
+  one clause and with `INSERT ... SELECT`. A row that conflicts on the target
+  (a `UNIQUE` or `PRIMARY KEY` index, or the rowid) is skipped; a clause
+  without a target skips a row that conflicts on any key and must be the last
+  clause. The target is checked first; a conflict on another key gives its
+  usual error or action. `NOT NULL` and `CHECK` errors stay errors. As in
+  SQLite, `INSERT INTO t SELECT ... FROM s ON CONFLICT ...` is a syntax error:
+  write `... FROM s WHERE true ON CONFLICT ...`.
 - `BEGIN`, `COMMIT`, `END` and `ROLLBACK`. Without `BEGIN`, each statement is
   one transaction. A statement that gives an error in a transaction changes
   nothing, and the earlier statements of the transaction stay.
@@ -364,6 +372,7 @@ for each line. The number is the issue that adds the feature.
   an aggregate of an outer query in a subquery, and an outer result column
   alias in a subquery ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - `RAISE` and `INSTEAD OF` triggers ([#271](https://github.com/faberline/rsqlite/issues/271)).
+- `INSERT ... ON CONFLICT ... DO UPDATE` ([#281](https://github.com/faberline/rsqlite/issues/281)).
 - No issue yet: `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TEMP TRIGGER` and a trigger on a temp table,
   `CREATE VIRTUAL TABLE`, `NATURAL` joins,
