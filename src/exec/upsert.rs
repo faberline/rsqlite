@@ -1,6 +1,7 @@
 //! The `ON CONFLICT` clauses of an `INSERT` (upsert).
 
-use super::expr::{bind, ROWID_NAMES};
+use super::change::set_target;
+use super::expr::{bind, Bound, ROWID_NAMES};
 use super::insert::Conflict;
 use super::table::Table;
 use crate::error::{Error, Result};
@@ -69,27 +70,85 @@ fn target_key(table: &Table, names: &[String], target_where: Option<&Expr>) -> R
     }
 }
 
-/// The keys of the clauses `upserts` of an INSERT into `table`, in order.
-/// Errors: a column that the table does not have; a target that matches no
-/// key; a `DO UPDATE` clause (unsupported until #281).
-pub(super) fn upsert_keys(table: &Table, upserts: &[Upsert]) -> Result<Vec<UpsertKey>> {
+/// What one `ON CONFLICT` clause does with the row that conflicts.
+pub(super) enum Action {
+    Nothing,
+    /// `DO UPDATE`: the target of each `SET` (a column, or `None` for the
+    /// rowid) with its expression, and the `WHERE`. The expressions are
+    /// bound to the table and then the excluded row.
+    Update {
+        sets: Vec<(Option<usize>, Bound)>,
+        where_clause: Option<Bound>,
+    },
+}
+
+/// One `ON CONFLICT` clause: its key and its action.
+pub(super) struct UpsertClause {
+    pub(super) key: UpsertKey,
+    pub(super) action: Action,
+}
+
+/// The clauses `upserts` of an INSERT into `table`, in order. As in SQLite,
+/// the targets of all clauses come first (a column that the table does not
+/// have, a target that matches no key), then for each `DO UPDATE` clause
+/// each assignment in order (its expression, then its name), then its
+/// `WHERE`.
+pub(super) fn upsert_clauses(table: &Table, upserts: &[Upsert]) -> Result<Vec<UpsertClause>> {
     let mut keys = Vec::with_capacity(upserts.len());
     for upsert in upserts {
         keys.push(match &upsert.target {
             None => UpsertKey::Any,
             Some(names) => target_key(table, names, upsert.target_where.as_ref())?,
         });
-        if let UpsertAction::Update { .. } = upsert.action {
-            return Err(Error::Unsupported("ON CONFLICT DO UPDATE".into()));
-        }
     }
-    Ok(keys)
+    // `excluded.<column>` is the new row; a plain name is the row in the table.
+    let excluded = Table {
+        name: "excluded".into(),
+        excluded: true,
+        ..table.clone()
+    };
+    let tables = [table.clone(), excluded];
+    let mut clauses = Vec::with_capacity(upserts.len());
+    for (upsert, key) in upserts.iter().zip(keys) {
+        let action = match &upsert.action {
+            UpsertAction::Nothing => Action::Nothing,
+            UpsertAction::Update {
+                assignments,
+                where_clause,
+            } => {
+                let mut sets = Vec::with_capacity(assignments.len());
+                for (name, expr) in assignments {
+                    let bound = bind(expr, &tables)?;
+                    sets.push((set_target(table, name)?, bound));
+                }
+                let where_clause = match where_clause {
+                    Some(expr) => Some(bind(expr, &tables)?),
+                    None => None,
+                };
+                Action::Update { sets, where_clause }
+            }
+        };
+        clauses.push(UpsertClause { key, action });
+    }
+    Ok(clauses)
 }
 
-/// Whether one of the clauses skips a row whose conflicts are `found`.
-pub(super) fn skips(keys: &[UpsertKey], found: &[Conflict]) -> bool {
-    keys.iter().any(|key| match key {
-        UpsertKey::Any => !found.is_empty(),
-        UpsertKey::Key(key) => found.iter().any(|conflict| conflict.1 == *key),
+/// The clause that takes a row whose conflicts are `found`, and the rowid
+/// of the row that it acts on: the first clause with a target whose key is
+/// the key of a conflict, else a clause without a target with the first
+/// conflict, else `None`.
+pub(super) fn choose(clauses: &[UpsertClause], found: &[Conflict]) -> Option<(usize, i64)> {
+    let keyed = clauses.iter().enumerate().find_map(|(index, clause)| {
+        let UpsertKey::Key(key) = &clause.key else {
+            return None;
+        };
+        let conflict = found.iter().find(|conflict| conflict.1 == *key)?;
+        Some((index, conflict.0))
+    });
+    keyed.or_else(|| {
+        let index = clauses
+            .iter()
+            .position(|clause| clause.key == UpsertKey::Any)?;
+        Some((index, found.first()?.0))
     })
 }

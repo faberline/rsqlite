@@ -1,6 +1,8 @@
 //! `INSERT`: new rows in one table.
 
+use super::change::replace_row;
 use super::compare::{apply_affinity, truth};
+use super::expr::Bound;
 use super::expr::{bind, eval, Row, ROWID_NAMES};
 use super::index::unique_failed;
 use super::keys::{delete_keys, find_unique_conflicts, insert_keys};
@@ -8,12 +10,12 @@ use super::returning::returning_rows;
 use super::select::{run_select, QueryResult};
 use super::table::Table;
 use super::trigger::{check_triggers, fire_triggers, row_triggers, Change};
-use super::upsert::{skips, upsert_keys, UpsertKey};
+use super::upsert::{choose, upsert_clauses, Action, UpsertClause};
 use crate::btree::{delete_row, insert_row, max_rowid, TableCursor};
 use crate::error::{Error, Result};
 use crate::format::{decode_record, encode_record};
 use crate::schema::{read_schema, ObjectKind};
-use crate::sql::{Affinity, ConflictAction, Insert, InsertSource, TriggerTime};
+use crate::sql::{Affinity, ConflictAction, Insert, InsertSource, TriggerTime, UpsertAction};
 use crate::storage::{OnError, Pager};
 use crate::value::Value;
 
@@ -112,11 +114,12 @@ pub(crate) fn run_insert_in(
     let table = Table::find_for_change(&entries, &insert.table)?;
     table.check_writable()?;
     let targets = targets(&table, insert)?;
-    let keys = upsert_keys(&table, &insert.upserts)?;
+    let clauses = upsert_clauses(&table, &insert.upserts)?;
     // A bad `RETURNING` list fails before the first row is written.
     if let Some(items) = &insert.returning {
         returning_rows(&table, items, &[])?;
     }
+    refuse_update_triggers(&entries, &table, insert, running)?;
     let change = Change::Insert;
     let before = row_triggers(
         &entries,
@@ -178,14 +181,18 @@ pub(crate) fn run_insert_in(
             let new = Some((new_rowid, new.as_slice()));
             fire_triggers(pager, &table, &before, None, new, insert.conflict, running)?;
         }
-        if let Written::Row(rowid, values) =
-            insert_values(pager, &table, insert.conflict, rowid, values, &keys)?
-        {
-            if !after.is_empty() {
-                let new = Some((rowid, values.as_slice()));
-                fire_triggers(pager, &table, &after, None, new, insert.conflict, running)?;
+        match insert_values(pager, &table, insert.conflict, rowid, values, &clauses)? {
+            Written::Row(rowid, values) => {
+                if !after.is_empty() {
+                    let new = Some((rowid, values.as_slice()));
+                    fire_triggers(pager, &table, &after, None, new, insert.conflict, running)?;
+                }
+                written.push((rowid, values));
             }
-            written.push((rowid, values));
+            // `DO UPDATE` changed a row: it is in `RETURNING`, and no
+            // `INSERT` trigger runs after it.
+            Written::Updated(rowid, values) => written.push((rowid, values)),
+            Written::Skipped => {}
         }
     }
     match &insert.returning {
@@ -194,11 +201,41 @@ pub(crate) fn run_insert_in(
     }
 }
 
+/// `UPDATE` triggers that a `DO UPDATE` clause of `insert` would fire are
+/// not supported yet (#299).
+fn refuse_update_triggers(
+    entries: &[crate::schema::SchemaEntry],
+    table: &Table,
+    insert: &Insert,
+    running: &[String],
+) -> Result<()> {
+    let mut set = Vec::new();
+    let mut updates = false;
+    for upsert in &insert.upserts {
+        if let UpsertAction::Update { assignments, .. } = &upsert.action {
+            updates = true;
+            set.extend(assignments.iter().map(|(name, _)| name.clone()));
+        }
+    }
+    if !updates {
+        return Ok(());
+    }
+    for time in [TriggerTime::Before, TriggerTime::After] {
+        if !row_triggers(entries, &table.name, time, Change::Update, &set, running)?.is_empty() {
+            let message = "UPDATE triggers with ON CONFLICT DO UPDATE (#299)";
+            return Err(Error::Unsupported(message.into()));
+        }
+    }
+    Ok(())
+}
+
 /// What `insert_values` did with a row.
 #[derive(Debug, PartialEq)]
 enum Written {
     /// The row is in the table: its rowid and its stored values.
     Row(i64, Vec<Value>),
+    /// `DO UPDATE` changed the row of a conflict: its rowid and its new values.
+    Updated(i64, Vec<Value>),
     /// The row was skipped (`OR IGNORE`).
     Skipped,
 }
@@ -348,31 +385,17 @@ fn new_values(
 /// Write one new row from `new_values`. With the `OR` clause `conflict` of
 /// the statement (or none), a conflicting row is replaced, skipped or
 /// reported as an error; the checks all run before the first write. A
-/// conflict on a key of `keys` (the `ON CONFLICT` clauses) skips the row.
+/// conflict on the key of a clause of `clauses` (the `ON CONFLICT` clauses)
+/// skips the row (`DO NOTHING`) or changes the row of the conflict
+/// (`DO UPDATE`).
 fn insert_values(
     pager: &mut Pager,
     table: &Table,
     conflict: Option<ConflictAction>,
     rowid: Option<i64>,
     values: Vec<Value>,
-    keys: &[UpsertKey],
+    clauses: &[UpsertClause],
 ) -> Result<Written> {
-    let mut record = values;
-    for (index, column) in table.columns.iter().enumerate() {
-        let is_alias = table.rowid_alias == Some(index);
-        if record[index] == Value::Null && column.not_null && !is_alias {
-            let action = action_for(conflict, column.not_null_conflict);
-            match action {
-                ConflictAction::Ignore => return Ok(Written::Skipped),
-                ConflictAction::Replace => record[index] = column.default_value()?,
-                _ => {}
-            }
-            if record[index] == Value::Null {
-                let message = format!("NOT NULL constraint failed: {}.{}", table.name, column.name);
-                return Err(fail(pager, action, Error::Sql(message)));
-            }
-        }
-    }
     let seq_before = if table.autoincrement {
         sequence(pager, &table.name)?
     } else {
@@ -399,6 +422,40 @@ fn insert_values(
             Some(max) => max + 1,
         },
     };
+    let written = place_row(pager, table, conflict, rowid, values, clauses)?;
+    // As in SQLite, a row that got a rowid moves the sequence, also when
+    // an `ON CONFLICT` clause or `OR IGNORE` skips it.
+    if table.autoincrement && rowid > seq_before {
+        set_sequence(pager, &table.name, rowid)?;
+    }
+    Ok(written)
+}
+
+/// Check the new row `record` of rowid `rowid` and write it, or let an
+/// `ON CONFLICT` clause of `clauses` take it.
+fn place_row(
+    pager: &mut Pager,
+    table: &Table,
+    conflict: Option<ConflictAction>,
+    rowid: i64,
+    mut record: Vec<Value>,
+    clauses: &[UpsertClause],
+) -> Result<Written> {
+    for (index, column) in table.columns.iter().enumerate() {
+        let is_alias = table.rowid_alias == Some(index);
+        if record[index] == Value::Null && column.not_null && !is_alias {
+            let action = action_for(conflict, column.not_null_conflict);
+            match action {
+                ConflictAction::Ignore => return Ok(Written::Skipped),
+                ConflictAction::Replace => record[index] = column.default_value()?,
+                _ => {}
+            }
+            if record[index] == Value::Null {
+                let message = format!("NOT NULL constraint failed: {}.{}", table.name, column.name);
+                return Err(fail(pager, action, Error::Sql(message)));
+            }
+        }
+    }
     // The alias column holds the rowid in the row that the checks and the keys see.
     let mut row = record.clone();
     if let Some(alias) = table.rowid_alias {
@@ -413,10 +470,20 @@ fn insert_values(
         return Err(fail(pager, action, error));
     }
     let found = conflicts(pager, table, rowid, &row, None)?;
-    // An `ON CONFLICT ... DO NOTHING` clause skips the row before `REPLACE`
-    // deletes any other row.
-    if skips(keys, &found) {
-        return Ok(Written::Skipped);
+    // An `ON CONFLICT` clause takes the row before `REPLACE` deletes any
+    // other row.
+    if let Some((index, target)) = choose(clauses, &found) {
+        return match &clauses[index].action {
+            Action::Nothing => Ok(Written::Skipped),
+            Action::Update { sets, where_clause } => update_row(
+                pager,
+                table,
+                target,
+                (rowid, &row),
+                sets,
+                where_clause.as_ref(),
+            ),
+        };
     }
     if !resolve_conflicts(pager, table, conflict, &found)? {
         return Ok(Written::Skipped);
@@ -427,14 +494,57 @@ fn insert_values(
     if !table.indexes.is_empty() {
         insert_keys(pager, table, &row, rowid)?;
     }
-    if table.autoincrement && rowid > seq_before {
-        set_sequence(pager, &table.name, rowid)?;
-    }
     let mut stored = record;
     if let Some(alias) = table.rowid_alias {
         stored[alias] = Value::Integer(rowid);
     }
     Ok(Written::Row(rowid, stored))
+}
+
+/// `DO UPDATE` on the row `target` for the new row `excluded` (its rowid and
+/// its values): the `SET` list `sets` when `where_clause` is true. Each error is
+/// ABORT, whatever the `OR` clause and the `ON CONFLICT` of the columns.
+fn update_row(
+    pager: &mut Pager,
+    table: &Table,
+    target: i64,
+    excluded: (i64, &[Value]),
+    sets: &[(Option<usize>, Bound)],
+    where_clause: Option<&Bound>,
+) -> Result<Written> {
+    // The conflict proves that the row is there.
+    let old = stored_row(pager, table, target)?.unwrap_or_default();
+    let values: Vec<Value> = old.iter().chain(excluded.1).cloned().collect();
+    let rowids = [Some(target), Some(excluded.0)];
+    let row = Row {
+        rowids: &rowids,
+        values: &values,
+        inner: None,
+    };
+    if let Some(filter) = where_clause {
+        if truth(&eval(filter, &row)?) != Some(true) {
+            return Ok(Written::Skipped);
+        }
+    }
+    let mut new = old.clone();
+    let mut new_rowid = Value::Integer(target);
+    for (column, expr) in sets {
+        match column {
+            Some(index) => {
+                new[*index] = apply_affinity(eval(expr, &row)?, table.columns[*index].affinity)
+            }
+            None => new_rowid = apply_affinity(eval(expr, &row)?, Affinity::Integer),
+        }
+    }
+    let Value::Integer(new_rowid) = new_rowid else {
+        return Err(Error::Sql("datatype mismatch".to_string()));
+    };
+    let assigned: Vec<usize> = sets.iter().filter_map(|(column, _)| *column).collect();
+    let abort = Some(ConflictAction::Abort);
+    let new = (new_rowid, new);
+    // With ABORT, `replace_row` writes the row or gives an error.
+    let written = replace_row(pager, table, target, &old, new, &assigned, abort)?;
+    Ok(written.map_or(Written::Skipped, |row| Written::Updated(new_rowid, row)))
 }
 
 /// The root page of `sqlite_sequence`, and its rows: (rowid, values).

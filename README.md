@@ -330,6 +330,14 @@ A statement text can have more than one statement, with `;` between them.
   usual error or action. `NOT NULL` and `CHECK` errors stay errors. As in
   SQLite, `INSERT INTO t SELECT ... FROM s ON CONFLICT ...` is a syntax error:
   write `... FROM s WHERE true ON CONFLICT ...`.
+- `INSERT ... ON CONFLICT [(<columns>) [WHERE ...]] DO UPDATE SET ... [WHERE ...]`.
+  The row that conflicts is changed by the `SET` list when the `WHERE` is true.
+  In `SET` and `WHERE`, a plain or table-qualified name is the row in the table,
+  and `excluded.<column>` is the new row. As in SQLite, the first clause whose
+  target conflicts takes the row, then a clause without a target; each error of
+  this change is `ABORT`, whatever the `OR` clause and the `ON CONFLICT` of the
+  columns; `BEFORE INSERT` triggers fire for the row and `AFTER INSERT` triggers
+  do not; `RETURNING` gives the changed rows.
 - `BEGIN`, `COMMIT`, `END` and `ROLLBACK`. Without `BEGIN`, each statement is
   one transaction. A statement that gives an error in a transaction changes
   nothing, and the earlier statements of the transaction stay.
@@ -372,7 +380,8 @@ for each line. The number is the issue that adds the feature.
   an aggregate of an outer query in a subquery, and an outer result column
   alias in a subquery ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - `RAISE` and `INSTEAD OF` triggers ([#271](https://github.com/faberline/rsqlite/issues/271)).
-- `INSERT ... ON CONFLICT ... DO UPDATE` ([#281](https://github.com/faberline/rsqlite/issues/281)).
+- `UPDATE` triggers on a table that `INSERT ... ON CONFLICT ... DO UPDATE` writes
+  ([#299](https://github.com/faberline/rsqlite/issues/299)).
 - No issue yet: `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TEMP TRIGGER` and a trigger on a temp table,
   `CREATE VIRTUAL TABLE`, `NATURAL` joins,

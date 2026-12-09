@@ -84,6 +84,9 @@ pub(crate) struct Table {
     /// The error that a change to the table gives. `None` for a table that
     /// rsqlite can change.
     pub(crate) write_error: Option<Error>,
+    /// True for the excluded row of an upsert: the new row of
+    /// `ON CONFLICT ... DO UPDATE`.
+    pub(crate) excluded: bool,
 }
 
 fn unsupported(feature: &str) -> Error {
@@ -155,6 +158,7 @@ fn schema_table(name: &str) -> Table {
         checks: Vec::new(),
         rowid_conflict: None,
         write_error: Some(Error::Sql(format!("table {name} may not be modified"))),
+        excluded: false,
     }
 }
 
@@ -205,6 +209,7 @@ impl Table {
             write_error: Some(Error::Sql(format!(
                 "cannot modify {name} because it is a view"
             ))),
+            excluded: false,
         }
     }
 
@@ -261,6 +266,7 @@ impl Table {
             checks: create.checks.clone(),
             rowid_conflict: create.rowid_conflict,
             write_error: None,
+            excluded: false,
         };
         // rsqlite fires only triggers that it can parse, and it changes
         // an index only when it can read the index's columns from its SQL text.

@@ -154,14 +154,10 @@ pub(crate) fn run_update_in(
     // The target of each assignment: a column, or `None` for the rowid.
     let mut sets = Vec::new();
     for (name, expr) in &update.assignments {
-        let target = match table.column_index(name) {
-            Some(index) if table.rowid_alias == Some(index) => None,
-            Some(index) => Some(index),
-            None if ROWID_NAMES.iter().any(|r| name.eq_ignore_ascii_case(r)) => None,
-            None => return Err(Error::Sql(format!("no such column: {name}"))),
-        };
+        let target = set_target(&table, name)?;
         sets.push((target, bind(expr, std::slice::from_ref(&table))?));
     }
+    let assigned: Vec<usize> = sets.iter().filter_map(|(target, _)| *target).collect();
     let set: Vec<String> = update
         .assignments
         .iter()
@@ -254,68 +250,20 @@ pub(crate) fn run_update_in(
             }
             Some(current)
         };
-        // All checks of this row run before its first write.
-        let mut skip = false;
-        for index in sets.iter().filter_map(|(target, _)| *target) {
-            let column = &table.columns[index];
-            if new[index] == Value::Null && column.not_null {
-                let action = action_for(update.conflict, column.not_null_conflict);
-                if action == ConflictAction::Replace {
-                    new[index] = column.default_value()?;
-                }
-                if new[index] == Value::Null {
-                    if action == ConflictAction::Ignore {
-                        skip = true;
-                        break;
-                    }
-                    let message =
-                        format!("NOT NULL constraint failed: {}.{}", table.name, column.name);
-                    return Err(fail(pager, action, Error::Sql(message)));
-                }
-            }
-        }
-        if skip {
+        let stored = stored.as_deref().unwrap_or(&old);
+        let new = (new_rowid, new);
+        let Some(index_row) = replace_row(
+            pager,
+            &table,
+            rowid,
+            stored,
+            new,
+            &assigned,
+            update.conflict,
+        )?
+        else {
             continue;
-        }
-        // The keys and the checks use the new row with its rowid in the alias column.
-        let mut index_row = new.clone();
-        if let Some(alias) = table.rowid_alias {
-            index_row[alias] = Value::Integer(new_rowid);
-        }
-        if let Err(error) = check_constraints(&table, new_rowid, &index_row) {
-            // A CHECK has no action of its own: its action is the OR clause or ABORT.
-            if update.conflict == Some(ConflictAction::Ignore) {
-                continue;
-            }
-            let action = update.conflict.unwrap_or(ConflictAction::Abort);
-            return Err(fail(pager, action, error));
-        }
-        // The rows that the new row conflicts with. The changed row itself is not one.
-        let found = conflicts(pager, &table, new_rowid, &index_row, Some(rowid))?;
-        if !resolve_conflicts(pager, &table, update.conflict, &found)? {
-            continue;
-        }
-        // The old keys go first: an update that keeps a unique value must not
-        // find its own old key.
-        delete_keys(pager, &table, stored.as_deref().unwrap_or(&old), rowid)?;
-        // The record has NULL in the place of the column that is the rowid.
-        if let Some(alias) = table.rowid_alias {
-            new[alias] = Value::Null;
-        }
-        let record = encode_record(&new);
-        if new_rowid == rowid {
-            delete_row(pager, table.root_page, rowid)?;
-            insert_row(pager, table.root_page, rowid, &record)?;
-        } else {
-            // The conflict check above found no row of the new rowid.
-            let inserted = insert_row(pager, table.root_page, new_rowid, &record)?;
-            debug_assert!(
-                inserted,
-                "the conflict check found no row of rowid {new_rowid}"
-            );
-            delete_row(pager, table.root_page, rowid)?;
-        }
-        insert_keys(pager, &table, &index_row, new_rowid)?;
+        };
         if !after.is_empty() {
             // OLD is the row from before the BEFORE triggers, as in SQLite.
             let old = Some((rowid, old.as_slice()));
@@ -328,4 +276,90 @@ pub(crate) fn run_update_in(
         Some(items) => Ok(Some(returning_rows(&table, items, &written)?)),
         None => Ok(None),
     }
+}
+
+/// The target of `SET name = ...` in `table`: a column, or `None` for the
+/// rowid.
+pub(super) fn set_target(table: &Table, name: &str) -> Result<Option<usize>> {
+    match table.column_index(name) {
+        Some(index) if table.rowid_alias == Some(index) => Ok(None),
+        Some(index) => Ok(Some(index)),
+        None if ROWID_NAMES.iter().any(|r| name.eq_ignore_ascii_case(r)) => Ok(None),
+        None => Err(Error::Sql(format!("no such column: {name}"))),
+    }
+}
+
+/// Check the new row of a changed row and write it, as `UPDATE` does.
+/// `rowid` is the row to change, `stored` its values in the table now (the
+/// keys to delete), `new` the new rowid and values, `assigned` the columns
+/// that `SET` names (for the NOT NULL check), `conflict` the action of the
+/// statement. Returns the new row with the rowid in the alias column, or
+/// `None` when `OR IGNORE` skips the row.
+pub(super) fn replace_row(
+    pager: &mut Pager,
+    table: &Table,
+    rowid: i64,
+    stored: &[Value],
+    new: (i64, Vec<Value>),
+    assigned: &[usize],
+    conflict: Option<ConflictAction>,
+) -> Result<Option<Vec<Value>>> {
+    let (new_rowid, mut new) = new;
+    // All checks of this row run before its first write.
+    for &index in assigned {
+        let column = &table.columns[index];
+        if new[index] == Value::Null && column.not_null {
+            let action = action_for(conflict, column.not_null_conflict);
+            if action == ConflictAction::Replace {
+                new[index] = column.default_value()?;
+            }
+            if new[index] == Value::Null {
+                if action == ConflictAction::Ignore {
+                    return Ok(None);
+                }
+                let message = format!("NOT NULL constraint failed: {}.{}", table.name, column.name);
+                return Err(fail(pager, action, Error::Sql(message)));
+            }
+        }
+    }
+    // The keys and the checks use the new row with its rowid in the alias column.
+    let mut index_row = new.clone();
+    if let Some(alias) = table.rowid_alias {
+        index_row[alias] = Value::Integer(new_rowid);
+    }
+    if let Err(error) = check_constraints(table, new_rowid, &index_row) {
+        // A CHECK has no action of its own: its action is the OR clause or ABORT.
+        if conflict == Some(ConflictAction::Ignore) {
+            return Ok(None);
+        }
+        let action = conflict.unwrap_or(ConflictAction::Abort);
+        return Err(fail(pager, action, error));
+    }
+    // The rows that the new row conflicts with. The changed row itself is not one.
+    let found = conflicts(pager, table, new_rowid, &index_row, Some(rowid))?;
+    if !resolve_conflicts(pager, table, conflict, &found)? {
+        return Ok(None);
+    }
+    // The old keys go first: an update that keeps a unique value must not
+    // find its own old key.
+    delete_keys(pager, table, stored, rowid)?;
+    // The record has NULL in the place of the column that is the rowid.
+    if let Some(alias) = table.rowid_alias {
+        new[alias] = Value::Null;
+    }
+    let record = encode_record(&new);
+    if new_rowid == rowid {
+        delete_row(pager, table.root_page, rowid)?;
+        insert_row(pager, table.root_page, rowid, &record)?;
+    } else {
+        // The conflict check above found no row of the new rowid.
+        let inserted = insert_row(pager, table.root_page, new_rowid, &record)?;
+        debug_assert!(
+            inserted,
+            "the conflict check found no row of rowid {new_rowid}"
+        );
+        delete_row(pager, table.root_page, rowid)?;
+    }
+    insert_keys(pager, table, &index_row, new_rowid)?;
+    Ok(Some(index_row))
 }
