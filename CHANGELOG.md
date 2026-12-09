@@ -16,6 +16,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `ON CONFLICT <action>` in `CREATE TABLE`, after `PRIMARY KEY`, `UNIQUE` and
   `NOT NULL`, used by `INSERT` and `UPDATE` with no `OR` clause
   ([#274](https://github.com/faberline/rsqlite/issues/274)).
+- `INSERT ... ON CONFLICT ... DO NOTHING` (upsert), with one or more clauses
+  ([#280](https://github.com/faberline/rsqlite/issues/280)).
 - `CREATE TRIGGER` and `DROP TRIGGER`: a trigger is stored in the schema
   ([#276](https://github.com/faberline/rsqlite/issues/276)).
 - `AFTER` triggers fire for each changed row, with `WHEN`, `NEW` and `OLD`
