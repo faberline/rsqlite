@@ -244,10 +244,12 @@ A statement text can have more than one statement, with `;` between them.
   wrote before the error. `ROLLBACK` rolls back the whole transaction. With
   `REPLACE`, a `NOT NULL` column takes its default, and a failed `CHECK` is an
   error. rsqlite has no triggers, so `REPLACE` never runs one.
-- `INSERT ... RETURNING` with a list of expressions, `*` and `AS` aliases. The statement gives
-  the written rows like a `SELECT`, with the values as stored (the rowid, the defaults and the
-  affinity applied), in the order of the rows. `OR IGNORE` gives no row for a skipped row. A
-  statement that fails gives no rows and changes nothing.
+- `INSERT ... RETURNING`, `UPDATE ... RETURNING` and `DELETE ... RETURNING` with a list of
+  expressions, `*` and `AS` aliases. `INSERT` and `UPDATE` give the new values of each written
+  row like a `SELECT`, with the values as stored (the rowid, the defaults and the affinity
+  applied). `DELETE` gives the old values of each deleted row. The rows come in the order that
+  the statement changes them. `OR IGNORE` gives no row for a skipped row. A statement that
+  fails gives no rows and changes nothing.
 - `INTEGER PRIMARY KEY AUTOINCREMENT`, and the table `sqlite_sequence(name,seq)`
   that the first such table makes. A new rowid is `max(largest rowid, seq) + 1`.
   `seq` is kept for each AUTOINCREMENT table: a rowid that is larger than `seq`
@@ -336,7 +338,6 @@ for each line. The number is the issue that adds the feature.
 - `WITH` before `INSERT`, `UPDATE` or `DELETE`, `CREATE TABLE ... AS SELECT`,
   an aggregate of an outer query in a subquery, and an outer result column
   alias in a subquery ([#35](https://github.com/faberline/rsqlite/issues/35)).
-- `UPDATE ... RETURNING` and `DELETE ... RETURNING` ([#283](https://github.com/faberline/rsqlite/issues/283)).
 - No issue yet: `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER`,
   `CREATE VIRTUAL TABLE`, `NATURAL` joins,
@@ -429,7 +430,7 @@ These are the differences in the features that `rsqlite` has.
 - **The largest rowid.** When the rowid 9223372036854775807 is in use, an
   `INSERT` without a rowid gives the error "unsupported". The reference
   version tries other rowids.
-- **`RETURNING`** works on `INSERT`. A subquery in the list gives the error
+- **`RETURNING`** works on `INSERT`, `UPDATE` and `DELETE`. A subquery in the list gives the error
   "unsupported"; the reference version runs it.
 - **`rowid` of a subquery in `FROM`.** A subquery in `FROM` has the row numbers
   `1, 2, ...` as `rowid`. The reference version gives the error "no such

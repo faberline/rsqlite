@@ -1,4 +1,5 @@
-//! `INSERT ... RETURNING`, compared with the reference program. Each test has
+//! `INSERT ... RETURNING`, `UPDATE ... RETURNING` and `DELETE ... RETURNING`,
+//! compared with the reference program. Each test has
 //! two files that get the same statements (see `write::Twins`); the rows and
 //! the column names of rsqlite must be those of the reference program.
 
@@ -181,20 +182,6 @@ fn insert_returning_in_a_transaction() {
 }
 
 #[test]
-fn update_and_delete_returning_are_unsupported() {
-    let twins = Twins::new("returning-unsupported", SETUP);
-    for sql in [
-        "UPDATE t SET a = 1 RETURNING a",
-        "DELETE FROM t RETURNING a",
-    ] {
-        let message = rsqlite_rows(&twins.ours, sql).unwrap_err();
-        assert!(message.starts_with("unsupported"), "{sql}: {message}");
-    }
-    let rows = reference::query(&twins.ours, "SELECT count(*), sum(a) FROM t").unwrap();
-    assert_eq!(rows, vec![vec![Val::Int(1), Val::Int(10)]]);
-}
-
-#[test]
 fn integrity_check_after_returning() {
     // 100 rows of about 60 bytes, so that the rows of `big` span more than one page.
     let rows: Vec<String> = (0..100)
@@ -208,5 +195,149 @@ fn integrity_check_after_returning() {
     let twins = Twins::new("returning-integrity", &setup);
     let sql = "INSERT INTO big(n) SELECT n FROM src RETURNING id";
     assert_eq!(same_rows(&twins, sql).len(), 100);
+    twins.compare(&["big", "src"]);
+}
+
+/// `SETUP` and two more rows: `a` is 10, 20 and 30.
+const THREE_ROWS: &str =
+    "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER UNIQUE, b TEXT DEFAULT 'd', c REAL); \
+    INSERT INTO t VALUES (1, 10, 'x', 1.5), (2, 20, 'y', 2.5), (3, 30, 'z', 3.5);";
+
+#[test]
+fn update_gives_the_new_values() {
+    let twins = Twins::new("returning-update", THREE_ROWS);
+    let sql = "UPDATE t SET a = a + 1 RETURNING a, rowid";
+    assert_eq!(same_rows(&twins, sql).len(), 3);
+    twins.compare(&["t"]);
+}
+
+#[test]
+fn update_with_the_rowid_alias() {
+    let twins = Twins::new("returning-update-alias", THREE_ROWS);
+    let sql = "UPDATE t SET id = id + 10 RETURNING id, a";
+    assert_eq!(
+        same_rows(&twins, sql),
+        vec![
+            vec![Val::Int(11), Val::Int(10)],
+            vec![Val::Int(12), Val::Int(20)],
+            vec![Val::Int(13), Val::Int(30)],
+        ]
+    );
+    twins.compare(&["t"]);
+}
+
+#[test]
+fn update_with_no_matching_row() {
+    let twins = Twins::new("returning-update-none", SETUP);
+    let sql = "UPDATE t SET a = 0 WHERE id = 999 RETURNING a, b";
+    assert!(same_rows(&twins, sql).is_empty());
+    let columns = Database::open(&twins.ours)
+        .unwrap()
+        .query(sql)
+        .unwrap()
+        .columns;
+    assert_eq!(columns, ["a", "b"]);
+    twins.compare(&["t"]);
+}
+
+#[test]
+fn delete_gives_the_old_values() {
+    let twins = Twins::new("returning-delete", THREE_ROWS);
+    let sql = "DELETE FROM t WHERE id > 1 RETURNING *";
+    assert_eq!(same_rows(&twins, sql).len(), 2);
+    twins.compare(&["t"]);
+}
+
+#[test]
+fn delete_without_where() {
+    let twins = Twins::new("returning-delete-all", THREE_ROWS);
+    let sql = "DELETE FROM t RETURNING id, a";
+    assert_eq!(same_rows(&twins, sql).len(), 3);
+    twins.compare(&["t"]);
+}
+
+#[test]
+fn update_failing_on_a_unique_index_changes_nothing() {
+    let twins = Twins::new("returning-update-fail", THREE_ROWS);
+    // The first row becomes 11, so the third row breaks `UNIQUE (a)`.
+    let sql = "UPDATE t SET a = CASE id WHEN 3 THEN 11 ELSE a + 1 END RETURNING a";
+    same_error(&twins.ours, sql);
+    twins.compare(&["t"]);
+    let rows = reference::query(&twins.ours, "SELECT sum(a) FROM t").unwrap();
+    assert_eq!(rows, vec![vec![Val::Int(60)]]);
+}
+
+#[test]
+fn update_or_ignore_gives_no_row_for_a_skipped_row() {
+    let twins = Twins::new("returning-update-ignore", THREE_ROWS);
+    let sql = "UPDATE OR IGNORE t SET a = 20 RETURNING id";
+    assert_eq!(same_rows(&twins, sql).len(), 1);
+    twins.compare(&["t"]);
+}
+
+#[test]
+fn update_and_delete_column_names() {
+    for list in ["a", "a + 1", "a AS z", "t.a", "*"] {
+        for statement in ["UPDATE t SET b = 'k'", "DELETE FROM t"] {
+            let sql = format!("{statement} RETURNING {list}");
+            same_names(&Twins::new("returning-change-names", SETUP), &sql);
+        }
+    }
+}
+
+#[test]
+fn update_and_delete_returning_errors_match_the_reference() {
+    let twins = Twins::new("returning-change-errors", SETUP);
+    for statement in ["UPDATE t SET a = 11", "DELETE FROM t"] {
+        for list in ["t.*", "count(*)", "sum(a)", "row_number() OVER ()", "nope"] {
+            same_error(&twins.ours, &format!("{statement} RETURNING {list}"));
+        }
+    }
+    twins.compare(&["t"]);
+}
+
+#[test]
+fn a_subquery_in_update_or_delete_returning_is_unsupported() {
+    let twins = Twins::new("returning-change-subquery", SETUP);
+    for sql in [
+        "UPDATE t SET a = 11 RETURNING (SELECT max(a) FROM t)",
+        "DELETE FROM t RETURNING (SELECT max(a) FROM t)",
+    ] {
+        let message = rsqlite_rows(&twins.ours, sql).unwrap_err();
+        assert!(message.starts_with("unsupported"), "{sql}: {message}");
+    }
+    let rows = reference::query(&twins.ours, "SELECT count(*), sum(a) FROM t").unwrap();
+    assert_eq!(rows, vec![vec![Val::Int(1), Val::Int(10)]]);
+}
+
+#[test]
+fn update_and_delete_returning_in_a_transaction() {
+    let twins = Twins::new("returning-change-transaction", SETUP);
+    let mut db = Database::open(&twins.ours).unwrap();
+    db.query("BEGIN").unwrap();
+    let result = db.query("UPDATE t SET a = 12 RETURNING a").unwrap();
+    assert_eq!(result.rows, vec![vec![rsqlite::Value::Integer(12)]]);
+    let result = db.query("DELETE FROM t RETURNING a").unwrap();
+    assert_eq!(result.rows, vec![vec![rsqlite::Value::Integer(12)]]);
+    db.query("ROLLBACK").unwrap();
+    twins.compare(&["t"]);
+}
+
+#[test]
+fn integrity_check_after_update_and_delete_returning() {
+    // 100 rows of about 60 bytes, so that the rows of `big` span more than one page.
+    let rows: Vec<String> = (0..100)
+        .map(|i| format!("('row {i} {}')", "x".repeat(50)))
+        .collect();
+    let setup = format!(
+        "CREATE TABLE src(n TEXT); CREATE TABLE big(id INTEGER PRIMARY KEY, n TEXT); \
+        INSERT INTO src VALUES {}; INSERT INTO big(n) SELECT n FROM src;",
+        rows.join(", ")
+    );
+    let twins = Twins::new("returning-change-integrity", &setup);
+    let sql = "UPDATE big SET n = n || 'y' RETURNING id";
+    assert_eq!(same_rows(&twins, sql).len(), 100);
+    let sql = "DELETE FROM big WHERE id % 2 = 0 RETURNING id";
+    assert_eq!(same_rows(&twins, sql).len(), 50);
     twins.compare(&["big", "src"]);
 }

@@ -14,6 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `UPDATE OR FAIL` and `UPDATE OR ROLLBACK`
   ([#273](https://github.com/faberline/rsqlite/issues/273)).
 - `INSERT ... RETURNING` ([#282](https://github.com/faberline/rsqlite/issues/282)).
+- `UPDATE ... RETURNING` and `DELETE ... RETURNING` ([#283](https://github.com/faberline/rsqlite/issues/283)).
 
 ## [0.3.0] - 2026-12-09
 

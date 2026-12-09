@@ -245,8 +245,6 @@ fn each_unsupported_statement_says_so() {
         "CREATE INDEX i ON plain(a COLLATE NOCASE)",
         "CREATE INDEX i ON plain(a+1)",
         "CREATE INDEX i ON plain(a) WHERE b IS NOT NULL",
-        "UPDATE plain SET a = 1 RETURNING a",
-        "DELETE FROM plain RETURNING a",
     ];
     let mut wrong = Vec::new();
     for sql in statements {
@@ -286,7 +284,7 @@ fn not_supported_list_matches_the_code() {
     assert!(!agents.contains("Not there yet"));
     let twins = Twins::new("mvp-not-supported-list", SETUP);
     let section = not_supported_section(readme);
-    let features: [(&str, &str); 21] = [
+    let features: [(&str, &str); 19] = [
         ("WITHOUT ROWID", "CREATE TABLE n(a) WITHOUT ROWID"),
         ("STRICT", "CREATE TABLE n(a) STRICT"),
         ("COLLATE", "CREATE TABLE n(a COLLATE NOCASE)"),
@@ -324,8 +322,6 @@ fn not_supported_list_matches_the_code() {
             "a partial index",
             "CREATE INDEX i ON plain(a) WHERE b IS NOT NULL",
         ),
-        ("UPDATE ... RETURNING", "UPDATE plain SET a = 1 RETURNING a"),
-        ("DELETE ... RETURNING", "DELETE FROM plain RETURNING a"),
     ];
     let mut wrong = Vec::new();
     for (phrase, sql) in features {
