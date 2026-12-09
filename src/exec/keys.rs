@@ -50,8 +50,8 @@ pub(super) fn insert_keys(
 
 /// The rows of the table that conflict with `row` in a `UNIQUE` index: for
 /// each unique index whose indexed values are all not NULL, the rowid of each
-/// entry with equal values, except the rowid `except`. Each rowid is listed
-/// once, with the columns of the first index that it matches.
+/// entry with equal values, except the rowid `except`. A rowid that matches
+/// two indexes is listed once for each index: each index has its own action.
 pub(super) fn find_unique_conflicts(
     pager: &mut Pager,
     table: &Table,
@@ -71,7 +71,7 @@ pub(super) fn find_unique_conflicts(
                     .iter()
                     .zip(&values)
                     .all(|(a, b)| compare_values(a, b) == Ordering::Equal);
-            if same && except != Some(rowid) && !found.iter().any(|(seen, _)| *seen == rowid) {
+            if same && except != Some(rowid) {
                 found.push((rowid, index.columns.clone()));
             }
         }

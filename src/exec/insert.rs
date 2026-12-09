@@ -178,8 +178,9 @@ pub(super) fn stored_row(
 /// The rows that a new row of `rowid` and values `row` conflicts with: the
 /// row of the same rowid, when there is one (`None` for its columns), then
 /// the rows that share a value of a `UNIQUE` index (with the index columns).
-/// Each rowid is listed once. `except` is the rowid of a row that is changed:
-/// that row is never a conflict of itself.
+/// A row that conflicts in two indexes is listed once for each index, since
+/// each index has its own action. `except` is the rowid of a row that is
+/// changed: that row is never a conflict of itself.
 pub(super) fn conflicts(
     pager: &mut Pager,
     table: &Table,
@@ -192,9 +193,7 @@ pub(super) fn conflicts(
         found.push((rowid, None));
     }
     for (other, columns) in find_unique_conflicts(pager, table, row, except)? {
-        if !found.iter().any(|(seen, _)| *seen == other) {
-            found.push((other, Some(columns)));
-        }
+        found.push((other, Some(columns)));
     }
     Ok(found)
 }
