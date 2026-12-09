@@ -6,19 +6,14 @@ use crate::error::{Error, Result};
 use crate::schema::{ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
 use crate::sql::{
     parse_statement, Affinity, Check, ColumnDefault, ConflictAction, CreateTable, Expr, Statement,
-    TriggerTime,
 };
 use crate::value::Value;
 
-/// The write limit that a trigger gives its table: `None` for an AFTER
-/// trigger that rsqlite parses. rsqlite does not fire a BEFORE trigger yet,
-/// and it cannot fire a trigger that it cannot parse.
+/// The write limit that a trigger gives its table: `None` for a trigger that
+/// rsqlite parses. rsqlite cannot fire a trigger that it cannot parse.
 fn trigger_write_limit(sql: Option<&str>) -> Option<String> {
     match sql.map(|sql| parse_statement(sql, 0)) {
-        Some(Ok(Some((Statement::CreateTrigger(create), _)))) => match create.time {
-            TriggerTime::After => None,
-            TriggerTime::Before => Some("a BEFORE trigger".to_string()),
-        },
+        Some(Ok(Some((Statement::CreateTrigger(_), _)))) => None,
         _ => Some("a trigger that rsqlite cannot read".to_string()),
     }
 }
@@ -267,7 +262,7 @@ impl Table {
             rowid_conflict: create.rowid_conflict,
             write_error: None,
         };
-        // rsqlite fires only AFTER triggers that it can parse, and it changes
+        // rsqlite fires only triggers that it can parse, and it changes
         // an index only when it can read the index's columns from its SQL text.
         let mut unreadable = false;
         let mut automatic: Vec<u32> = Vec::new();

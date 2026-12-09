@@ -237,12 +237,17 @@ fn a_trigger_does_not_fire_itself() {
 }
 
 #[test]
-fn a_before_trigger_keeps_the_table_read_only() {
-    let mut db =
-        database("CREATE TABLE t(a); CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT 1; END;");
-    let error = sql_error(&mut db, "INSERT INTO t VALUES (1)");
-    assert!(error.starts_with("unsupported"), "{error}");
-    assert!(error.contains("a BEFORE trigger"), "{error}");
+fn a_before_trigger_fires_before_the_row_is_written() {
+    let mut db = database(
+        "CREATE TABLE t(a); CREATE TABLE log(x); \
+         CREATE TRIGGER g BEFORE INSERT ON t BEGIN INSERT INTO log SELECT count(*) FROM t; END;",
+    );
+    db.query("INSERT INTO t VALUES (1)").unwrap();
+    db.query("INSERT INTO t VALUES (2)").unwrap();
+    let rows = db.query("SELECT x FROM log ORDER BY rowid").unwrap().rows;
+    assert_eq!(rows, vec![vec![Value::Integer(0)], vec![Value::Integer(1)]]);
+    let rows = db.query("SELECT a FROM t ORDER BY rowid").unwrap().rows;
+    assert_eq!(rows, vec![vec![Value::Integer(1)], vec![Value::Integer(2)]]);
 }
 
 #[test]
@@ -280,26 +285,35 @@ fn entries(trigger_sql: Option<&str>) -> Vec<crate::schema::SchemaEntry> {
 
 #[test]
 fn a_trigger_that_rsqlite_cannot_read_does_not_fire() {
-    use super::trigger::{after_triggers, Change};
+    use super::trigger::{row_triggers, Change};
+    use crate::sql::TriggerTime::{After, Before};
     for sql in [
         None,
         Some("CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT RAISE(IGNORE); END"),
     ] {
-        let found = after_triggers(&entries(sql), "t", Change::Insert, &[], &[]).unwrap();
+        let found = row_triggers(&entries(sql), "t", After, Change::Insert, &[], &[]).unwrap();
         assert!(found.is_empty(), "{sql:?}");
     }
     let sql = Some("CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END");
-    let found = after_triggers(&entries(sql), "T", Change::Insert, &[], &[]).unwrap();
+    let found = row_triggers(&entries(sql), "T", After, Change::Insert, &[], &[]).unwrap();
     assert_eq!(found.len(), 1);
-    let found = after_triggers(&entries(sql), "t", Change::Insert, &[], &["G".to_string()]);
+    let found = row_triggers(&entries(sql), "t", Before, Change::Insert, &[], &[]).unwrap();
+    assert!(found.is_empty());
+    let running = ["G".to_string()];
+    let found = row_triggers(&entries(sql), "t", After, Change::Insert, &[], &running);
     assert!(found.unwrap().is_empty());
+    let sql = Some("CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT 1; END");
+    let found = row_triggers(&entries(sql), "t", Before, Change::Insert, &[], &[]).unwrap();
+    assert_eq!(found.len(), 1);
+    let found = row_triggers(&entries(sql), "t", After, Change::Insert, &[], &[]).unwrap();
+    assert!(found.is_empty());
 }
 
 #[test]
 fn a_body_statement_that_the_parser_never_gives_is_unsupported() {
     use super::pseudo::Pseudo;
     use super::table::Table;
-    use super::trigger::{fire_after, RowTrigger};
+    use super::trigger::{fire_triggers, RowTrigger};
     use crate::sql::Statement;
     use crate::storage::{MemStorage, Pager};
     let table = Table::find(&entries(None)[..1], "t").unwrap();
@@ -318,7 +332,7 @@ fn a_body_statement_that_the_parser_never_gives_is_unsupported() {
         when: None,
         body: vec![Statement::Begin],
     };
-    let error = fire_after(&mut pager, &table, &[trigger], None, None, None, &[]).unwrap_err();
+    let error = fire_triggers(&mut pager, &table, &[trigger], None, None, None, &[]).unwrap_err();
     assert_eq!(
         error.to_string(),
         "unsupported: this statement in a trigger body"

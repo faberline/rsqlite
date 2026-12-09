@@ -7,12 +7,12 @@ use super::keys::{delete_keys, find_unique_conflicts, insert_keys};
 use super::returning::returning_rows;
 use super::select::{run_select, QueryResult};
 use super::table::Table;
-use super::trigger::{after_triggers, check_triggers, fire_after, Change};
+use super::trigger::{check_triggers, fire_triggers, row_triggers, Change};
 use crate::btree::{delete_row, insert_row, max_rowid, TableCursor};
 use crate::error::{Error, Result};
 use crate::format::{decode_record, encode_record};
 use crate::schema::{read_schema, ObjectKind};
-use crate::sql::{Affinity, ConflictAction, Insert, InsertSource};
+use crate::sql::{Affinity, ConflictAction, Insert, InsertSource, TriggerTime};
 use crate::storage::{OnError, Pager};
 use crate::value::Value;
 
@@ -115,8 +115,25 @@ pub(crate) fn run_insert_in(
     if let Some(items) = &insert.returning {
         returning_rows(&table, items, &[])?;
     }
-    let triggers = after_triggers(&entries, &table.name, Change::Insert, &[], running)?;
-    check_triggers(&table, &triggers, Change::Insert)?;
+    let change = Change::Insert;
+    let before = row_triggers(
+        &entries,
+        &table.name,
+        TriggerTime::Before,
+        change,
+        &[],
+        running,
+    )?;
+    let after = row_triggers(
+        &entries,
+        &table.name,
+        TriggerTime::After,
+        change,
+        &[],
+        running,
+    )?;
+    check_triggers(&table, &before, change)?;
+    check_triggers(&table, &after, change)?;
     let rows = match &insert.source {
         InsertSource::Values(lists) => {
             let count = lists.first().map_or(0, Vec::len);
@@ -148,20 +165,23 @@ pub(crate) fn run_insert_in(
     };
     let mut written = Vec::new();
     for row in rows {
+        let (rowid, values) = new_values(&table, &targets, row)?;
+        if !before.is_empty() {
+            // A rowid that the statement does not give is -1 in NEW, as in SQLite.
+            let new_rowid = rowid.unwrap_or(-1);
+            let mut new = values.clone();
+            if let Some(alias) = table.rowid_alias {
+                new[alias] = Value::Integer(new_rowid);
+            }
+            let new = Some((new_rowid, new.as_slice()));
+            fire_triggers(pager, &table, &before, None, new, insert.conflict, running)?;
+        }
         if let Written::Row(rowid, values) =
-            insert_values(pager, &table, &targets, insert.conflict, row)?
+            insert_values(pager, &table, insert.conflict, rowid, values)?
         {
-            if !triggers.is_empty() {
+            if !after.is_empty() {
                 let new = Some((rowid, values.as_slice()));
-                fire_after(
-                    pager,
-                    &table,
-                    &triggers,
-                    None,
-                    new,
-                    insert.conflict,
-                    running,
-                )?;
+                fire_triggers(pager, &table, &after, None, new, insert.conflict, running)?;
             }
             written.push((rowid, values));
         }
@@ -294,17 +314,15 @@ pub(super) fn resolve_conflicts(
     Ok(true)
 }
 
-/// Write one row. `row` has one value for each target, in order. With the
-/// `OR` clause `conflict` of the statement (or none), a conflicting row is
-/// replaced, skipped or reported as an error; the checks all run before the
-/// first write.
-fn insert_values(
-    pager: &mut Pager,
+/// The new row of `row` (one value for each target, in order) before the
+/// checks: each given value with the affinity of its column, the default for
+/// each other column, and the rowid that the row gives (`None` for no rowid
+/// or NULL). A rowid that is not an integer is `datatype mismatch`.
+fn new_values(
     table: &Table,
     targets: &[Target],
-    conflict: Option<ConflictAction>,
     row: Vec<Value>,
-) -> Result<Written> {
+) -> Result<(Option<i64>, Vec<Value>)> {
     let mut values: Vec<Option<Value>> = vec![None; table.columns.len()];
     let mut rowid = None;
     for (target, value) in targets.iter().zip(row) {
@@ -314,33 +332,49 @@ fn insert_values(
             Target::Rowid => rowid = Some(value),
         }
     }
-    let mut record = Vec::new();
+    let mut record = Vec::with_capacity(values.len());
     for (value, column) in values.into_iter().zip(&table.columns) {
-        let mut value = match value {
+        record.push(match value {
             Some(value) => apply_affinity(value, column.affinity),
             None => column.default_value()?,
-        };
-        let is_alias = table.rowid_alias == Some(record.len());
-        if value == Value::Null && column.not_null && !is_alias {
+        });
+    }
+    let rowid = explicit_rowid(rowid.unwrap_or(Value::Null))?;
+    Ok((rowid, record))
+}
+
+/// Write one new row from `new_values`. With the `OR` clause `conflict` of
+/// the statement (or none), a conflicting row is replaced, skipped or
+/// reported as an error; the checks all run before the first write.
+fn insert_values(
+    pager: &mut Pager,
+    table: &Table,
+    conflict: Option<ConflictAction>,
+    rowid: Option<i64>,
+    values: Vec<Value>,
+) -> Result<Written> {
+    let mut record = values;
+    for (index, column) in table.columns.iter().enumerate() {
+        let is_alias = table.rowid_alias == Some(index);
+        if record[index] == Value::Null && column.not_null && !is_alias {
             let action = action_for(conflict, column.not_null_conflict);
             match action {
                 ConflictAction::Ignore => return Ok(Written::Skipped),
-                ConflictAction::Replace => value = column.default_value()?,
+                ConflictAction::Replace => record[index] = column.default_value()?,
                 _ => {}
             }
-            if value == Value::Null {
+            if record[index] == Value::Null {
                 let message = format!("NOT NULL constraint failed: {}.{}", table.name, column.name);
                 return Err(fail(pager, action, Error::Sql(message)));
             }
         }
-        record.push(value);
     }
     let seq_before = if table.autoincrement {
         sequence(pager, &table.name)?
     } else {
         0
     };
-    let rowid = match explicit_rowid(rowid.unwrap_or(Value::Null))? {
+    let rowid = match rowid {
         Some(rowid) => rowid,
         None if table.autoincrement => {
             let largest = max_rowid(pager, table.root_page)?
