@@ -6,7 +6,7 @@
 > - On platforms other than unix, do not open the same database file from
 >   another program at the same time: there `rsqlite` does not take the file
 >   locks of SQLite. See [Known differences](#known-differences-from-sqlite-3541).
-> - Large parts of SQL are missing, for example `INSTEAD OF` triggers and `SAVEPOINT`.
+> - Large parts of SQL are missing, for example `SAVEPOINT` and `ATTACH`.
 >   See [Not supported](#not-supported).
 
 SQLite made again in Rust.
@@ -267,7 +267,9 @@ A statement text can have more than one statement, with `;` between them.
 - `CREATE VIEW [IF NOT EXISTS] name [(columns)] AS SELECT ...` and
   `DROP VIEW [IF EXISTS] name`. A `SELECT` reads a view as a table, also a view
   over a view; the view runs when it is read. `INSERT`, `UPDATE` and `DELETE`
-  of a view give the error `cannot modify <name> because it is a view`. A view
+  of a view run its `INSTEAD OF` triggers; without a matching trigger they
+  give the error `cannot modify <name> because it is a view`. `DROP VIEW`
+  removes the triggers of the view. A view
   column has the affinity of the result column of its query. The query can
   have `WITH` and can be a compound. `CREATE TEMP VIEW` is not supported.
 - `ALTER TABLE name RENAME TO new_name`: the schema rows of the table and of
@@ -305,6 +307,16 @@ A statement text can have more than one statement, with `;` between them.
   `UPDATE` or `DELETE` reads the row again: a row that a trigger deleted is
   skipped, and an `UPDATE` takes the columns that its `SET` list does not name
   from the row as it is now.
+- `INSTEAD OF INSERT`, `INSTEAD OF DELETE`, `INSTEAD OF UPDATE` and
+  `INSTEAD OF UPDATE OF` triggers on a view fire once for each row of the
+  change, with `WHEN`, `NEW.<column>` and `OLD.<column>`, and the view does not
+  change. `INSERT` gives `NEW` the values as written (a column that the list
+  does not name is NULL); `UPDATE` and `DELETE` take the rows of the view that
+  `WHERE` keeps, and `UPDATE` gives `NEW` the `SET` values with the affinity of
+  the view column. A view has no rowid: `NEW.rowid` is an error.
+  `INSERT ... ON CONFLICT` on a view gives `cannot UPSERT a view`. A body
+  statement that writes its own view does not fire the running trigger again:
+  it changes nothing.
 - `RAISE(IGNORE)` and `RAISE(ROLLBACK, <message>)`, `RAISE(ABORT, <message>)`
   and `RAISE(FAIL, <message>)` in the `WHEN` and the body of a trigger. The
   message is an expression, as text (NULL gives an empty message).
@@ -392,11 +404,10 @@ for each line. The number is the issue that adds the feature.
 - `WITH` before `INSERT`, `UPDATE` or `DELETE`, `CREATE TABLE ... AS SELECT`,
   an aggregate of an outer query in a subquery, and an outer result column
   alias in a subquery ([#35](https://github.com/faberline/rsqlite/issues/35)).
-- `INSTEAD OF` triggers ([#298](https://github.com/faberline/rsqlite/issues/298)).
 - `UPDATE` triggers on a table that `INSERT ... ON CONFLICT ... DO UPDATE` writes
   ([#299](https://github.com/faberline/rsqlite/issues/299)).
 - No issue yet: `SAVEPOINT`,
-  `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TEMP TRIGGER` and a trigger on a temp table,
+  `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `RETURNING` on a view, `CREATE TEMP TRIGGER` and a trigger on a temp table,
   `CREATE VIRTUAL TABLE`, `NATURAL` joins,
   `JOIN ... USING`, `VACUUM INTO` and `VACUUM` with a schema name.
 

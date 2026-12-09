@@ -14,6 +14,7 @@ mod expr;
 pub(crate) mod function;
 mod index;
 mod insert;
+mod instead;
 mod keys;
 mod lookup;
 mod pattern;

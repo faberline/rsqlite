@@ -29,6 +29,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `RAISE(IGNORE)`, `RAISE(ROLLBACK, ...)`, `RAISE(ABORT, ...)` and
   `RAISE(FAIL, ...)` in the `WHEN` and the body of a trigger
   ([#297](https://github.com/faberline/rsqlite/issues/297)).
+- `INSTEAD OF` triggers on views: `INSERT`, `UPDATE` and `DELETE` of a view
+  run them ([#298](https://github.com/faberline/rsqlite/issues/298)).
 - `INSERT ... RETURNING` ([#282](https://github.com/faberline/rsqlite/issues/282)).
 - `UPDATE ... RETURNING` and `DELETE ... RETURNING` ([#283](https://github.com/faberline/rsqlite/issues/283)).
 

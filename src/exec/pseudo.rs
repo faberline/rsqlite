@@ -55,7 +55,7 @@ fn value(table: &Table, qualifier: &str, name: &str, row: Option<PseudoRow>) -> 
     if let Some(index) = table.column_index(name) {
         return Ok(values[index].clone());
     }
-    if ROWID_NAMES.iter().any(|r| name.eq_ignore_ascii_case(r)) {
+    if table.has_rowid() && ROWID_NAMES.iter().any(|r| name.eq_ignore_ascii_case(r)) {
         return Ok(Value::Integer(rowid));
     }
     Err(missing())

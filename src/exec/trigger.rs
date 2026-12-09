@@ -280,12 +280,19 @@ pub(crate) fn run_create_trigger(pager: &mut Pager, create: &CreateTrigger) -> R
     if is_system(table_name) {
         return Err(Error::Sql("cannot create trigger on system table".into()));
     }
-    if table.is_none() {
-        let when = match create.time {
-            TriggerTime::Before => "BEFORE",
-            TriggerTime::After => "AFTER",
-        };
-        let message = format!("cannot create {when} trigger on view: {table_name}");
+    let refused = match (create.time, table.is_some()) {
+        (TriggerTime::Instead, true) => Some(format!(
+            "cannot create INSTEAD OF trigger on table: {table_name}"
+        )),
+        (TriggerTime::Before, false) => Some(format!(
+            "cannot create BEFORE trigger on view: {table_name}"
+        )),
+        (TriggerTime::After, false) => {
+            Some(format!("cannot create AFTER trigger on view: {table_name}"))
+        }
+        _ => None,
+    };
+    if let Some(message) = refused {
         return Err(Error::Sql(message));
     }
     let text = |text: &str| Value::Text(text.to_string());

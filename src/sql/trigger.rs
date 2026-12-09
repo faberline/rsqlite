@@ -1,7 +1,7 @@
 //! The parser of `CREATE TRIGGER` and `DROP TRIGGER`.
 //!
 //! A trigger is stored as a schema row. A part that rsqlite cannot do
-//! (`INSTEAD OF`, a schema name, a `WITH` in the body) is "unsupported".
+//! (a schema name, a `WITH` in the body) is "unsupported".
 
 use super::ast::{
     ConflictAction, CreateTrigger, DropTrigger, Insert, InsertSource, SchemaName, Statement,
@@ -38,8 +38,9 @@ impl Parser<'_> {
             TriggerTime::Before
         } else if self.keyword("AFTER") {
             TriggerTime::After
-        } else if self.at_keyword("INSTEAD") {
-            return Err(unsupported("INSTEAD OF triggers"));
+        } else if self.keyword("INSTEAD") {
+            self.expect_keyword("OF")?;
+            TriggerTime::Instead
         } else {
             // SQLite reads a missing time as BEFORE.
             TriggerTime::Before

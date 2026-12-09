@@ -23,6 +23,7 @@ mod index;
 mod index_merge;
 mod insert_conflict;
 mod insert_select;
+mod instead;
 mod join;
 mod join_outer;
 mod locks;
