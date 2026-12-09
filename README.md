@@ -6,7 +6,7 @@
 > - On platforms other than unix, do not open the same database file from
 >   another program at the same time: there `rsqlite` does not take the file
 >   locks of SQLite. See [Known differences](#known-differences-from-sqlite-3541).
-> - Large parts of SQL are missing. The main gap is that a trigger does not fire.
+> - Large parts of SQL are missing. The main gap is that a `BEFORE` trigger does not fire.
 >   See [Not supported](#not-supported).
 
 SQLite made again in Rust.
@@ -243,7 +243,8 @@ A statement text can have more than one statement, with `;` between them.
   (the default) undoes the statement. `FAIL` keeps the rows that the statement
   wrote before the error. `ROLLBACK` rolls back the whole transaction. With
   `REPLACE`, a `NOT NULL` column takes its default, and a failed `CHECK` is an
-  error. rsqlite has no triggers, so `REPLACE` never runs one.
+  error. The rows that `REPLACE` deletes do not fire `DELETE` triggers, as in
+  SQLite with `recursive_triggers` off.
 - `INSERT ... RETURNING`, `UPDATE ... RETURNING` and `DELETE ... RETURNING` with a list of
   expressions, `*` and `AS` aliases. `INSERT` and `UPDATE` give the new values of each written
   row like a `SELECT`, with the values as stored (the rowid, the defaults and the affinity
@@ -290,9 +291,15 @@ A statement text can have more than one statement, with `;` between them.
 - `CREATE TRIGGER` and `DROP TRIGGER`. rsqlite parses a trigger and writes its
   row in `sqlite_schema` in the format of SQLite. `DROP TABLE` removes the
   triggers of the table. The body can have `INSERT`, `UPDATE`, `DELETE` and
-  `SELECT` statements. A trigger does not fire yet: a change to a table that
-  has a trigger gives the error "unsupported" ([#277](https://github.com/faberline/rsqlite/issues/277)).
-  The reference program fires a trigger that rsqlite made.
+  `SELECT` statements. The reference program fires a trigger that rsqlite made.
+- `AFTER INSERT`, `AFTER DELETE`, `AFTER UPDATE` and `AFTER UPDATE OF` triggers
+  fire for each changed row, right after the row is written, with `WHEN`,
+  `NEW.<column>` and `OLD.<column>`. The newest trigger fires first. Recursive
+  triggers are off: a trigger does not fire while it runs. The `OR` clause of
+  the statement that fires a trigger wins over the `OR` clause of an `INSERT`
+  or `UPDATE` in the body. An error in the body is an error of the statement.
+  A table with a `BEFORE` trigger is read-only
+  ([#278](https://github.com/faberline/rsqlite/issues/278)).
 - `UPDATE OR REPLACE`, `IGNORE`, `ABORT`, `FAIL` and `ROLLBACK`. They act as
   the same actions of `INSERT OR ...`, for the rows that the `UPDATE`
   changes: `REPLACE` deletes the other rows that conflict on the new rowid
@@ -308,8 +315,8 @@ A statement text can have more than one statement, with `;` between them.
   `UNIQUE` and a `PRIMARY KEY` on the same columns) are an error, "conflicting
   ON CONFLICT clauses specified".
   With `REPLACE`, a `NOT NULL` column that gets `NULL` takes its default,
-  and a failed `CHECK` is an error. rsqlite has no triggers, so `REPLACE`
-  never runs one.
+  and a failed `CHECK` is an error. The rows that `REPLACE` deletes do not
+  fire `DELETE` triggers, as in SQLite with `recursive_triggers` off.
 - `BEGIN`, `COMMIT`, `END` and `ROLLBACK`. Without `BEGIN`, each statement is
   one transaction. A statement that gives an error in a transaction changes
   nothing, and the earlier statements of the transaction stay.
@@ -351,14 +358,15 @@ for each line. The number is the issue that adds the feature.
 - `WITH` before `INSERT`, `UPDATE` or `DELETE`, `CREATE TABLE ... AS SELECT`,
   an aggregate of an outer query in a subquery, and an outer result column
   alias in a subquery ([#35](https://github.com/faberline/rsqlite/issues/35)).
-- A trigger does not fire ([#277](https://github.com/faberline/rsqlite/issues/277)).
-  `INSTEAD OF` triggers ([#271](https://github.com/faberline/rsqlite/issues/271)).
+- `BEFORE` triggers ([#278](https://github.com/faberline/rsqlite/issues/278)).
+  `RAISE` and `INSTEAD OF` triggers ([#271](https://github.com/faberline/rsqlite/issues/271)).
 - No issue yet: `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TEMP TRIGGER` and a trigger on a temp table,
   `CREATE VIRTUAL TABLE`, `NATURAL` joins,
   `JOIN ... USING`, `VACUUM INTO` and `VACUUM` with a schema name.
 
-A table that has a trigger, a descending `PRIMARY KEY`
+A table that has a `BEFORE` trigger or a trigger that rsqlite cannot read
+(for example one with `RAISE`), a descending `PRIMARY KEY`
 or `UNIQUE`, or a default that is
 `CURRENT_TIME`, `CURRENT_DATE` or `CURRENT_TIMESTAMP` is read-only: `SELECT` reads it, and a change gives the
 error "unsupported". A database with auto-vacuum, a database with UTF-16 text
@@ -381,6 +389,11 @@ expression) is read-only. `SELECT` on one table uses an index for `WHERE col = l
 ## Known differences from SQLite 3.54.1
 
 These are the differences in the features that `rsqlite` has.
+
+- **Errors in a trigger body.** An error in a trigger body other than a `NEW`
+  or `OLD` name (for example a missing table) comes when the trigger fires.
+  SQLite gives it when the statement starts, also when the statement changes
+  no row.
 
 - **Locks.** On unix, `rsqlite` takes the byte-range locks of the reference
   version (`fcntl`): SHARED for a reader, RESERVED for a writer, and

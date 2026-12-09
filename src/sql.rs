@@ -33,7 +33,7 @@ pub use ast::{
     CommonTable, CompareOp, Compound, ConflictAction, CreateIndex, CreateTable, CreateTrigger,
     CreateView, Delete, DropIndex, DropTable, DropTrigger, DropView, Expr, Insert, InsertSource,
     JoinKind, OrderTerm, PatternOp, Query, ResultColumn, SchemaName, Select, SetOp, Statement,
-    SubqueryTest, TableRef, TriggerTime, Update, With,
+    SubqueryTest, TableRef, TriggerEvent, TriggerTime, Update, With,
 };
 #[cfg(test)]
 pub use ast::{ColumnDef, FromClause, Join};

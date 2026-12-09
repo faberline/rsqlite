@@ -17,6 +17,7 @@ mod keys;
 mod lookup;
 mod pattern;
 mod pragma;
+mod pseudo;
 mod recursive;
 mod returning;
 mod select;

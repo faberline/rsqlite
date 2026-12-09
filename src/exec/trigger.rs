@@ -1,15 +1,188 @@
 //! `CREATE TRIGGER` and `DROP TRIGGER`: a trigger has a row in the schema
-//! table and no pages. A trigger does not fire yet.
+//! table and no pages. AFTER triggers fire for each changed row; a BEFORE
+//! trigger does not fire yet (#278), and its table is read-only.
 
 use crate::btree::{delete_row, insert_row, max_rowid};
 use crate::error::{Error, Result};
 use crate::format::encode_record;
-use crate::schema::{read_schema, ObjectKind, SCHEMA_ROOT_PAGE};
-use crate::sql::{CreateTrigger, DropTrigger, TriggerTime};
+use crate::schema::{read_schema, ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
+use crate::sql::{
+    parse_statement, ConflictAction, CreateTrigger, DropTrigger, Expr, ResultColumn, Select,
+    Statement, TriggerEvent, TriggerTime,
+};
 use crate::storage::Pager;
 use crate::value::Value;
 
-use super::table::is_schema_table_name;
+use super::change::{run_delete_in, run_update_in};
+use super::compare::truth;
+use super::compound::run_compound;
+use super::insert::run_insert_in;
+use super::pseudo::{Pseudo, PseudoRow};
+use super::select::run_select;
+use super::table::{is_schema_table_name, Table};
+
+/// The change that fires a trigger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Change {
+    Insert,
+    Delete,
+    Update,
+}
+
+/// One AFTER trigger that fires for a change.
+#[derive(Clone, Debug)]
+pub(crate) struct RowTrigger {
+    pub(crate) name: String,
+    pub(crate) when: Option<Expr>,
+    pub(crate) body: Vec<Statement>,
+}
+
+/// The AFTER triggers of the table `table` that fire for `change`, in the
+/// order of SQLite: the largest schema rowid (the newest trigger) first.
+/// `set` has the column names of the `SET` list of an UPDATE (empty for
+/// INSERT and DELETE): a trigger `UPDATE OF <columns>` fires only when one
+/// of its columns is in `set`. A trigger whose name is in `running` is left
+/// out: it runs already, and recursive triggers are off. Names compare with
+/// the ASCII case ignored.
+pub(crate) fn after_triggers(
+    entries: &[SchemaEntry],
+    table: &str,
+    change: Change,
+    set: &[String],
+    running: &[String],
+) -> Result<Vec<RowTrigger>> {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let mut found = Vec::new();
+    for entry in entries {
+        if entry.kind != ObjectKind::Trigger || !same(&entry.table_name, table) {
+            continue;
+        }
+        if running.iter().any(|name| same(name, &entry.name)) {
+            continue;
+        }
+        // `Table::find` makes the table of any other trigger read-only, so
+        // such a trigger does not reach this place.
+        let parsed = entry.sql.as_deref().map(|sql| parse_statement(sql, 0));
+        if let Some(Ok(Some((Statement::CreateTrigger(create), _)))) = parsed {
+            if create.time == TriggerTime::After && fires(&create.event, change, set) {
+                let trigger = RowTrigger {
+                    name: entry.name.clone(),
+                    when: create.when,
+                    body: create.body,
+                };
+                found.push((entry.rowid, trigger));
+            }
+        }
+    }
+    found.sort_by_key(|(rowid, _)| std::cmp::Reverse(*rowid));
+    Ok(found.into_iter().map(|(_, trigger)| trigger).collect())
+}
+
+/// Whether a trigger of `event` fires for `change`, where `set` has the
+/// column names of the `SET` list of an UPDATE.
+fn fires(event: &TriggerEvent, change: Change, set: &[String]) -> bool {
+    match (event, change) {
+        (TriggerEvent::Insert, Change::Insert) | (TriggerEvent::Delete, Change::Delete) => true,
+        (TriggerEvent::Update(columns), Change::Update) => {
+            columns.is_empty()
+                || columns
+                    .iter()
+                    .any(|column| set.iter().any(|name| name.eq_ignore_ascii_case(column)))
+        }
+        _ => false,
+    }
+}
+
+/// Check the names of NEW and OLD in `triggers` before the first change, as
+/// SQLite does when the statement starts: rewrite `WHEN` and each body
+/// statement once with a row of NULLs.
+pub(crate) fn check_triggers(table: &Table, triggers: &[RowTrigger], change: Change) -> Result<()> {
+    let nulls = vec![Value::Null; table.columns.len()];
+    let row = Some((0, nulls.as_slice()));
+    let pseudo = Pseudo {
+        table,
+        new: if change == Change::Delete { None } else { row },
+        old: if change == Change::Insert { None } else { row },
+    };
+    for trigger in triggers {
+        if let Some(when) = &trigger.when {
+            pseudo.expr(when)?;
+        }
+        for statement in &trigger.body {
+            pseudo.statement(statement)?;
+        }
+    }
+    Ok(())
+}
+
+/// Run `triggers` for one changed row, in order. `old` and `new` are the row
+/// before and after the change (`None` for the OLD row of an INSERT and the
+/// NEW row of a DELETE). `conflict` is the `OR` clause of the statement that
+/// made the change: when it has one, it replaces the `OR` clause of each
+/// INSERT and UPDATE of the bodies. `running` has the names of the triggers
+/// that run already.
+pub(crate) fn fire_after(
+    pager: &mut Pager,
+    table: &Table,
+    triggers: &[RowTrigger],
+    old: Option<PseudoRow>,
+    new: Option<PseudoRow>,
+    conflict: Option<ConflictAction>,
+    running: &[String],
+) -> Result<()> {
+    let pseudo = Pseudo { table, new, old };
+    for trigger in triggers {
+        if let Some(when) = &trigger.when {
+            // A `SELECT` runs the condition, so it can have a subquery.
+            let select = Select {
+                columns: vec![ResultColumn::Expr {
+                    expr: pseudo.expr(when)?,
+                    alias: None,
+                    text: "when".to_string(),
+                }],
+                ..Select::default()
+            };
+            let result = run_select(pager, &select)?;
+            let fires = result
+                .rows
+                .first()
+                .and_then(|row| row.first())
+                .is_some_and(|value| truth(value) == Some(true));
+            if !fires {
+                continue;
+            }
+        }
+        let mut inner = running.to_vec();
+        inner.push(trigger.name.clone());
+        for statement in &trigger.body {
+            match pseudo.statement(statement)? {
+                Statement::Insert(mut insert) => {
+                    insert.conflict = conflict.or(insert.conflict);
+                    run_insert_in(pager, &insert, &inner)?;
+                }
+                Statement::Update(mut update) => {
+                    update.conflict = conflict.or(update.conflict);
+                    run_update_in(pager, &update, &inner)?;
+                }
+                Statement::Delete(delete) => {
+                    run_delete_in(pager, &delete, &inner)?;
+                }
+                Statement::Select(select) => {
+                    run_select(pager, &select)?;
+                }
+                Statement::Compound(compound) => {
+                    run_compound(pager, &compound)?;
+                }
+                // The parser puts no other statement in a trigger body.
+                _ => {
+                    let what = "this statement in a trigger body";
+                    return Err(Error::Unsupported(what.to_string()));
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Run a `CREATE TRIGGER`: its row joins the schema.
 pub(crate) fn run_create_trigger(pager: &mut Pager, create: &CreateTrigger) -> Result<()> {

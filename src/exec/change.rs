@@ -10,6 +10,7 @@ use super::keys::{delete_keys, insert_keys};
 use super::returning::returning_rows;
 use super::select::QueryResult;
 use super::table::Table;
+use super::trigger::{after_triggers, check_triggers, fire_after, Change};
 use crate::btree::{delete_row, insert_row, TableCursor};
 use crate::error::{Error, Result};
 use crate::format::{decode_record, encode_record};
@@ -53,19 +54,48 @@ fn matching(
 /// Run a `DELETE`.
 /// With `RETURNING`, the result has the old values of each deleted row.
 pub(crate) fn run_delete(pager: &mut Pager, delete: &Delete) -> Result<Option<QueryResult>> {
-    let table = Table::find_for_change(&read_schema(pager)?, &delete.table)?;
+    run_delete_in(pager, delete, &[])
+}
+
+/// Run a `DELETE` while the triggers named in `running` run: they do not
+/// fire again.
+pub(crate) fn run_delete_in(
+    pager: &mut Pager,
+    delete: &Delete,
+    running: &[String],
+) -> Result<Option<QueryResult>> {
+    let entries = read_schema(pager)?;
+    let table = Table::find_for_change(&entries, &delete.table)?;
     table.check_writable()?;
     // A bad `RETURNING` list fails before the first change.
     if let Some(items) = &delete.returning {
         returning_rows(&table, items, &[])?;
     }
+    let triggers = after_triggers(&entries, &table.name, Change::Delete, &[], running)?;
+    check_triggers(&table, &triggers, Change::Delete)?;
     let rows = matching(pager, &table, &delete.where_clause)?;
-    for (rowid, values) in &rows {
-        delete_keys(pager, &table, values, *rowid)?;
-        delete_row(pager, table.root_page, *rowid)?;
+    let mut deleted = Vec::with_capacity(rows.len());
+    for (rowid, snapshot) in rows {
+        // A trigger may have changed or deleted this row: like SQLite, use
+        // the row that is there now, and skip the rowid when it is gone.
+        let values = if triggers.is_empty() {
+            snapshot
+        } else {
+            match stored_row(pager, &table, rowid)? {
+                Some(current) => current,
+                None => continue,
+            }
+        };
+        delete_keys(pager, &table, &values, rowid)?;
+        delete_row(pager, table.root_page, rowid)?;
+        if !triggers.is_empty() {
+            let old = Some((rowid, values.as_slice()));
+            fire_after(pager, &table, &triggers, old, None, None, running)?;
+        }
+        deleted.push((rowid, values));
     }
     match &delete.returning {
-        Some(items) => Ok(Some(returning_rows(&table, items, &rows)?)),
+        Some(items) => Ok(Some(returning_rows(&table, items, &deleted)?)),
         None => Ok(None),
     }
 }
@@ -74,7 +104,18 @@ pub(crate) fn run_delete(pager: &mut Pager, delete: &Delete) -> Result<Option<Qu
 /// statement. With `RETURNING`, the result has the new values of each
 /// changed row.
 pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<Option<QueryResult>> {
-    let table = Table::find_for_change(&read_schema(pager)?, &update.table)?;
+    run_update_in(pager, update, &[])
+}
+
+/// Run an `UPDATE` while the triggers named in `running` run: they do not
+/// fire again.
+pub(crate) fn run_update_in(
+    pager: &mut Pager,
+    update: &Update,
+    running: &[String],
+) -> Result<Option<QueryResult>> {
+    let entries = read_schema(pager)?;
+    let table = Table::find_for_change(&entries, &update.table)?;
     table.check_writable()?;
     // A bad `RETURNING` list fails before the first change.
     if let Some(items) = &update.returning {
@@ -91,6 +132,13 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<Option<Qu
         };
         sets.push((target, bind(expr, std::slice::from_ref(&table))?));
     }
+    let set: Vec<String> = update
+        .assignments
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    let triggers = after_triggers(&entries, &table.name, Change::Update, &set, running)?;
+    check_triggers(&table, &triggers, Change::Update)?;
     // The changed rows, with the new rowid in the alias column.
     let mut written: Vec<(i64, Vec<Value>)> = Vec::new();
     // A plain UPDATE can replace a row too, through a constraint with REPLACE.
@@ -98,9 +146,10 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<Option<Qu
         || (update.conflict.is_none() && table.can_replace());
     for (rowid, snapshot) in matching(pager, &table, &update.where_clause)? {
         // With `OR REPLACE`, an earlier row of this statement may have deleted
-        // this rowid, or moved another row into it. Like SQLite, use the row
-        // that is there now, and skip the rowid when no row is there.
-        let old = if replacing {
+        // this rowid, or moved another row into it, and so may a trigger.
+        // Like SQLite, use the row that is there now, and skip the rowid when
+        // no row is there.
+        let old = if replacing || !triggers.is_empty() {
             match stored_row(pager, &table, rowid)? {
                 Some(current) => current,
                 None => continue,
@@ -188,6 +237,11 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<Option<Qu
             delete_row(pager, table.root_page, rowid)?;
         }
         insert_keys(pager, &table, &index_row, new_rowid)?;
+        if !triggers.is_empty() {
+            let old = Some((rowid, old.as_slice()));
+            let new = Some((new_rowid, index_row.as_slice()));
+            fire_after(pager, &table, &triggers, old, new, update.conflict, running)?;
+        }
         written.push((new_rowid, index_row));
     }
     match &update.returning {
