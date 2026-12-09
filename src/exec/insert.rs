@@ -4,7 +4,8 @@ use super::compare::{apply_affinity, truth};
 use super::expr::{bind, eval, Row, ROWID_NAMES};
 use super::index::unique_failed;
 use super::keys::{delete_keys, find_unique_conflicts, insert_keys};
-use super::select::run_select;
+use super::returning::returning_rows;
+use super::select::{run_select, QueryResult};
 use super::table::Table;
 use crate::btree::{delete_row, insert_row, max_rowid, TableCursor};
 use crate::error::{Error, Result};
@@ -94,10 +95,14 @@ pub(super) fn check_constraints(table: &Table, rowid: i64, values: &[Value]) -> 
 /// Run an `INSERT`. The rows come first, all of them: a `SELECT` is read
 /// to the end before the first row is written, so `INSERT INTO t SELECT * FROM t`
 /// does not see its own rows.
-pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<()> {
+pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<Option<QueryResult>> {
     let table = Table::find_for_change(&read_schema(pager)?, &insert.table)?;
     table.check_writable()?;
     let targets = targets(&table, insert)?;
+    // A bad `RETURNING` list fails before the first row is written.
+    if let Some(items) = &insert.returning {
+        returning_rows(&table, items, &[])?;
+    }
     let rows = match &insert.source {
         InsertSource::Values(lists) => {
             let count = lists.first().map_or(0, Vec::len);
@@ -127,17 +132,25 @@ pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<()> {
             result.rows
         }
     };
+    let mut written = Vec::new();
     for row in rows {
-        insert_values(pager, &table, &targets, insert.conflict, row)?;
+        if let Written::Row(rowid, values) =
+            insert_values(pager, &table, &targets, insert.conflict, row)?
+        {
+            written.push((rowid, values));
+        }
     }
-    Ok(())
+    match &insert.returning {
+        Some(items) => Ok(Some(returning_rows(&table, items, &written)?)),
+        None => Ok(None),
+    }
 }
 
 /// What `insert_values` did with a row.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Written {
-    /// The row is in the table.
-    Row,
+    /// The row is in the table: its rowid and its stored values.
+    Row(i64, Vec<Value>),
     /// The row was skipped (`OR IGNORE`).
     Skipped,
 }
@@ -313,7 +326,11 @@ fn insert_values(
     if table.autoincrement && rowid > seq_before {
         set_sequence(pager, &table.name, rowid)?;
     }
-    Ok(Written::Row)
+    let mut stored = record;
+    if let Some(alias) = table.rowid_alias {
+        stored[alias] = Value::Integer(rowid);
+    }
+    Ok(Written::Row(rowid, stored))
 }
 
 /// The root page of `sqlite_sequence`, and its rows: (rowid, values).

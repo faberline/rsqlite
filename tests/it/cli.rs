@@ -39,6 +39,19 @@ fn a_write_then_a_query() {
 }
 
 #[test]
+fn insert_returning_prints_the_rows() {
+    let dir = TempDir::new("cli-returning");
+    let db = dir.file("r.db");
+    let write = "CREATE TABLE t(id INTEGER PRIMARY KEY, n TEXT);
+        INSERT INTO t(n) VALUES ('a'), ('b') RETURNING id, n";
+    assert_eq!(
+        rsqlite(&[path(&db), write]),
+        (0, "1|a\n2|b\n".to_string(), String::new())
+    );
+    check(&db);
+}
+
+#[test]
 fn an_sql_error_and_a_wrong_use() {
     let dir = TempDir::new("cli-errors");
     let db = dir.file("e.db");
