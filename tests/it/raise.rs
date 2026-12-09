@@ -854,6 +854,26 @@ fn an_order_by_that_nobody_reads() {
             r#"INSERT INTO c VALUES(1),(2),(3)"#,
             &["c", "e"],
         ),
+        (
+            r#"CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TABLE r(n);"#,
+            r#"INSERT INTO r SELECT EXISTS (SELECT abs(-9223372036854775808), v AS w FROM e ORDER BY w)"#,
+            &["e", "r"],
+        ),
+        (
+            r#"CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TABLE r(n);"#,
+            r#"INSERT INTO r SELECT EXISTS (SELECT v FROM e ORDER BY abs(-9223372036854775808) LIMIT 1 OFFSET 1)"#,
+            &["e", "r"],
+        ),
+        (
+            r#"CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TABLE r(n);"#,
+            r#"INSERT INTO r SELECT EXISTS (SELECT nosuch FROM e)"#,
+            &["e", "r"],
+        ),
+        (
+            r#"CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TABLE r(n);"#,
+            r#"INSERT INTO r SELECT EXISTS (SELECT v FROM e ORDER BY count(*))"#,
+            &["e", "r"],
+        ),
     ];
     same_effect("order", cases);
 }

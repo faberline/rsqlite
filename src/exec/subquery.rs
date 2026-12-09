@@ -361,13 +361,12 @@ struct Probe {
 }
 
 /// The `SELECT` of `EXISTS`: only whether it gives a row counts, so, as in
-/// SQLite, its `ORDER BY` terms and a `RAISE` in its result columns do not
-/// run. They are still resolved, so an unknown name or a position out of
-/// range is an error, as in SQLite. A term that is not a position or a
-/// name, and a result column with a `RAISE`, become
-/// `CASE WHEN 0 THEN <term> END`. A
-/// query with `DISTINCT`, an aggregate, `GROUP BY` or `HAVING` keeps its
-/// columns: its rows depend on them. `LIMIT` and `OFFSET` stay.
+/// SQLite, its `ORDER BY` terms and its result columns do not run. They are
+/// still resolved, so an unknown name or a position out of range is an
+/// error, as in SQLite. Each result column, and each term that is not a
+/// position or a name, becomes `CASE WHEN 0 THEN <expr> END`. A query with
+/// `DISTINCT`, an aggregate, `GROUP BY` or `HAVING` keeps its columns: its
+/// rows depend on them. `LIMIT` and `OFFSET` stay.
 fn exists_select(select: &Select) -> Box<Select> {
     let has = |is: fn(&Expr) -> bool| {
         move |column: &ResultColumn| match column {
@@ -376,7 +375,6 @@ fn exists_select(select: &Select) -> Box<Select> {
         }
     };
     let aggregate = |expr: &Expr| matches!(expr, Expr::Aggregate { .. });
-    let raise = |expr: &Expr| matches!(expr, Expr::Raise { .. });
     let keep = select.distinct
         || !select.group_by.is_empty()
         || select.having.is_some()
@@ -385,9 +383,7 @@ fn exists_select(select: &Select) -> Box<Select> {
     if !keep {
         for column in &mut changed.columns {
             if let ResultColumn::Expr { expr, .. } = column {
-                if any_node(expr, raise) {
-                    *expr = never_run(expr.clone());
-                }
+                *expr = never_run(expr.clone());
             }
         }
     }
@@ -781,16 +777,16 @@ mod tests {
             "SELECT RAISE(IGNORE) FROM t HAVING 1",
             "SELECT count(*), RAISE(IGNORE) FROM t",
             "SELECT * FROM t",
-            "SELECT a FROM t ORDER BY 1, a DESC",
+            "SELECT * FROM t ORDER BY 1, a DESC",
         ] {
             let select = body_select(body);
             assert_eq!(*exists_select(&select), select, "{body}");
         }
-        let select = body_select("SELECT *, RAISE(IGNORE) AS r FROM t ORDER BY a + 1 LIMIT 2");
+        let select = body_select("SELECT *, a, RAISE(IGNORE) AS r FROM t ORDER BY a + 1 LIMIT 2");
         let changed = exists_select(&select);
-        let raise = exprs(&select)[0].clone();
-        assert_eq!(exprs(&changed), vec![never_run(raise)]);
-        assert_eq!(changed.columns.len(), 2);
+        let columns: Vec<_> = exprs(&select).into_iter().map(never_run).collect();
+        assert_eq!(exprs(&changed), columns);
+        assert_eq!(changed.columns.len(), 3);
         assert_eq!(changed.order_by.len(), 1);
         let term = select.order_by[0].expr.clone();
         assert_eq!(changed.order_by[0].expr, never_run(term));
