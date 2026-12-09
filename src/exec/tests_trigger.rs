@@ -469,3 +469,42 @@ fn conditions_stop_as_in_sqlite() {
         .unwrap();
     assert_eq!(column_a(&mut db), "1,2,3");
 }
+
+#[test]
+fn an_order_by_that_nobody_reads_does_not_run() {
+    // As in SQLite, the `ORDER BY` of a body `SELECT` and of the `SELECT`
+    // of `EXISTS` never runs; a body drops it before it is resolved.
+    let skip = "CASE WHEN new.a = 2 THEN RAISE(IGNORE) END";
+    for body in [
+        format!("SELECT a FROM t ORDER BY {skip};"),
+        format!("SELECT a FROM t ORDER BY {skip} LIMIT 1;"),
+        "SELECT 1 ORDER BY RAISE(IGNORE);".to_string(),
+        "SELECT a FROM t ORDER BY abs(-9223372036854775808), nosuch, 9;".to_string(),
+        "SELECT a FROM t UNION ALL SELECT 3 ORDER BY RAISE(IGNORE);".to_string(),
+        format!("SELECT 1 WHERE EXISTS (SELECT a FROM t ORDER BY {skip});"),
+        format!(
+            "SELECT 1 WHERE EXISTS (SELECT a, RAISE(IGNORE) AS r FROM t ORDER BY r, 2, {skip});"
+        ),
+        "SELECT 1 WHERE EXISTS (SELECT count(*) FROM t ORDER BY RAISE(IGNORE));".to_string(),
+    ] {
+        let mut db = database(&format!(
+            "CREATE TABLE t(a); CREATE TRIGGER g BEFORE INSERT ON t BEGIN {body} END;"
+        ));
+        db.query("INSERT INTO t VALUES (1), (2), (3)").unwrap();
+        assert_eq!(column_a(&mut db), "1,2,3", "{body}");
+    }
+    // The terms of `EXISTS` are still resolved.
+    for (term, message) in [
+        ("nosuch", "no such column: nosuch"),
+        (
+            "2",
+            "1st ORDER BY term out of range - should be between 1 and 1",
+        ),
+    ] {
+        let mut db = database(&format!(
+            "CREATE TABLE t(a); CREATE TRIGGER g BEFORE INSERT ON t BEGIN \
+             SELECT 1 WHERE EXISTS (SELECT a FROM t ORDER BY {term}); END;"
+        ));
+        assert_eq!(sql_error(&mut db, "INSERT INTO t VALUES (1)"), message);
+    }
+}

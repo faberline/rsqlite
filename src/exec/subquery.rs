@@ -361,9 +361,13 @@ struct Probe {
 }
 
 /// The `SELECT` of `EXISTS`: only whether it gives a row counts, so, as in
-/// SQLite, a `RAISE` in its result columns does not run. When a result
-/// column has a `RAISE`, the columns become `1`. A query with `DISTINCT`, an
-/// aggregate or `GROUP BY` stays as it is: its rows depend on its columns.
+/// SQLite, its `ORDER BY` terms and a `RAISE` in its result columns do not
+/// run. They are still resolved, so an unknown name or a position out of
+/// range is an error, as in SQLite. A term that is not a position or a
+/// name, and a result column with a `RAISE`, become
+/// `CASE WHEN 0 THEN <term> END`. A
+/// query with `DISTINCT`, an aggregate, `GROUP BY` or `HAVING` keeps its
+/// columns: its rows depend on them. `LIMIT` and `OFFSET` stay.
 fn exists_select(select: &Select) -> Box<Select> {
     let has = |is: fn(&Expr) -> bool| {
         move |column: &ResultColumn| match column {
@@ -376,21 +380,37 @@ fn exists_select(select: &Select) -> Box<Select> {
     let keep = select.distinct
         || !select.group_by.is_empty()
         || select.having.is_some()
-        || select.columns.iter().any(has(aggregate))
-        || !select.columns.iter().any(has(raise));
-    if keep {
-        return Box::new(select.clone());
+        || select.columns.iter().any(has(aggregate));
+    let mut changed = select.clone();
+    if !keep {
+        for column in &mut changed.columns {
+            if let ResultColumn::Expr { expr, .. } = column {
+                if any_node(expr, raise) {
+                    *expr = never_run(expr.clone());
+                }
+            }
+        }
     }
-    let one = ResultColumn::Expr {
-        expr: Expr::Literal(Value::Integer(1)),
-        alias: None,
-        text: "1".to_string(),
-    };
-    Box::new(Select {
-        columns: vec![one],
-        order_by: Vec::new(),
-        ..select.clone()
-    })
+    for term in &mut changed.order_by {
+        // A bare integer is the position of a result column, and a bare
+        // name can be the alias of one. Neither runs anything.
+        if !matches!(
+            term.expr,
+            Expr::Literal(Value::Integer(_)) | Expr::Column { .. }
+        ) {
+            term.expr = never_run(term.expr.clone());
+        }
+    }
+    Box::new(changed)
+}
+
+/// `CASE WHEN 0 THEN <expr> END`: `expr` is resolved but never runs.
+fn never_run(expr: Expr) -> Expr {
+    Expr::Case {
+        base: None,
+        branches: vec![(Expr::Literal(Value::Integer(0)), expr)],
+        otherwise: None,
+    }
 }
 
 /// Whether `expr` or a part of it (not a part of a subquery) is `is`.
@@ -752,25 +772,29 @@ mod tests {
     }
 
     #[test]
-    fn the_columns_of_exists_become_1_only_for_a_raise() {
-        use super::exists_select;
+    fn exists_never_runs_its_order_by_or_a_raise_column() {
+        use super::{exists_select, never_run};
+        use crate::sql::Expr;
         for body in [
             "SELECT DISTINCT RAISE(IGNORE)",
             "SELECT RAISE(IGNORE) FROM t GROUP BY a",
             "SELECT RAISE(IGNORE) FROM t HAVING 1",
             "SELECT count(*), RAISE(IGNORE) FROM t",
             "SELECT * FROM t",
+            "SELECT a FROM t ORDER BY 1, a DESC",
         ] {
             let select = body_select(body);
             assert_eq!(*exists_select(&select), select, "{body}");
         }
-        let select = body_select("SELECT *, RAISE(IGNORE) FROM t ORDER BY a LIMIT 2");
+        let select = body_select("SELECT *, RAISE(IGNORE) AS r FROM t ORDER BY a + 1 LIMIT 2");
         let changed = exists_select(&select);
-        assert_eq!(
-            exprs(&changed),
-            vec![crate::sql::Expr::Literal(Value::Integer(1))]
-        );
-        assert!(changed.order_by.is_empty());
+        let raise = exprs(&select)[0].clone();
+        assert_eq!(exprs(&changed), vec![never_run(raise)]);
+        assert_eq!(changed.columns.len(), 2);
+        assert_eq!(changed.order_by.len(), 1);
+        let term = select.order_by[0].expr.clone();
+        assert_eq!(changed.order_by[0].expr, never_run(term));
+        assert!(matches!(changed.order_by[0].expr, Expr::Case { .. }));
         assert_eq!((changed.limit, changed.from), (select.limit, select.from));
     }
 }

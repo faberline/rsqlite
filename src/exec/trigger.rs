@@ -214,10 +214,15 @@ fn run_trigger(
             Statement::Delete(delete) => {
                 run_delete_in(pager, &delete, &inner)?;
             }
-            Statement::Select(select) => {
+            // Nobody reads the rows of a `SELECT` in a body, so, as in
+            // SQLite, its `ORDER BY` is dropped before it is resolved: its
+            // terms never run. `LIMIT` and `OFFSET` stay.
+            Statement::Select(mut select) => {
+                select.order_by.clear();
                 run_select(pager, &select)?;
             }
-            Statement::Compound(compound) => {
+            Statement::Compound(mut compound) => {
+                compound.order_by.clear();
                 run_compound(pager, &compound)?;
             }
             // The parser puts no other statement in a trigger body.

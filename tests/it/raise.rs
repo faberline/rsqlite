@@ -701,3 +701,159 @@ fn coalesce_join_and_the_message() {
     ];
     same_effect("c5", cases);
 }
+
+/// SQLite drops the `ORDER BY` of a `SELECT` whose rows nobody reads: a
+/// `SELECT` in a body (before it is resolved) and the `SELECT` of `EXISTS`
+/// (after it is resolved). Its terms never run. `IN`, a scalar subquery and
+/// `INSERT ... SELECT` keep it.
+#[test]
+fn an_order_by_that_nobody_reads() {
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT v FROM e ORDER BY CASE WHEN new.x = 2 THEN RAISE(IGNORE) END; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT v FROM e ORDER BY CASE WHEN new.x = 2 THEN RAISE(IGNORE) END LIMIT 1; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 ORDER BY RAISE(IGNORE); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE EXISTS (SELECT v FROM e ORDER BY CASE WHEN new.x = 2 THEN RAISE(IGNORE) END); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT v FROM e ORDER BY abs(-9223372036854775808); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT v FROM e ORDER BY 5; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT v FROM e ORDER BY nosuch; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT v FROM e ORDER BY (SELECT RAISE(IGNORE)); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT v FROM e UNION ALL SELECT 3 ORDER BY RAISE(IGNORE); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT v FROM e UNION ALL SELECT 3 ORDER BY 7; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE EXISTS (SELECT v FROM e ORDER BY 5); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE EXISTS (SELECT v FROM e ORDER BY 0); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE EXISTS (SELECT v FROM e ORDER BY nosuch); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE EXISTS (SELECT v FROM e ORDER BY abs(-9223372036854775808)); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE EXISTS (SELECT v FROM e ORDER BY (SELECT RAISE(IGNORE))); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE EXISTS (SELECT count(*) FROM e ORDER BY RAISE(IGNORE)); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE EXISTS (SELECT DISTINCT v FROM e ORDER BY RAISE(IGNORE)); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE EXISTS (SELECT v FROM e ORDER BY count(*)); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE EXISTS (SELECT v AS w FROM e ORDER BY w); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE EXISTS (SELECT v, RAISE(IGNORE) AS r FROM e ORDER BY r DESC LIMIT 1); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE EXISTS (SELECT v, RAISE(IGNORE) FROM e ORDER BY 2); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE EXISTS (SELECT v, RAISE(IGNORE) FROM e ORDER BY 3); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE EXISTS (SELECT RAISE(IGNORE) FROM e ORDER BY nosuch); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE EXISTS (SELECT v FROM e UNION ALL SELECT 3 ORDER BY RAISE(IGNORE)); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE EXISTS (SELECT v FROM e WHERE v = new.x ORDER BY RAISE(IGNORE)); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE NOT EXISTS (SELECT v FROM e ORDER BY RAISE(IGNORE) LIMIT 1 OFFSET 1); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE new.x IN (SELECT v FROM e ORDER BY CASE WHEN new.x = 2 THEN RAISE(IGNORE) END); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT (SELECT v FROM e ORDER BY CASE WHEN new.x = 2 THEN RAISE(IGNORE) END); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN INSERT INTO e SELECT v + 10 FROM e ORDER BY CASE WHEN new.x = 2 THEN RAISE(IGNORE) END; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+    ];
+    same_effect("order", cases);
+}
