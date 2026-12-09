@@ -424,6 +424,8 @@ pub struct Update {
     pub table: String,
     pub assignments: Vec<(String, Expr)>,
     pub where_clause: Option<Expr>,
+    /// The conflict action. `Abort` for a plain `UPDATE`.
+    pub conflict: ConflictAction,
 }
 
 /// The type affinity of a column: the storage class that the column prefers.

@@ -714,8 +714,31 @@ fn delete_and_update_statements() {
             table: "t".into(),
             assignments: vec![("a".into(), int(1)), ("b".into(), col("a"))],
             where_clause: condition(),
+            conflict: ConflictAction::Abort,
         })
     );
+}
+
+#[test]
+fn update_or_actions_parse() {
+    let actions = [
+        ("REPLACE", ConflictAction::Replace),
+        ("ABORT", ConflictAction::Abort),
+        ("FAIL", ConflictAction::Fail),
+        ("IGNORE", ConflictAction::Ignore),
+        ("ROLLBACK", ConflictAction::Rollback),
+    ];
+    for (word, action) in actions {
+        let Statement::Update(update) = one(&format!("UPDATE OR {word} t SET a = 1")) else {
+            panic!()
+        };
+        assert_eq!(update.conflict, action);
+    }
+    let Statement::Update(plain) = one("UPDATE t SET a = 1") else {
+        panic!()
+    };
+    assert_eq!(plain.conflict, ConflictAction::Abort);
+    assert!(parse("UPDATE OR BOGUS t SET a = 1").is_err());
 }
 
 #[test]

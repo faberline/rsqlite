@@ -482,7 +482,11 @@ impl Parser<'_> {
     }
 
     pub(super) fn update(&mut self) -> Result<Update> {
-        self.reject(&["OR"], "UPDATE OR with a conflict action")?;
+        let conflict = if self.keyword("OR") {
+            self.conflict_action()?
+        } else {
+            ConflictAction::Abort
+        };
         let (schema, table) = self.table_name()?;
         self.expect_keyword("SET")?;
         let mut assignments = Vec::new();
@@ -500,6 +504,7 @@ impl Parser<'_> {
             table,
             assignments,
             where_clause,
+            conflict,
         })
     }
 

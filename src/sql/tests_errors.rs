@@ -112,10 +112,6 @@ fn features_that_are_not_supported() {
             "SELECT a FROM t ORDER BY a NULLS LAST",
             "NULLS FIRST and NULLS LAST",
         ),
-        (
-            "UPDATE OR IGNORE t SET a = 1",
-            "UPDATE OR with a conflict action",
-        ),
         ("ROLLBACK TO x", "ROLLBACK TO a savepoint"),
         ("analyze t", "the statement ANALYZE"),
         ("SELECT a FROM t WHERE a MATCH 'x'", "the operator MATCH"),

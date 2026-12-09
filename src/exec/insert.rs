@@ -145,7 +145,7 @@ enum Written {
 /// Record what the failing statement keeps for a constraint error with the
 /// conflict action `conflict`, and return the error. Only `FAIL` and
 /// `ROLLBACK` change what is kept; the other actions undo the statement.
-fn fail(pager: &mut Pager, conflict: ConflictAction, error: Error) -> Error {
+pub(super) fn fail(pager: &mut Pager, conflict: ConflictAction, error: Error) -> Error {
     match conflict {
         ConflictAction::Fail => pager.set_on_error(OnError::Keep),
         ConflictAction::Rollback => pager.set_on_error(OnError::Rollback),
@@ -156,7 +156,11 @@ fn fail(pager: &mut Pager, conflict: ConflictAction, error: Error) -> Error {
 
 /// Whether the table has the row `rowid`, and its values when it has.
 /// The values have the rowid in the place of the rowid alias column.
-fn stored_row(pager: &mut Pager, table: &Table, rowid: i64) -> Result<Option<Vec<Value>>> {
+pub(super) fn stored_row(
+    pager: &mut Pager,
+    table: &Table,
+    rowid: i64,
+) -> Result<Option<Vec<Value>>> {
     let encoding = pager.header().text_encoding;
     let mut cursor = TableCursor::new(table.root_page);
     while let Some((found, payload)) = cursor.next_row(pager)? {
@@ -174,18 +178,20 @@ fn stored_row(pager: &mut Pager, table: &Table, rowid: i64) -> Result<Option<Vec
 /// The rows that a new row of `rowid` and values `row` conflicts with: the
 /// row of the same rowid, when there is one (`None` for its columns), then
 /// the rows that share a value of a `UNIQUE` index (with the index columns).
-/// Each rowid is listed once.
-fn conflicts(
+/// Each rowid is listed once. `except` is the rowid of a row that is changed:
+/// that row is never a conflict of itself.
+pub(super) fn conflicts(
     pager: &mut Pager,
     table: &Table,
     rowid: i64,
     row: &[Value],
+    except: Option<i64>,
 ) -> Result<Vec<(i64, Option<Vec<usize>>)>> {
     let mut found = Vec::new();
-    if stored_row(pager, table, rowid)?.is_some() {
+    if except != Some(rowid) && stored_row(pager, table, rowid)?.is_some() {
         found.push((rowid, None));
     }
-    for (other, columns) in find_unique_conflicts(pager, table, row, None)? {
+    for (other, columns) in find_unique_conflicts(pager, table, row, except)? {
         if !found.iter().any(|(seen, _)| *seen == other) {
             found.push((other, Some(columns)));
         }
@@ -195,7 +201,7 @@ fn conflicts(
 
 /// Delete the rows `rowids` with their index keys, for `OR REPLACE`.
 /// `sqlite_sequence` keeps its value, as with a plain `DELETE`.
-fn delete_conflicting(pager: &mut Pager, table: &Table, rowids: &[i64]) -> Result<()> {
+pub(super) fn delete_conflicting(pager: &mut Pager, table: &Table, rowids: &[i64]) -> Result<()> {
     for rowid in rowids {
         if let Some(values) = stored_row(pager, table, *rowid)? {
             delete_keys(pager, table, &values, *rowid)?;
@@ -281,7 +287,7 @@ fn insert_values(
         }
         return Err(fail(pager, conflict, error));
     }
-    let found = conflicts(pager, table, rowid, &row)?;
+    let found = conflicts(pager, table, rowid, &row, None)?;
     if !found.is_empty() {
         match conflict {
             ConflictAction::Ignore => return Ok(Written::Skipped),
