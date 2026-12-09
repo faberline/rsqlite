@@ -270,6 +270,7 @@ impl Rewrite<'_> {
                 }
             }
             Expr::Subquery(select) | Expr::Exists(select) => self.select(select)?,
+            Expr::Raise { message, .. } => self.boxed(message)?,
         }
         Ok(())
     }

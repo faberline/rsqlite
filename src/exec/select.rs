@@ -222,7 +222,8 @@ fn expand_aliases(expr: &Expr, select: &Select, tables: &[Table]) -> Expr {
         | Expr::Exists(_)
         | Expr::InSelect { .. }
         | Expr::Outer { .. }
-        | Expr::Inner { .. } => expr.clone(),
+        | Expr::Inner { .. }
+        | Expr::Raise { .. } => expr.clone(),
     }
 }
 
@@ -296,6 +297,7 @@ fn has_aggregate(bound: &Bound) -> bool {
                 || otherwise.as_deref().is_some_and(has_aggregate)
         }
         Bound::Function(_, args) => args.iter().any(has_aggregate),
+        Bound::Raise(_, message) => message.as_deref().is_some_and(has_aggregate),
         Bound::Subquery(Test::In(_, _, value, _), _) => has_aggregate(value),
         Bound::Literal(_)
         | Bound::Column(_)
@@ -637,6 +639,7 @@ fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
             Test::In(*convert, *negated, sub(value), list.clone()),
             select.clone(),
         ),
+        Bound::Raise(action, message) => Bound::Raise(*action, message.as_deref().map(sub)),
         Bound::Literal(_)
         | Bound::Column(_)
         | Bound::Rowid(_)

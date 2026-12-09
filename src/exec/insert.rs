@@ -179,12 +179,16 @@ pub(crate) fn run_insert_in(
                 new[alias] = Value::Integer(new_rowid);
             }
             let new = Some((new_rowid, new.as_slice()));
-            fire_triggers(pager, &table, &before, None, new, insert.conflict, running)?;
+            if !fire_triggers(pager, &table, &before, None, new, insert.conflict, running)? {
+                // `RAISE(IGNORE)`: the row is not written.
+                continue;
+            }
         }
         match insert_values(pager, &table, insert.conflict, rowid, values, &clauses)? {
             Written::Row(rowid, values) => {
                 if !after.is_empty() {
                     let new = Some((rowid, values.as_slice()));
+                    // After `RAISE(IGNORE)` the row stays written.
                     fire_triggers(pager, &table, &after, None, new, insert.conflict, running)?;
                 }
                 written.push((rowid, values));

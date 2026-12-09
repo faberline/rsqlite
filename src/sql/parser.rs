@@ -102,6 +102,8 @@ pub(super) struct Parser<'a> {
     pub(super) names: Vec<(String, usize)>,
     /// The statement names the temp database.
     pub(super) temp: bool,
+    /// The parser reads the `WHEN` or the body of a trigger: `RAISE` is allowed.
+    pub(super) in_trigger: bool,
 }
 
 impl Parser<'_> {
@@ -367,6 +369,7 @@ pub fn parse_statement_temp(
             next_number: 0,
             names: Vec::new(),
             temp: false,
+            in_trigger: false,
         };
         let statement = parser.statement()?;
         if parser.peek().is_some() {

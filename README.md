@@ -6,7 +6,7 @@
 > - On platforms other than unix, do not open the same database file from
 >   another program at the same time: there `rsqlite` does not take the file
 >   locks of SQLite. See [Known differences](#known-differences-from-sqlite-3541).
-> - Large parts of SQL are missing, for example `RAISE` and `INSTEAD OF` triggers.
+> - Large parts of SQL are missing, for example `INSTEAD OF` triggers and `SAVEPOINT`.
 >   See [Not supported](#not-supported).
 
 SQLite made again in Rust.
@@ -305,6 +305,19 @@ A statement text can have more than one statement, with `;` between them.
   `UPDATE` or `DELETE` reads the row again: a row that a trigger deleted is
   skipped, and an `UPDATE` takes the columns that its `SET` list does not name
   from the row as it is now.
+- `RAISE(IGNORE)` and `RAISE(ROLLBACK, <message>)`, `RAISE(ABORT, <message>)`
+  and `RAISE(FAIL, <message>)` in the `WHEN` and the body of a trigger. The
+  message is an expression, as text (NULL gives an empty message).
+  `RAISE(IGNORE)` ends the trigger quietly: the later triggers of the row do
+  not run, a `BEFORE` trigger skips the row (it is not written, changed or
+  deleted, and `RETURNING` has no row for it), and the statement goes on with
+  the next row. The changes that the trigger made before it stay. In a trigger
+  that a statement of another trigger fired, it ends only the row of that
+  statement. The other forms give the message as the error of the statement:
+  `ABORT` undoes the statement, `FAIL` keeps the rows that the statement
+  changed before the error, and `ROLLBACK` rolls back the whole transaction.
+  The `OR` clause of the statement does not change them. `RAISE` outside a
+  trigger gives `RAISE() may only be used within a trigger-program`.
 - `UPDATE OR REPLACE`, `IGNORE`, `ABORT`, `FAIL` and `ROLLBACK`. They act as
   the same actions of `INSERT OR ...`, for the rows that the `UPDATE`
   changes: `REPLACE` deletes the other rows that conflict on the new rowid
@@ -379,7 +392,7 @@ for each line. The number is the issue that adds the feature.
 - `WITH` before `INSERT`, `UPDATE` or `DELETE`, `CREATE TABLE ... AS SELECT`,
   an aggregate of an outer query in a subquery, and an outer result column
   alias in a subquery ([#35](https://github.com/faberline/rsqlite/issues/35)).
-- `RAISE` and `INSTEAD OF` triggers ([#271](https://github.com/faberline/rsqlite/issues/271)).
+- `INSTEAD OF` triggers ([#298](https://github.com/faberline/rsqlite/issues/298)).
 - `UPDATE` triggers on a table that `INSERT ... ON CONFLICT ... DO UPDATE` writes
   ([#299](https://github.com/faberline/rsqlite/issues/299)).
 - No issue yet: `SAVEPOINT`,
@@ -388,7 +401,7 @@ for each line. The number is the issue that adds the feature.
   `JOIN ... USING`, `VACUUM INTO` and `VACUUM` with a schema name.
 
 A table that has a trigger that rsqlite cannot read
-(for example one with `RAISE`), a descending `PRIMARY KEY`
+(for example one with `CURRENT_TIMESTAMP` in its body), a descending `PRIMARY KEY`
 or `UNIQUE`, or a default that is
 `CURRENT_TIME`, `CURRENT_DATE` or `CURRENT_TIMESTAMP` is read-only: `SELECT` reads it, and a change gives the
 error "unsupported". A database with auto-vacuum, a database with UTF-16 text
@@ -416,6 +429,11 @@ These are the differences in the features that `rsqlite` has.
   or `OLD` name (for example a missing table) comes when the trigger fires.
   SQLite gives it when the statement starts, also when the statement changes
   no row.
+
+- **`RAISE` outside a trigger.** `rsqlite` refuses it when it parses the
+  statement. SQLite first reports a missing table or column, accepts `RAISE`
+  in a `CHECK` or a view until it runs, and drops it in a part that is always
+  false, such as `WHERE 0 AND RAISE(IGNORE)`.
 
 - **Locks.** On unix, `rsqlite` takes the byte-range locks of the reference
   version (`fcntl`): SHARED for a reader, RESERVED for a writer, and

@@ -111,3 +111,22 @@ fn insert_update_delete_list_the_tables_of_their_subqueries() {
 fn a_statement_without_tables_is_refused_by_the_helper() {
     names("CREATE TABLE t(a)");
 }
+
+#[test]
+fn the_message_of_raise_lists_its_tables() {
+    let sql = "CREATE TRIGGER g BEFORE INSERT ON t BEGIN \
+        SELECT RAISE(ABORT, (SELECT max(a) FROM u)), RAISE(IGNORE) FROM v; END";
+    let mut out = Vec::new();
+    if let Statement::CreateTrigger(create) = parse(sql).unwrap().remove(0) {
+        if let Statement::Select(select) = &create.body[0] {
+            select_tables(select, &mut out);
+        }
+    }
+    assert_eq!(
+        out,
+        vec![
+            name(SchemaName::Unspecified, "v"),
+            name(SchemaName::Unspecified, "u"),
+        ]
+    );
+}

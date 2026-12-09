@@ -289,7 +289,7 @@ fn a_trigger_that_rsqlite_cannot_read_does_not_fire() {
     use crate::sql::TriggerTime::{After, Before};
     for sql in [
         None,
-        Some("CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT RAISE(IGNORE); END"),
+        Some("CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT CURRENT_TIMESTAMP; END"),
     ] {
         let found = row_triggers(&entries(sql), "t", After, Change::Insert, &[], &[]).unwrap();
         assert!(found.is_empty(), "{sql:?}");

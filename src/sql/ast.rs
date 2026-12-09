@@ -117,6 +117,13 @@ pub enum Expr {
         affinity: Option<Affinity>,
         select: Box<Select>,
     },
+    /// `RAISE(IGNORE)` (`message` is `None`) or
+    /// `RAISE(ROLLBACK|ABORT|FAIL, message)`. `action` is never
+    /// `ConflictAction::Replace`. Only a trigger has it.
+    Raise {
+        action: ConflictAction,
+        message: Option<Box<Expr>>,
+    },
 }
 
 /// What a subquery in an expression gives.

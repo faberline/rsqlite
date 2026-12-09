@@ -292,6 +292,10 @@ impl Resolver<'_> {
                     otherwise: self.optional(otherwise)?,
                 }
             }
+            Expr::Raise { action, message } => Expr::Raise {
+                action: *action,
+                message: self.optional(message)?,
+            },
             Expr::Function { name, args } => {
                 let mut resolved = Vec::with_capacity(args.len());
                 for arg in args {

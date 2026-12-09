@@ -35,6 +35,7 @@ mod predicate;
 #[cfg(unix)]
 mod programs;
 mod public_api;
+mod raise;
 mod reference;
 mod returning;
 mod schema_name;

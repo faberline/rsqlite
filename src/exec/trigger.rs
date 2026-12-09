@@ -2,6 +2,8 @@
 //! table and no pages. For each changed row, the BEFORE triggers fire before
 //! the row is written and the AFTER triggers fire after it.
 
+use std::cell::Cell;
+
 use crate::btree::{delete_row, insert_row, max_rowid};
 use crate::error::{Error, Result};
 use crate::format::encode_record;
@@ -16,10 +18,29 @@ use crate::value::Value;
 use super::change::{run_delete_in, run_update_in};
 use super::compare::truth;
 use super::compound::run_compound;
-use super::insert::run_insert_in;
+use super::insert::{fail, run_insert_in};
 use super::pseudo::{Pseudo, PseudoRow};
 use super::select::run_select;
 use super::table::{is_schema_table_name, Table};
+
+thread_local! {
+    /// The action of the `RAISE` whose error is on its way out of a trigger
+    /// body. `fire_triggers` takes it.
+    static RAISED: Cell<Option<ConflictAction>> = const { Cell::new(None) };
+}
+
+/// The error of `RAISE(action, message)`: the message is the error text,
+/// and `fire_triggers` gets the action, which the public error has no place
+/// for.
+pub(crate) fn raise_error(action: ConflictAction, message: String) -> Error {
+    RAISED.with(|raised| raised.set(Some(action)));
+    Error::Sql(message)
+}
+
+/// The action of the last `RAISE`, which is then forgotten.
+fn take_raised() -> Option<ConflictAction> {
+    RAISED.with(Cell::take)
+}
 
 /// The change that fires a trigger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +145,12 @@ pub(crate) fn check_triggers(table: &Table, triggers: &[RowTrigger], change: Cha
 /// made the change: when it has one, it replaces the `OR` clause of each
 /// INSERT and UPDATE of the bodies. `running` has the names of the triggers
 /// that run already.
+///
+/// Returns `true` when the triggers ran to their end, and `false` when
+/// `RAISE(IGNORE)` stopped them: then the later triggers of the row do not
+/// run, and a BEFORE trigger skips the row. `RAISE(ABORT)`, `RAISE(FAIL)` and
+/// `RAISE(ROLLBACK)` give their message as an error with the effect of
+/// `OR ABORT`, `OR FAIL` and `OR ROLLBACK`.
 pub(crate) fn fire_triggers(
     pager: &mut Pager,
     table: &Table,
@@ -132,55 +159,76 @@ pub(crate) fn fire_triggers(
     new: Option<PseudoRow>,
     conflict: Option<ConflictAction>,
     running: &[String],
-) -> Result<()> {
+) -> Result<bool> {
     let pseudo = Pseudo { table, new, old };
     for trigger in triggers {
-        if let Some(when) = &trigger.when {
-            // A `SELECT` runs the condition, so it can have a subquery.
-            let select = Select {
-                columns: vec![ResultColumn::Expr {
-                    expr: pseudo.expr(when)?,
-                    alias: None,
-                    text: "when".to_string(),
-                }],
-                ..Select::default()
+        // A value that an earlier error left is not from this trigger.
+        take_raised();
+        if let Err(error) = run_trigger(pager, &pseudo, trigger, conflict, running) {
+            return match take_raised() {
+                Some(ConflictAction::Ignore) => Ok(false),
+                Some(action) => Err(fail(pager, action, error)),
+                None => Err(error),
             };
-            let result = run_select(pager, &select)?;
-            let fires = result
-                .rows
-                .first()
-                .and_then(|row| row.first())
-                .is_some_and(|value| truth(value) == Some(true));
-            if !fires {
-                continue;
-            }
         }
-        let mut inner = running.to_vec();
-        inner.push(trigger.name.clone());
-        for statement in &trigger.body {
-            match pseudo.statement(statement)? {
-                Statement::Insert(mut insert) => {
-                    insert.conflict = conflict.or(insert.conflict);
-                    run_insert_in(pager, &insert, &inner)?;
-                }
-                Statement::Update(mut update) => {
-                    update.conflict = conflict.or(update.conflict);
-                    run_update_in(pager, &update, &inner)?;
-                }
-                Statement::Delete(delete) => {
-                    run_delete_in(pager, &delete, &inner)?;
-                }
-                Statement::Select(select) => {
-                    run_select(pager, &select)?;
-                }
-                Statement::Compound(compound) => {
-                    run_compound(pager, &compound)?;
-                }
-                // The parser puts no other statement in a trigger body.
-                _ => {
-                    let what = "this statement in a trigger body";
-                    return Err(Error::Unsupported(what.to_string()));
-                }
+    }
+    Ok(true)
+}
+
+/// Run one trigger for the row of `pseudo`: its `WHEN`, then each statement
+/// of its body. See `fire_triggers`.
+fn run_trigger(
+    pager: &mut Pager,
+    pseudo: &Pseudo,
+    trigger: &RowTrigger,
+    conflict: Option<ConflictAction>,
+    running: &[String],
+) -> Result<()> {
+    if let Some(when) = &trigger.when {
+        // A `SELECT` runs the condition, so it can have a subquery.
+        let select = Select {
+            columns: vec![ResultColumn::Expr {
+                expr: pseudo.expr(when)?,
+                alias: None,
+                text: "when".to_string(),
+            }],
+            ..Select::default()
+        };
+        let result = run_select(pager, &select)?;
+        let fires = result
+            .rows
+            .first()
+            .and_then(|row| row.first())
+            .is_some_and(|value| truth(value) == Some(true));
+        if !fires {
+            return Ok(());
+        }
+    }
+    let mut inner = running.to_vec();
+    inner.push(trigger.name.clone());
+    for statement in &trigger.body {
+        match pseudo.statement(statement)? {
+            Statement::Insert(mut insert) => {
+                insert.conflict = conflict.or(insert.conflict);
+                run_insert_in(pager, &insert, &inner)?;
+            }
+            Statement::Update(mut update) => {
+                update.conflict = conflict.or(update.conflict);
+                run_update_in(pager, &update, &inner)?;
+            }
+            Statement::Delete(delete) => {
+                run_delete_in(pager, &delete, &inner)?;
+            }
+            Statement::Select(select) => {
+                run_select(pager, &select)?;
+            }
+            Statement::Compound(compound) => {
+                run_compound(pager, &compound)?;
+            }
+            // The parser puts no other statement in a trigger body.
+            _ => {
+                let what = "this statement in a trigger body";
+                return Err(Error::Unsupported(what.to_string()));
             }
         }
     }

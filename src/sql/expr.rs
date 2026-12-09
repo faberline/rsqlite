@@ -5,7 +5,9 @@
 //! `>`, `>=`), the bit group (`&`, `|`, `<<`, `>>`), the sum group (`+`, `-`),
 //! the product group (`*`, `/`, `%`), `||`, and a sign (`-`, `+`, `~`).
 
-use super::ast::{affinity_of, Affinity, AggregateFunc, BinaryOp, CompareOp, Expr, PatternOp};
+use super::ast::{
+    affinity_of, Affinity, AggregateFunc, BinaryOp, CompareOp, ConflictAction, Expr, PatternOp,
+};
 use super::parser::{unsupported, Parser};
 use super::token::Token;
 use crate::error::{Error, Result};
@@ -495,6 +497,15 @@ impl Parser<'_> {
             self.expect_symbol(")")?;
             return Ok(Expr::Exists(Box::new(select)));
         }
+        if !quoted
+            && self.at_keyword("RAISE")
+            && self
+                .tokens
+                .get(self.at + 1)
+                .is_some_and(|t| t.token == Token::Symbol("("))
+        {
+            return self.raise_expr();
+        }
         if !quoted && self.at_any_keyword(&OTHER_EXPRESSIONS) {
             let word = self.token_text(self.at).to_ascii_uppercase();
             return Err(unsupported(&format!("the expression {word}")));
@@ -549,6 +560,38 @@ impl Parser<'_> {
             return Err(wrong_arguments(&name));
         }
         Ok(Expr::Function { name, args })
+    }
+
+    /// `RAISE(IGNORE)` or `RAISE(ROLLBACK|ABORT|FAIL, message)`. The word
+    /// and the `(` are the next two tokens. Only the `WHEN` and the body of a
+    /// trigger can have it.
+    fn raise_expr(&mut self) -> Result<Expr> {
+        self.advance(2);
+        let (action, message) = if self.keyword("IGNORE") {
+            self.expect_symbol(")")?;
+            (ConflictAction::Ignore, None)
+        } else {
+            let actions = [
+                ("ROLLBACK", ConflictAction::Rollback),
+                ("ABORT", ConflictAction::Abort),
+                ("FAIL", ConflictAction::Fail),
+            ];
+            let Some(action) = actions
+                .into_iter()
+                .find_map(|(word, action)| self.keyword(word).then_some(action))
+            else {
+                return Err(self.syntax_error());
+            };
+            self.expect_symbol(",")?;
+            let message = self.expr()?;
+            self.expect_symbol(")")?;
+            (action, Some(Box::new(message)))
+        };
+        if !self.in_trigger {
+            let message = "RAISE() may only be used within a trigger-program";
+            return Err(Error::Sql(message.to_string()));
+        }
+        Ok(Expr::Raise { action, message })
     }
 
     /// `CAST(value AS type)`. The type name is one or more words, with an

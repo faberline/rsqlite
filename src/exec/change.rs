@@ -109,7 +109,10 @@ pub(crate) fn run_delete_in(
             None
         } else {
             let old = Some((rowid, values.as_slice()));
-            fire_triggers(pager, &table, &before, old, None, None, running)?;
+            if !fire_triggers(pager, &table, &before, old, None, None, running)? {
+                // `RAISE(IGNORE)`: the row stays.
+                continue;
+            }
             match stored_row(pager, &table, rowid)? {
                 Some(current) => Some(current),
                 None => continue,
@@ -120,6 +123,7 @@ pub(crate) fn run_delete_in(
         if !after.is_empty() {
             // OLD is the row from before the BEFORE triggers, as in SQLite.
             let old = Some((rowid, values.as_slice()));
+            // After `RAISE(IGNORE)` the row stays deleted.
             fire_triggers(pager, &table, &after, old, None, None, running)?;
         }
         deleted.push((rowid, values));
@@ -229,7 +233,7 @@ pub(crate) fn run_update_in(
             }
             let old_row = Some((rowid, old.as_slice()));
             let new_row = Some((new_rowid, new_row.as_slice()));
-            fire_triggers(
+            let fired = fire_triggers(
                 pager,
                 &table,
                 &before,
@@ -237,7 +241,11 @@ pub(crate) fn run_update_in(
                 new_row,
                 update.conflict,
                 running,
-            )?;
+            );
+            if !fired? {
+                // `RAISE(IGNORE)`: the row keeps its values.
+                continue;
+            }
             let Some(current) = stored_row(pager, &table, rowid)? else {
                 continue;
             };
@@ -268,6 +276,7 @@ pub(crate) fn run_update_in(
             // OLD is the row from before the BEFORE triggers, as in SQLite.
             let old = Some((rowid, old.as_slice()));
             let new = Some((new_rowid, index_row.as_slice()));
+            // After `RAISE(IGNORE)` the row stays changed.
             fire_triggers(pager, &table, &after, old, new, update.conflict, running)?;
         }
         written.push((new_rowid, index_row));

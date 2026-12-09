@@ -13,9 +13,11 @@ use super::function;
 use super::pattern::{escape_of, pattern_value, Escape};
 use super::select::QueryResult;
 use super::table::{Column, Table};
+use super::trigger::raise_error;
 use crate::error::{Error, Result};
 use crate::sql::{
-    Affinity, AggregateFunc, BinaryOp, CompareOp, Expr, PatternOp, Select, SubqueryTest,
+    Affinity, AggregateFunc, BinaryOp, CompareOp, ConflictAction, Expr, PatternOp, Select,
+    SubqueryTest,
 };
 use crate::value::Value;
 use std::cell::Cell;
@@ -67,6 +69,8 @@ pub(crate) enum Bound {
     Outer(Value, Affinity, Option<String>),
     /// A subquery that runs for each row: see `Expr::Inner`.
     Subquery(Test, Box<Select>),
+    /// `RAISE` in a trigger: see `Expr::Raise`. Its value is an error.
+    Raise(ConflictAction, Option<Box<Bound>>),
 }
 
 /// What a subquery gives: see [`SubqueryTest`].
@@ -234,6 +238,13 @@ pub(crate) fn bind_with(
         Expr::Subquery(_) | Expr::Exists(_) | Expr::InSelect { .. } => {
             return Err(Error::Unsupported("a subquery in this place".to_string()))
         }
+        Expr::Raise { action, message } => Bound::Raise(
+            *action,
+            match message {
+                Some(message) => Some(Box::new(bind_with(message, tables, aggregates)?)),
+                None => None,
+            },
+        ),
         Expr::Function { name, args } => Bound::Function(
             name.to_ascii_lowercase(),
             args.iter()
@@ -502,6 +513,17 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Result<Value> {
                 .map(|arg| eval(arg, row))
                 .collect::<Result<Vec<_>>>()?;
             function::call(name, values)
+        }
+        Bound::Raise(action, message) => {
+            // The message is text; a NULL message is empty.
+            let text = match message {
+                Some(message) => match cast(eval(message, row)?, Affinity::Text) {
+                    Value::Text(text) => text,
+                    _ => String::new(),
+                },
+                None => String::new(),
+            };
+            Err(raise_error(*action, text))
         }
     }
 }
