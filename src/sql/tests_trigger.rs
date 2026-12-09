@@ -167,3 +167,57 @@ fn drop_trigger_with_a_schema_name_is_unsupported() {
         Err(Error::Unsupported(_))
     ));
 }
+
+fn body_error(body: &str) -> String {
+    let sql = format!("CREATE TRIGGER g AFTER INSERT ON t BEGIN {body}; END");
+    parse(&sql).unwrap_err().to_string()
+}
+
+#[test]
+fn returning_in_a_body_is_refused_as_in_sqlite() {
+    let refused = "cannot use RETURNING in a trigger";
+    assert_eq!(
+        body_error("INSERT INTO log VALUES (1) RETURNING x"),
+        refused
+    );
+    assert_eq!(
+        body_error("REPLACE INTO log VALUES (1) RETURNING x"),
+        refused
+    );
+    assert_eq!(
+        body_error("INSERT INTO log SELECT a FROM t WHERE 1 RETURNING *"),
+        refused
+    );
+    assert_eq!(
+        body_error("INSERT INTO main.log VALUES (1) RETURNING x"),
+        refused
+    );
+    assert_eq!(
+        body_error("UPDATE log SET x = 1 RETURNING x"),
+        "near \"RETURNING\": syntax error"
+    );
+    assert_eq!(
+        body_error("UPDATE main.log SET x = 1 RETURNING x"),
+        "near \"RETURNING\": syntax error"
+    );
+    assert_eq!(
+        body_error("delete from log returning *"),
+        "near \"returning\": syntax error"
+    );
+}
+
+#[test]
+fn default_values_in_a_body_is_a_syntax_error() {
+    for body in [
+        "INSERT INTO log DEFAULT VALUES",
+        "REPLACE INTO log DEFAULT VALUES",
+        "INSERT INTO main.log DEFAULT VALUES",
+        "INSERT INTO log DEFAULT VALUES RETURNING x",
+    ] {
+        assert_eq!(body_error(body), "near \"DEFAULT\": syntax error", "{body}");
+    }
+    assert_eq!(
+        body_error("insert into log default values"),
+        "near \"default\": syntax error"
+    );
+}

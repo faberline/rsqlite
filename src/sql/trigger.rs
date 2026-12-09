@@ -4,7 +4,8 @@
 //! (`INSTEAD OF`, a schema name, a `WITH` in the body) is "unsupported".
 
 use super::ast::{
-    ConflictAction, CreateTrigger, DropTrigger, SchemaName, Statement, TriggerEvent, TriggerTime,
+    ConflictAction, CreateTrigger, DropTrigger, Insert, InsertSource, SchemaName, Statement,
+    TriggerEvent, TriggerTime,
 };
 use super::parser::{unsupported, Parser};
 use crate::error::{Error, Result};
@@ -111,27 +112,63 @@ impl Parser<'_> {
         if self.keyword("WITH") {
             return Err(unsupported("WITH in a trigger body"));
         }
+        let start = self.at;
         if self.keyword("INSERT") {
             let insert = self.insert()?;
-            unqualified(insert.schema)?;
-            return Ok(Statement::Insert(insert));
+            return self.trigger_insert(start, insert);
         }
         if self.keyword("REPLACE") {
             let insert = self.insert_with(ConflictAction::Replace)?;
-            unqualified(insert.schema)?;
-            return Ok(Statement::Insert(insert));
+            return self.trigger_insert(start, insert);
         }
         if self.keyword("UPDATE") {
             let update = self.update()?;
+            if update.returning.is_some() {
+                return Err(self.syntax_error_at_word(start, "RETURNING"));
+            }
             unqualified(update.schema)?;
             return Ok(Statement::Update(update));
         }
         if self.keyword("DELETE") {
             let delete = self.delete()?;
+            if delete.returning.is_some() {
+                return Err(self.syntax_error_at_word(start, "RETURNING"));
+            }
             unqualified(delete.schema)?;
             return Ok(Statement::Delete(delete));
         }
         Err(self.syntax_error())
+    }
+
+    /// Check an `INSERT` or `REPLACE` of a trigger body that starts at the
+    /// token `start`. The trigger grammar of SQLite has no `DEFAULT VALUES`
+    /// (a syntax error at `DEFAULT`) and no `RETURNING`.
+    fn trigger_insert(&self, start: usize, insert: Insert) -> Result<Statement> {
+        // Only `DEFAULT VALUES` makes one row with no values.
+        let default_values = matches!(
+            &insert.source,
+            InsertSource::Values(rows) if rows.len() == 1 && rows[0].is_empty()
+        );
+        if default_values {
+            return Err(self.syntax_error_at_word(start, "DEFAULT"));
+        }
+        if insert.returning.is_some() {
+            return Err(Error::Sql("cannot use RETURNING in a trigger".to_string()));
+        }
+        unqualified(insert.schema)?;
+        Ok(Statement::Insert(insert))
+    }
+
+    /// The syntax error of SQLite at the first keyword `word` from the token
+    /// `start` on, with the word as it is written.
+    fn syntax_error_at_word(&self, start: usize, word: &str) -> Error {
+        let found = (start..self.at).find(|i| self.token_text(*i).eq_ignore_ascii_case(word));
+        match found {
+            Some(index) => {
+                Error::Syntax(format!("near \"{}\": syntax error", self.token_text(index)))
+            }
+            None => self.syntax_error(),
+        }
     }
 
     /// The statement after the words `DROP TRIGGER`.

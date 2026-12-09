@@ -195,3 +195,24 @@ fn integrity_check_after_trigger_ddl() {
     }
     twins.compare(&["t", "log"]);
 }
+
+#[test]
+fn a_body_that_sqlite_refuses_is_not_stored() {
+    // SQLite refuses RETURNING and DEFAULT VALUES in a trigger body. rsqlite
+    // must refuse them too: a stored trigger that the reference cannot parse
+    // makes the whole file unreadable for it.
+    let twins = Twins::new("trigger-refused-body", SETUP);
+    for sql in [
+        "CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO log VALUES (1) RETURNING x; END",
+        "CREATE TRIGGER g AFTER INSERT ON t BEGIN REPLACE INTO log VALUES (1) RETURNING x; END",
+        "CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO log SELECT a FROM t WHERE 1 RETURNING *; END",
+        "CREATE TRIGGER g AFTER INSERT ON t BEGIN UPDATE log SET x=1 RETURNING x; END",
+        "CREATE TRIGGER g AFTER UPDATE ON t BEGIN delete from log returning *; END",
+        "CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO log DEFAULT VALUES; END",
+        "CREATE TRIGGER g AFTER INSERT ON t BEGIN REPLACE INTO log DEFAULT VALUES; END",
+    ] {
+        assert!(!twins.step(sql), "{sql}");
+    }
+    assert!(twins.step("INSERT INTO t VALUES (3, 'z')"));
+    twins.compare(&["t", "log"]);
+}
