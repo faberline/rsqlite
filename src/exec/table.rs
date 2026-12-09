@@ -65,7 +65,8 @@ pub(crate) struct Table {
     pub(crate) rowid_alias: Option<usize>,
     /// The table has an AUTOINCREMENT column.
     pub(crate) autoincrement: bool,
-    /// The indexes that a change keeps correct. `schema_table` has none.
+    /// The indexes that a change keeps correct, in the order of creation.
+    /// `schema_table` has none.
     pub(crate) indexes: Vec<TableIndex>,
     /// The `CHECK` constraints that a change keeps correct.
     pub(crate) checks: Vec<Check>,
@@ -249,6 +250,7 @@ impl Table {
         // it can read the index's columns from its SQL text.
         let mut unreadable = false;
         let mut automatic: Vec<u32> = Vec::new();
+        let mut explicit = Vec::new();
         let mut trigger = false;
         let related = entries.iter().filter(|other| {
             other.kind != ObjectKind::Table && other.table_name.eq_ignore_ascii_case(&entry.name)
@@ -257,7 +259,7 @@ impl Table {
             match (other.kind, other.sql.as_deref()) {
                 (ObjectKind::Index, Some(sql)) => {
                     match readable_index(&table, other.root_page, sql) {
-                        Some(index) => table.indexes.push(index),
+                        Some(index) => explicit.push(index),
                         None => unreadable = true,
                     }
                 }
@@ -281,6 +283,9 @@ impl Table {
         } else {
             unreadable = true;
         }
+        // `indexes` is in the order of creation: the automatic indexes come
+        // with the table, the other indexes come later, in schema order.
+        table.indexes.extend(explicit);
         let limit = match create.write_limits.first() {
             Some(limit) => Some(limit.clone()),
             None if unreadable => Some("an index that rsqlite cannot change".to_string()),

@@ -81,6 +81,18 @@ INSERT INTO t VALUES (1, 10, 20, 30), (2, 11, 21, 31), (3, 12, 22, 32);";
         assert_eq!(twins.step(sql), accepted, "{sql}");
         twins.compare(&["t"]);
     }
+    // FAIL on c in the second row: an error, and the first row of the statement stays.
+    let twins = Twins::new("table_conflict_unique_fail_keeps", setup);
+    assert!(!twins.step("INSERT INTO t VALUES (9, 99, 99, 99), (10, 99, 99, 32)"));
+    twins.compare(&["t"]);
+    // A plain UPDATE takes the REPLACE of a: row 2 is replaced.
+    let twins = Twins::new("table_conflict_unique_update_replace", setup);
+    assert!(twins.step("UPDATE t SET a = 11 WHERE id = 1"));
+    twins.compare(&["t"]);
+    // A plain UPDATE takes the IGNORE of b: nothing changes.
+    let twins = Twins::new("table_conflict_unique_update_ignore", setup);
+    assert!(twins.step("UPDATE t SET b = 21 WHERE id = 1"));
+    twins.compare(&["t"]);
     // The OR clause of the statement wins over the constraint actions.
     let twins = Twins::new("table_conflict_unique_or", setup);
     assert!(twins.step("INSERT OR REPLACE INTO t VALUES (9, 99, 21, 99)"));
@@ -107,6 +119,7 @@ PRIMARY KEY (b, a) ON CONFLICT IGNORE)"
     assert!(twins.step("CREATE TABLE v(a INT UNIQUE, UNIQUE (a) ON CONFLICT IGNORE)"));
     assert!(twins.step("INSERT INTO v VALUES (1)"));
     assert!(twins.step("INSERT INTO v VALUES (1)"));
+    // `compare` also checks the schema text that rsqlite keeps for each table.
     twins.compare(&["t", "v"]);
 }
 
@@ -126,6 +139,7 @@ fn rowid_actions() {
     );
     assert!(twins.step("INSERT INTO a VALUES (1, 'x')"));
     assert!(twins.step("INSERT INTO a VALUES (1, 'y')"));
+    // `compare` also checks the schema text that rsqlite keeps for each table.
     twins.compare(&["t", "s", "a", "sqlite_sequence"]);
 }
 
@@ -140,6 +154,62 @@ INSERT INTO m VALUES (1, 10), (2, 20);",
     // and deletes nothing, even though the unique conflict would replace.
     assert!(!twins.step("INSERT INTO m VALUES (1, 20)"));
     twins.compare(&["m"]);
+}
+
+#[test]
+fn unique_check_order() {
+    // SQLite checks the index made last first, so the first index whose
+    // action is not REPLACE in that order decides the row.
+    let setup = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INT UNIQUE ON CONFLICT FAIL, \
+b INT UNIQUE ON CONFLICT IGNORE, c INT UNIQUE ON CONFLICT ROLLBACK); \
+INSERT INTO t VALUES (1, 10, 20, 30);";
+    let cases: [(&str, bool); 2] = [
+        // b (IGNORE) is checked before a (FAIL): the row is skipped.
+        ("INSERT INTO t VALUES (9, 10, 20, 99)", true),
+        // c (ROLLBACK) is checked before a (FAIL): the error names t.c.
+        ("INSERT INTO t VALUES (9, 10, 99, 30)", false),
+    ];
+    for (sql, accepted) in cases {
+        let twins = Twins::new("table_conflict_order", setup);
+        assert_eq!(twins.step(sql), accepted, "{sql}");
+        twins.compare(&["t"]);
+    }
+    // A table-level key is made after the column keys: c (FAIL) decides before b (IGNORE).
+    let twins = Twins::new(
+        "table_conflict_order_table_key",
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, b INT UNIQUE ON CONFLICT IGNORE, c INT, \
+UNIQUE (c) ON CONFLICT FAIL); INSERT INTO t VALUES (1, 20, 30);",
+    );
+    assert!(!twins.step("INSERT INTO t VALUES (9, 20, 30)"));
+    twins.compare(&["t"]);
+    // An index made by CREATE UNIQUE INDEX comes after the keys of the table,
+    // so its error comes first.
+    let twins = Twins::new(
+        "table_conflict_order_index",
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, a INT UNIQUE, b INT UNIQUE, c INT); \
+CREATE UNIQUE INDEX ic ON t(c); INSERT INTO t VALUES (1, 1, 1, 1);",
+    );
+    assert!(!twins.step("INSERT INTO t VALUES (1, 1, 1, 1)"));
+    assert!(!twins.step("INSERT INTO t VALUES (2, 1, 1, 1)"));
+    assert!(!twins.step("INSERT INTO t VALUES (2, 1, 1, 2)"));
+    assert!(twins.step("INSERT OR IGNORE INTO t VALUES (2, 1, 1, 2)"));
+    twins.compare(&["t"]);
+    // A rowid REPLACE does not stop the row, so an IGNORE key still skips it.
+    let twins = Twins::new(
+        "table_conflict_order_rowid_replace",
+        "CREATE TABLE t(id INTEGER PRIMARY KEY ON CONFLICT REPLACE, \
+a INT UNIQUE ON CONFLICT IGNORE); INSERT INTO t VALUES (1, 1), (2, 2);",
+    );
+    assert!(twins.step("INSERT INTO t VALUES (1, 2)"));
+    twins.compare(&["t"]);
+    // A rowid FAIL is checked before the keys.
+    let twins = Twins::new(
+        "table_conflict_order_rowid_fail",
+        "CREATE TABLE t(id INTEGER PRIMARY KEY ON CONFLICT FAIL, \
+a INT UNIQUE ON CONFLICT IGNORE); INSERT INTO t VALUES (1, 1), (2, 2);",
+    );
+    assert!(!twins.step("INSERT INTO t VALUES (1, 2)"));
+    twins.compare(&["t"]);
 }
 
 #[test]

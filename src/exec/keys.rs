@@ -52,6 +52,8 @@ pub(super) fn insert_keys(
 /// each unique index whose indexed values are all not NULL, the rowid of each
 /// entry with equal values, except the rowid `except`. A rowid that matches
 /// two indexes is listed once for each index: each index has its own action.
+/// The indexes come in SQLite's order of the checks: the index made last
+/// comes first (`Table::indexes` is in the order of creation).
 pub(super) fn find_unique_conflicts(
     pager: &mut Pager,
     table: &Table,
@@ -59,7 +61,7 @@ pub(super) fn find_unique_conflicts(
     except: Option<i64>,
 ) -> Result<Vec<(i64, Vec<usize>)>> {
     let mut found: Vec<(i64, Vec<usize>)> = Vec::new();
-    for index in &table.indexes {
+    for index in table.indexes.iter().rev() {
         let values: Vec<Value> = index.columns.iter().map(|c| row[*c].clone()).collect();
         if !index.unique || values.contains(&Value::Null) {
             continue;

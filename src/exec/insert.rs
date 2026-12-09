@@ -234,7 +234,8 @@ pub(super) fn action_for(
 
 /// Decide what a new row does when it conflicts with the rows `found`. Each
 /// conflict has its own action. The first action that is not `REPLACE`
-/// decides, in the order of `found`; the rows of the `REPLACE` conflicts are
+/// decides, in the order of `found` (SQLite's order of the checks: the rowid,
+/// then the index made last first); the rows of the `REPLACE` conflicts are
 /// deleted only when none of them stops the row. Returns `false` when the row
 /// is skipped.
 pub(super) fn resolve_conflicts(
