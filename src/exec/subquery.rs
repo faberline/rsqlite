@@ -11,9 +11,10 @@
 use super::expr::{has_column, outer_column, Outer};
 use super::select::{alias_expr, run_select_typed, QueryResult};
 use super::table::Table;
+use super::trigger::take_raised;
 use super::with::Context;
 use crate::error::{Error, Result};
-use crate::sql::{Affinity, Expr, ResultColumn, Select, SubqueryTest};
+use crate::sql::{Affinity, Expr, Query, ResultColumn, Select, SubqueryTest};
 use crate::storage::Pager;
 use crate::value::Value;
 use std::cell::Cell;
@@ -122,7 +123,22 @@ impl Resolver<'_> {
             used: &used,
             parent: self.outer,
         };
-        let (result, types) = run_select_typed(self.pager, inner, self.cx, Some(&frame))?;
+        let (result, types) = match run_select_typed(self.pager, inner, self.cx, Some(&frame)) {
+            // A `RAISE` in the subquery: SQLite runs a subquery only when
+            // its value is needed, so it runs again for each row that needs
+            // it.
+            Err(_) if take_raised().is_some() => {
+                let columns = vec![String::new(); inner.columns.len()];
+                let rows = Vec::new();
+                let result = QueryResult { columns, rows };
+                return Ok(Probe {
+                    result,
+                    affinity: None,
+                    correlated: true,
+                });
+            }
+            outcome => outcome?,
+        };
         Ok(Probe {
             affinity: types.first().and_then(|column| column.affinity),
             result,
@@ -176,6 +192,8 @@ impl Resolver<'_> {
                 self.scalar(inner, probe)
             }
             Expr::Exists(inner) => {
+                refuse_unread_raise(inner)?;
+                let inner = &exists_select(inner);
                 let probe = self.probe(inner)?;
                 match probe.correlated {
                     true => Expr::Inner {
@@ -292,6 +310,10 @@ impl Resolver<'_> {
                     otherwise: self.optional(otherwise)?,
                 }
             }
+            Expr::Raise { action, message } => Expr::Raise {
+                action: *action,
+                message: self.optional(message)?,
+            },
             Expr::Function { name, args } => {
                 let mut resolved = Vec::with_capacity(args.len());
                 for arg in args {
@@ -337,6 +359,174 @@ struct Probe {
     affinity: Option<Affinity>,
     /// Whether the subquery read a column of the row of the query.
     correlated: bool,
+}
+
+/// The `SELECT` of `EXISTS`: only whether it gives a row counts, so, as in
+/// SQLite, its `ORDER BY` terms and its result columns do not run. They are
+/// still resolved, so an unknown name or a position out of range is an
+/// error, as in SQLite. The copy has `rows_only` (see `select_body`): its
+/// result columns are bound but never run. `DISTINCT`, `GROUP BY`, `HAVING`
+/// and the aggregates still decide the number of rows, and the argument of
+/// an aggregate still runs for each row. A `GROUP BY` position or alias and
+/// a `HAVING` alias run the expression of the column, as in SQLite. Each
+/// `ORDER BY` term that is not a position or a name becomes
+/// `CASE WHEN 0 THEN <expr> END`. `LIMIT` and `OFFSET` stay.
+fn exists_select(select: &Select) -> Box<Select> {
+    let mut changed = select.clone();
+    changed.rows_only = true;
+    for term in &mut changed.order_by {
+        // A bare integer is the position of a result column, and a bare
+        // name can be the alias of one. Neither runs anything.
+        if !matches!(
+            term.expr,
+            Expr::Literal(Value::Integer(_)) | Expr::Column { .. }
+        ) {
+            term.expr = never_run(term.expr.clone());
+        }
+    }
+    Box::new(changed)
+}
+
+/// SQLite flattens a subquery in `FROM` into a query whose rows nobody
+/// reads (a `SELECT` in a trigger body, or the `SELECT` of `EXISTS`), and
+/// then drops its `ORDER BY`: a `RAISE` there never runs. `rsqlite` does not
+/// flatten, so it refuses such a `RAISE` (README, "Known differences").
+/// SQLite keeps the `ORDER BY` when the outer query has an aggregate,
+/// `GROUP BY` or `HAVING`, or when the subquery has `DISTINCT`, an
+/// aggregate, `GROUP BY`, `HAVING` or `OFFSET`; `rsqlite` runs these as
+/// SQLite does.
+pub(super) fn refuse_unread_raise(select: &Select) -> Result<()> {
+    let Some(from) = select.from.as_ref().filter(|_| !grouped(select)) else {
+        return Ok(());
+    };
+    let tables = std::iter::once(&from.first).chain(from.joins.iter().map(|join| &join.table));
+    for inner in tables.filter_map(|table| table.subquery.as_deref()) {
+        if inner.distinct || inner.offset != 0 || grouped(inner) {
+            continue;
+        }
+        // SQLite drops the whole term, so a `RAISE` in a subquery of the
+        // term never runs either.
+        if inner.order_by.iter().any(|term| raises(&term.expr)) {
+            let what = "RAISE in the ORDER BY of a subquery in FROM whose rows nobody reads";
+            return Err(Error::Unsupported(what.to_string()));
+        }
+        refuse_unread_raise(inner)?;
+    }
+    Ok(())
+}
+
+/// Whether `expr` has a `RAISE`, also inside a subquery of it.
+fn raises(expr: &Expr) -> bool {
+    any_node(expr, &|expr| match expr {
+        Expr::Raise { .. } => true,
+        Expr::Subquery(select)
+        | Expr::Exists(select)
+        | Expr::InSelect { select, .. }
+        | Expr::Inner { select, .. } => select_raises(select),
+        _ => false,
+    })
+}
+
+/// Whether a part of `select` has a `RAISE`, also inside a subquery.
+fn select_raises(select: &Select) -> bool {
+    let columns = select.columns.iter().filter_map(|column| match column {
+        ResultColumn::Expr { expr, .. } => Some(expr),
+        ResultColumn::Star => None,
+    });
+    let joins = select.from.iter().flat_map(|from| from.joins.iter());
+    let tables = select.from.iter().flat_map(|from| {
+        std::iter::once(&from.first).chain(from.joins.iter().map(|join| &join.table))
+    });
+    let common = select.with.iter().flat_map(|with| with.tables.iter());
+    common.map(|table| &table.query).any(query_raises)
+        || tables
+            .filter_map(|table| table.subquery.as_deref())
+            .any(select_raises)
+        || columns
+            .chain(joins.filter_map(|join| join.on.as_ref()))
+            .chain(&select.where_clause)
+            .chain(&select.group_by)
+            .chain(&select.having)
+            .chain(select.order_by.iter().map(|term| &term.expr))
+            .any(raises)
+}
+
+/// Whether a part of `query` has a `RAISE`, also inside a subquery.
+fn query_raises(query: &Query) -> bool {
+    match query {
+        Query::Select(select) => select_raises(select),
+        Query::Compound(compound) => {
+            let parts = std::iter::once(&compound.first);
+            parts
+                .chain(compound.rest.iter().map(|(_, select)| select))
+                .any(select_raises)
+                || compound.order_by.iter().any(|term| raises(&term.expr))
+        }
+    }
+}
+
+/// Whether `select` has `GROUP BY`, `HAVING` or an aggregate in a result
+/// column.
+fn grouped(select: &Select) -> bool {
+    let aggregate = |expr: &Expr| matches!(expr, Expr::Aggregate { .. });
+    let has_aggregate = |column: &ResultColumn| match column {
+        ResultColumn::Expr { expr, .. } => any_node(expr, &aggregate),
+        ResultColumn::Star => false,
+    };
+    !select.group_by.is_empty()
+        || select.having.is_some()
+        || select.columns.iter().any(has_aggregate)
+}
+
+/// `CASE WHEN 0 THEN <expr> END`: `expr` is resolved but never runs.
+fn never_run(expr: Expr) -> Expr {
+    Expr::Case {
+        base: None,
+        branches: vec![(Expr::Literal(Value::Integer(0)), expr)],
+        otherwise: None,
+    }
+}
+
+/// Whether `expr` or a part of it (not a part of a subquery) is `is`.
+fn any_node(expr: &Expr, is: &dyn Fn(&Expr) -> bool) -> bool {
+    if is(expr) {
+        return true;
+    }
+    let one = |expr: &Expr| any_node(expr, is);
+    let boxed = |expr: &Option<Box<Expr>>| expr.as_deref().is_some_and(one);
+    match expr {
+        Expr::Literal(_)
+        | Expr::Column { .. }
+        | Expr::Subquery(_)
+        | Expr::Exists(_)
+        | Expr::Outer { .. }
+        | Expr::Inner { .. } => false,
+        Expr::Not(inner) | Expr::Negate(inner) | Expr::BitNot(inner) => one(inner),
+        Expr::Cast { value, .. } | Expr::InSelect { value, .. } => one(value),
+        Expr::Compare(_, left, right)
+        | Expr::And(left, right)
+        | Expr::Or(left, right)
+        | Expr::Binary(_, left, right) => one(left) || one(right),
+        Expr::Pattern {
+            value,
+            pattern,
+            escape,
+            ..
+        } => one(value) || one(pattern) || boxed(escape),
+        Expr::InList { value, list, .. } => one(value) || list.iter().any(one),
+        Expr::Case {
+            base,
+            branches,
+            otherwise,
+        } => {
+            boxed(base)
+                || branches.iter().any(|(when, then)| one(when) || one(then))
+                || boxed(otherwise)
+        }
+        Expr::Function { args, .. } => args.iter().any(one),
+        Expr::Aggregate { arg, separator, .. } => boxed(arg) || boxed(separator),
+        Expr::Raise { message, .. } => boxed(message),
+    }
 }
 
 /// A subquery as a value, or in `IN`, gives one column.
@@ -576,5 +766,209 @@ mod tests {
         let mut db = database("CREATE TABLE t(a); INSERT INTO t VALUES (5);");
         let rows = db.query("SELECT a + 1 FROM t").unwrap().rows;
         assert_eq!(rows, vec![vec![Value::Integer(6)]]);
+    }
+
+    /// The first body statement of the trigger `sql`, when that statement is
+    /// a `SELECT`; else `None`.
+    fn first_select(sql: &str) -> Option<crate::sql::Select> {
+        use crate::sql::{parse, Statement};
+        if let Statement::CreateTrigger(mut create) = parse(sql).unwrap().remove(0) {
+            if let Statement::Select(select) = create.body.remove(0) {
+                return Some(select);
+            }
+        }
+        None
+    }
+
+    /// The `SELECT` of the body of a trigger with the body `body`.
+    fn body_select(body: &str) -> crate::sql::Select {
+        let sql = format!("CREATE TRIGGER g BEFORE INSERT ON t BEGIN {body}; END");
+        first_select(&sql).unwrap()
+    }
+
+    #[test]
+    fn the_helpers_give_nothing_for_another_statement() {
+        assert!(first_select("SELECT 1").is_none());
+        assert!(
+            first_select("CREATE TRIGGER g BEFORE INSERT ON t BEGIN DELETE FROM t; END").is_none()
+        );
+        assert!(exprs(&body_select("SELECT * FROM t")).is_empty());
+    }
+
+    /// The expressions of the result columns of `select`.
+    fn exprs(select: &crate::sql::Select) -> Vec<crate::sql::Expr> {
+        use crate::sql::ResultColumn;
+        let expr = |column: &ResultColumn| match column {
+            ResultColumn::Expr { expr, .. } => Some(expr.clone()),
+            _ => None,
+        };
+        select.columns.iter().filter_map(expr).collect()
+    }
+
+    #[test]
+    fn any_node_finds_a_raise_in_each_kind_of_expression() {
+        use super::any_node;
+        use crate::sql::{Expr, Select, SubqueryTest};
+        let raise = |expr: &Expr| matches!(expr, Expr::Raise { .. });
+        let found = body_select(
+            "SELECT NOT RAISE(IGNORE), -RAISE(IGNORE), ~RAISE(IGNORE), \
+             CAST(RAISE(IGNORE) AS INT), RAISE(IGNORE) IN (SELECT 1), 1 = RAISE(IGNORE), \
+             0 AND RAISE(IGNORE), 0 OR RAISE(IGNORE), 1 + RAISE(IGNORE), \
+             'a' LIKE 'b' ESCAPE RAISE(IGNORE), 1 IN (2, RAISE(IGNORE)), \
+             CASE RAISE(IGNORE) WHEN 1 THEN 2 END, CASE WHEN 1 THEN RAISE(IGNORE) END, \
+             CASE WHEN 1 THEN 2 ELSE RAISE(IGNORE) END, abs(RAISE(IGNORE)), \
+             count(RAISE(IGNORE)), group_concat(1, RAISE(IGNORE)), RAISE(IGNORE)",
+        );
+        for expr in exprs(&found) {
+            assert!(any_node(&expr, &raise), "{expr:?}");
+        }
+        let not_found = body_select(
+            "SELECT (SELECT RAISE(IGNORE)), EXISTS (SELECT RAISE(IGNORE)), a, 1, \
+             'a' LIKE 'b', CASE WHEN 1 THEN 2 END, count(*), group_concat(a) FROM t",
+        );
+        let mut exprs = exprs(&not_found);
+        exprs.push(Expr::Outer {
+            value: Value::Null,
+            affinity: crate::sql::Affinity::Blob,
+            name: None,
+        });
+        exprs.push(Expr::Inner {
+            test: SubqueryTest::Exists,
+            affinity: None,
+            select: Box::new(Select::default()),
+        });
+        for expr in exprs {
+            assert!(!any_node(&expr, &raise), "{expr:?}");
+        }
+        let aggregate = |expr: &Expr| matches!(expr, Expr::Aggregate { .. });
+        let message = body_select("SELECT RAISE(ABORT, count(*))");
+        assert!(any_node(&super::tests::exprs(&message)[0], &aggregate));
+    }
+
+    #[test]
+    fn exists_never_runs_its_order_by_or_its_result_columns() {
+        use super::{exists_select, never_run};
+        use crate::sql::Expr;
+        let select = body_select("SELECT *, a, RAISE(IGNORE) AS r FROM t ORDER BY a + 1 LIMIT 2");
+        let changed = exists_select(&select);
+        assert!(changed.rows_only && !select.rows_only);
+        assert_eq!(changed.columns, select.columns);
+        assert_eq!(changed.order_by.len(), 1);
+        let term = select.order_by[0].expr.clone();
+        assert_eq!(changed.order_by[0].expr, never_run(term));
+        assert!(matches!(changed.order_by[0].expr, Expr::Case { .. }));
+        assert_eq!((changed.limit, changed.from), (select.limit, select.from));
+        let select = body_select("SELECT * FROM t ORDER BY 1, a DESC");
+        let changed = exists_select(&select);
+        assert_eq!(changed.order_by, select.order_by);
+    }
+
+    #[test]
+    fn the_result_columns_of_exists_never_run_but_its_aggregates_do() {
+        let mut db = database("CREATE TABLE e(v); INSERT INTO e VALUES (1), (2);");
+        let overflow = "abs(-9223372036854775808)";
+        for (sql, want) in [
+            (
+                format!("SELECT EXISTS (SELECT DISTINCT {overflow} FROM e)"),
+                1,
+            ),
+            (
+                format!("SELECT EXISTS (SELECT count(*) + {overflow} FROM e)"),
+                1,
+            ),
+            (
+                format!("SELECT EXISTS (SELECT {overflow} FROM e GROUP BY v HAVING 1)"),
+                1,
+            ),
+            (
+                format!("SELECT EXISTS (SELECT *, {overflow} FROM e GROUP BY 1)"),
+                1,
+            ),
+            (
+                "SELECT EXISTS (SELECT count(*) FROM e WHERE 0)".to_string(),
+                1,
+            ),
+            (
+                "SELECT EXISTS (SELECT v FROM e GROUP BY v HAVING v > 5)".to_string(),
+                0,
+            ),
+        ] {
+            let rows = db.query(&sql).unwrap().rows;
+            assert_eq!(rows, vec![vec![Value::Integer(want)]], "{sql}");
+        }
+        for sql in [
+            format!("SELECT EXISTS (SELECT sum({overflow}) FROM e)"),
+            format!("SELECT EXISTS (SELECT {overflow} FROM e GROUP BY 1)"),
+            format!("SELECT EXISTS (SELECT *, {overflow} FROM e GROUP BY 2)"),
+            format!("SELECT EXISTS (SELECT {overflow} AS a FROM e GROUP BY a)"),
+            format!("SELECT EXISTS (SELECT {overflow} AS a FROM e GROUP BY v HAVING a)"),
+        ] {
+            assert_eq!(sql_error(&mut db, &sql), "integer overflow", "{sql}");
+        }
+        let sql = format!("SELECT EXISTS (SELECT {overflow} AS v FROM e GROUP BY v)");
+        assert_eq!(db.query(&sql).unwrap().rows, vec![vec![Value::Integer(1)]]);
+    }
+
+    #[test]
+    fn a_raise_in_the_order_by_of_an_unread_subquery_in_from_is_refused() {
+        use super::refuse_unread_raise;
+        let raise = "ORDER BY RAISE(IGNORE)";
+        for body in [
+            format!("SELECT * FROM (SELECT a FROM t {raise})"),
+            format!("SELECT * FROM (SELECT a FROM t {raise} LIMIT 5) WHERE a > 0"),
+            format!("SELECT DISTINCT a FROM (SELECT a FROM t {raise})"),
+            "SELECT * FROM t AS u, (SELECT a FROM t ORDER BY 1 + RAISE(IGNORE))".to_string(),
+            format!("SELECT * FROM (SELECT * FROM (SELECT a FROM t {raise}))"),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (SELECT RAISE(IGNORE)))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY EXISTS (SELECT 1 WHERE RAISE(IGNORE)))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY a IN (SELECT a FROM t GROUP BY RAISE(IGNORE)))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (SELECT 1 FROM t HAVING RAISE(IGNORE)))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (SELECT 1 FROM t ORDER BY RAISE(IGNORE)))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (SELECT 1 FROM t JOIN t AS u ON RAISE(IGNORE)))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (SELECT * FROM (SELECT RAISE(IGNORE))))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (WITH q AS (SELECT RAISE(IGNORE)) SELECT * FROM q))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (WITH q AS (SELECT 1 UNION SELECT RAISE(IGNORE)) SELECT * FROM q))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (WITH q AS (SELECT 1 UNION SELECT 2 ORDER BY RAISE(IGNORE)) SELECT * FROM q))".to_string(),
+        ] {
+            let error = refuse_unread_raise(&body_select(&body)).unwrap_err();
+            let want =
+                "unsupported: RAISE in the ORDER BY of a subquery in FROM whose rows nobody reads";
+            assert_eq!(error.to_string(), want, "{body}");
+        }
+        for body in [
+            "SELECT 1".to_string(),
+            "SELECT * FROM t".to_string(),
+            format!("SELECT count(*) FROM (SELECT a FROM t {raise})"),
+            format!("SELECT a FROM (SELECT a FROM t {raise}) GROUP BY a"),
+            format!("SELECT a FROM (SELECT a FROM t {raise}) HAVING 1"),
+            format!("SELECT * FROM (SELECT DISTINCT a FROM t {raise})"),
+            format!("SELECT * FROM (SELECT a, count(*) FROM t GROUP BY a {raise})"),
+            format!("SELECT * FROM (SELECT a FROM t {raise} LIMIT 1 OFFSET 1)"),
+            "SELECT * FROM t AS u, (SELECT a FROM t ORDER BY a)".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (SELECT * FROM t))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (WITH q AS (SELECT 1 UNION SELECT 2 ORDER BY 1) SELECT * FROM q))".to_string(),
+        ] {
+            assert!(refuse_unread_raise(&body_select(&body)).is_ok(), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_trigger_refuses_a_raise_in_an_unread_subquery_order_by() {
+        let mut db = database(
+            "CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1), (2); \
+             CREATE TRIGGER g BEFORE INSERT ON c BEGIN \
+             SELECT 1 WHERE EXISTS (SELECT * FROM (SELECT v FROM e ORDER BY RAISE(IGNORE))); END;",
+        );
+        let want =
+            "unsupported: RAISE in the ORDER BY of a subquery in FROM whose rows nobody reads";
+        assert_eq!(sql_error(&mut db, "INSERT INTO c VALUES (1)"), want);
+        let mut db = database(
+            "CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1), (2); \
+             CREATE TRIGGER g BEFORE INSERT ON c BEGIN \
+             SELECT * FROM (SELECT v FROM e ORDER BY RAISE(IGNORE)); END;",
+        );
+        assert_eq!(sql_error(&mut db, "INSERT INTO c VALUES (1)"), want);
+        let rows = db.query("SELECT count(*) FROM c").unwrap().rows;
+        assert_eq!(rows, vec![vec![Value::Integer(0)]]);
     }
 }

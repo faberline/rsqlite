@@ -9,13 +9,16 @@
 use super::arith::{arith, bit_not, negate};
 use super::cast::cast;
 use super::compare::{and, compare, conversion, from_truth, or, truth, Conversion};
+use super::condition::holds;
 use super::function;
 use super::pattern::{escape_of, pattern_value, Escape};
 use super::select::QueryResult;
 use super::table::{Column, Table};
+use super::trigger::raise_error;
 use crate::error::{Error, Result};
 use crate::sql::{
-    Affinity, AggregateFunc, BinaryOp, CompareOp, Expr, PatternOp, Select, SubqueryTest,
+    Affinity, AggregateFunc, BinaryOp, CompareOp, ConflictAction, Expr, PatternOp, Select,
+    SubqueryTest,
 };
 use crate::value::Value;
 use std::cell::Cell;
@@ -67,6 +70,8 @@ pub(crate) enum Bound {
     Outer(Value, Affinity, Option<String>),
     /// A subquery that runs for each row: see `Expr::Inner`.
     Subquery(Test, Box<Select>),
+    /// `RAISE` in a trigger: see `Expr::Raise`. Its value is an error.
+    Raise(ConflictAction, Option<Box<Bound>>),
 }
 
 /// What a subquery gives: see [`SubqueryTest`].
@@ -234,6 +239,13 @@ pub(crate) fn bind_with(
         Expr::Subquery(_) | Expr::Exists(_) | Expr::InSelect { .. } => {
             return Err(Error::Unsupported("a subquery in this place".to_string()))
         }
+        Expr::Raise { action, message } => Bound::Raise(
+            *action,
+            match message {
+                Some(message) => Some(Box::new(bind_with(message, tables, aggregates)?)),
+                None => None,
+            },
+        ),
         Expr::Function { name, args } => Bound::Function(
             name.to_ascii_lowercase(),
             args.iter()
@@ -497,11 +509,25 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Result<Value> {
             otherwise,
         } => eval_case(base.as_deref(), branches, otherwise.as_deref(), row),
         Bound::Function(name, args) => {
+            if let Some(value) = eval_lazy(name, args, row)? {
+                return Ok(value);
+            }
             let values = args
                 .iter()
                 .map(|arg| eval(arg, row))
                 .collect::<Result<Vec<_>>>()?;
             function::call(name, values)
+        }
+        Bound::Raise(action, message) => {
+            // The message is text; a NULL message is empty.
+            let text = match message {
+                Some(message) => match cast(eval(message, row)?, Affinity::Text) {
+                    Value::Text(text) => text,
+                    _ => String::new(),
+                },
+                None => String::new(),
+            };
+            Err(raise_error(*action, text))
         }
     }
 }
@@ -564,6 +590,36 @@ fn eval_in(
 /// `CASE`: the first branch that is taken gives its result. Without a base a
 /// branch is taken when its `WHEN` is true. With a base it is taken when the
 /// base equals the `WHEN`. A branch after the taken one is not evaluated.
+/// `coalesce`, `ifnull` and `iif` run an argument only when the arguments
+/// before it do not decide the value, as in SQLite. Other functions give
+/// `None`: they run all their arguments.
+fn eval_lazy(name: &str, args: &[Bound], row: &Row) -> Result<Option<Value>> {
+    match name {
+        "coalesce" | "ifnull" => {
+            for arg in args {
+                let value = eval(arg, row)?;
+                if value != Value::Null {
+                    return Ok(Some(value));
+                }
+            }
+            Ok(Some(Value::Null))
+        }
+        "iif" => {
+            let (pairs, rest) = args.as_chunks::<2>();
+            for [when, then] in pairs {
+                if holds(when, row)? {
+                    return eval(then, row).map(Some);
+                }
+            }
+            match rest {
+                [otherwise] => eval(otherwise, row).map(Some),
+                _ => Ok(Some(Value::Null)),
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
 fn eval_case(
     base: Option<&Bound>,
     branches: &[(Conversion, Bound, Bound)],
@@ -575,10 +631,12 @@ fn eval_case(
         None => None,
     };
     for (convert, when, then) in branches {
-        let when = eval(when, row)?;
         let taken = match &base {
-            Some(base) => compare(CompareOp::Eq, base.clone(), when, *convert) == Value::Integer(1),
-            None => truth(&when) == Some(true),
+            Some(base) => {
+                let when = eval(when, row)?;
+                compare(CompareOp::Eq, base.clone(), when, *convert) == Value::Integer(1)
+            }
+            None => holds(when, row)?,
         };
         if taken {
             return eval(then, row);

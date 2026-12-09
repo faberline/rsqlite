@@ -2,6 +2,7 @@
 
 use super::change::replace_row;
 use super::compare::{apply_affinity, truth};
+use super::condition::holds;
 use super::expr::Bound;
 use super::expr::{bind, eval, Row, ROWID_NAMES};
 use super::index::unique_failed;
@@ -179,12 +180,16 @@ pub(crate) fn run_insert_in(
                 new[alias] = Value::Integer(new_rowid);
             }
             let new = Some((new_rowid, new.as_slice()));
-            fire_triggers(pager, &table, &before, None, new, insert.conflict, running)?;
+            if !fire_triggers(pager, &table, &before, None, new, insert.conflict, running)? {
+                // `RAISE(IGNORE)`: the row is not written.
+                continue;
+            }
         }
         match insert_values(pager, &table, insert.conflict, rowid, values, &clauses)? {
             Written::Row(rowid, values) => {
                 if !after.is_empty() {
                     let new = Some((rowid, values.as_slice()));
+                    // After `RAISE(IGNORE)` the row stays written.
                     fire_triggers(pager, &table, &after, None, new, insert.conflict, running)?;
                 }
                 written.push((rowid, values));
@@ -522,7 +527,7 @@ fn update_row(
         inner: None,
     };
     if let Some(filter) = where_clause {
-        if truth(&eval(filter, &row)?) != Some(true) {
+        if !holds(filter, &row)? {
             return Ok(Written::Skipped);
         }
     }

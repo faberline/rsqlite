@@ -221,3 +221,71 @@ fn default_values_in_a_body_is_a_syntax_error() {
         "near \"default\": syntax error"
     );
 }
+
+/// The result columns of the first body statement of the trigger `sql`, when
+/// that statement is a `SELECT`.
+fn first_columns(sql: &str) -> Vec<super::Expr> {
+    let mut columns = Vec::new();
+    if let Statement::Select(select) = &trigger(sql).body[0] {
+        for column in &select.columns {
+            if let super::ResultColumn::Expr { expr, .. } = column {
+                columns.push(expr.clone());
+            }
+        }
+    }
+    columns
+}
+
+#[test]
+fn raise_parses_in_a_trigger() {
+    use super::ConflictAction::{Abort, Fail, Ignore, Rollback};
+    use super::Expr;
+    use crate::Value;
+    let raise = |action, message: Option<Value>| Expr::Raise {
+        action,
+        message: message.map(|value| Box::new(Expr::Literal(value))),
+    };
+    let sql = "CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT RAISE(IGNORE), \
+        raise(abort, 'x'), RAISE(FAIL, 1), RAISE(ROLLBACK, NULL); END";
+    assert_eq!(
+        first_columns(sql),
+        [
+            raise(Ignore, None),
+            raise(Abort, Some(Value::Text("x".into()))),
+            raise(Fail, Some(Value::Integer(1))),
+            raise(Rollback, Some(Value::Null)),
+        ]
+    );
+    let create =
+        trigger("CREATE TRIGGER g BEFORE INSERT ON t WHEN RAISE(IGNORE) BEGIN SELECT 1; END");
+    assert_eq!(create.when, Some(raise(Ignore, None)));
+    // A column named `raise` stays a column.
+    let columns =
+        first_columns("CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT *, raise FROM t; END");
+    assert!(matches!(&columns[..], [Expr::Column { name, .. }] if name == "raise"));
+    // The helper gives no column for a body that does not start with a `SELECT`.
+    let delete = "CREATE TRIGGER g BEFORE INSERT ON t BEGIN DELETE FROM t; END";
+    assert!(first_columns(delete).is_empty());
+}
+
+#[test]
+fn raise_errors() {
+    let body =
+        |raise: &str| format!("CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT {raise}; END");
+    for (raise, near) in [
+        ("RAISE(ABORT)", ")"),
+        ("RAISE(IGNORE, 'x')", ","),
+        ("RAISE(FOO, 'x')", "FOO"),
+    ] {
+        let want = Error::Syntax(format!("near \"{near}\": syntax error"));
+        assert_eq!(parse(&body(raise)), Err(want), "{raise}");
+    }
+    let outside = Error::Sql("RAISE() may only be used within a trigger-program".to_string());
+    for sql in [
+        "SELECT RAISE(IGNORE)",
+        "UPDATE t SET a = RAISE(ABORT, 'x')",
+        "SELECT 1; CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT 1; END; SELECT RAISE(IGNORE)",
+    ] {
+        assert_eq!(parse(sql), Err(outside.clone()), "{sql}");
+    }
+}

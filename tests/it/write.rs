@@ -167,7 +167,7 @@ fn the_parts_that_rsqlite_cannot_keep_correct_are_unsupported() {
     let setup = "CREATE TABLE w(a);
         CREATE INDEX i ON w(a + 1);
         CREATE TABLE g(a);
-        CREATE TRIGGER tr AFTER INSERT ON g BEGIN SELECT RAISE(IGNORE); END;
+        CREATE TRIGGER tr AFTER INSERT ON g BEGIN SELECT CURRENT_TIMESTAMP; END;
         CREATE TABLE k(a PRIMARY KEY DESC, b);
         CREATE TABLE full(id INTEGER PRIMARY KEY);
         INSERT INTO full VALUES (9223372036854775807);";

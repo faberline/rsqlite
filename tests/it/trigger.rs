@@ -203,7 +203,7 @@ fn a_body_that_sqlite_refuses_is_not_stored() {
 #[test]
 fn a_trigger_that_rsqlite_cannot_read_keeps_the_table_read_only() {
     let setup = "CREATE TABLE t(a); \
-        CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT RAISE(IGNORE); END;";
+        CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT CURRENT_TIMESTAMP; END;";
     let twins = Twins::new("trigger-unreadable", setup);
     let message = rsqlite_rows(&twins.ours, "INSERT INTO t VALUES (1)").unwrap_err();
     assert!(message.starts_with("unsupported"), "{message}");

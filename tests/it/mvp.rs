@@ -283,17 +283,12 @@ fn not_supported_list_matches_the_code() {
     assert!(!agents.contains("Not there yet"));
     let twins = Twins::new("mvp-not-supported-list", SETUP);
     let section = not_supported_section(readme);
-    // rsqlite cannot read `RAISE` (#271): the reference program makes the trigger.
-    let raise = "CREATE TABLE gt(a); \
-        CREATE TRIGGER g AFTER INSERT ON gt BEGIN SELECT RAISE(IGNORE); END;";
-    reference::exec(&twins.ours, raise).unwrap();
-    reference::exec(&twins.theirs, raise).unwrap();
     // `UPDATE` triggers with `ON CONFLICT ... DO UPDATE` (#299).
     let update_trigger = "CREATE TABLE gu(a UNIQUE); \
         CREATE TRIGGER gv AFTER UPDATE ON gu BEGIN SELECT 1; END;";
     reference::exec(&twins.ours, update_trigger).unwrap();
     reference::exec(&twins.theirs, update_trigger).unwrap();
-    let features: [(&str, &str); 20] = [
+    let features: [(&str, &str); 19] = [
         ("WITHOUT ROWID", "CREATE TABLE n(a) WITHOUT ROWID"),
         ("STRICT", "CREATE TABLE n(a) STRICT"),
         ("COLLATE", "CREATE TABLE n(a COLLATE NOCASE)"),
@@ -306,7 +301,6 @@ fn not_supported_list_matches_the_code() {
             "NULLS FIRST",
             "SELECT name FROM users ORDER BY age NULLS FIRST",
         ),
-        ("`RAISE`", "INSERT INTO gt VALUES (1)"),
         (
             "CREATE VIRTUAL TABLE",
             "CREATE VIRTUAL TABLE n USING fts5(a)",

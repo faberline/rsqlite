@@ -7,6 +7,7 @@ mod cast;
 mod change;
 mod compare;
 mod compound;
+mod condition;
 mod create;
 mod drop;
 mod expr;

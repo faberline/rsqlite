@@ -73,6 +73,8 @@ impl Parser<'_> {
             self.expect_keyword("EACH")?;
             self.expect_keyword("ROW")?;
         }
+        // `RAISE` is allowed from here to `END`.
+        self.in_trigger = true;
         let when = if self.keyword("WHEN") {
             Some(self.expr()?)
         } else {
@@ -87,6 +89,7 @@ impl Parser<'_> {
                 break;
             }
         }
+        self.in_trigger = false;
         // The text of the statement as SQLite keeps it: from the name to
         // `END`, without `IF NOT EXISTS`.
         let start = self.tokens[name_at].start;

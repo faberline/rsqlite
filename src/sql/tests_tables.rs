@@ -111,3 +111,32 @@ fn insert_update_delete_list_the_tables_of_their_subqueries() {
 fn a_statement_without_tables_is_refused_by_the_helper() {
     names("CREATE TABLE t(a)");
 }
+
+/// The tables of the first body statement of the trigger `sql`, when that
+/// statement is a `SELECT`; else no table.
+fn first_select_tables(sql: &str) -> Vec<TableName> {
+    let mut out = Vec::new();
+    if let Statement::CreateTrigger(create) = parse(sql).unwrap().remove(0) {
+        if let Statement::Select(select) = &create.body[0] {
+            select_tables(select, &mut out);
+        }
+    }
+    out
+}
+
+#[test]
+fn the_message_of_raise_lists_its_tables() {
+    let sql = "CREATE TRIGGER g BEFORE INSERT ON t BEGIN \
+        SELECT RAISE(ABORT, (SELECT max(a) FROM u)), RAISE(IGNORE) FROM v; END";
+    // The helper gives no table for another statement or body.
+    assert!(first_select_tables("SELECT 1 FROM v").is_empty());
+    let delete = "CREATE TRIGGER g BEFORE INSERT ON t BEGIN DELETE FROM v; END";
+    assert!(first_select_tables(delete).is_empty());
+    assert_eq!(
+        first_select_tables(sql),
+        vec![
+            name(SchemaName::Unspecified, "v"),
+            name(SchemaName::Unspecified, "u"),
+        ]
+    );
+}

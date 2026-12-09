@@ -223,6 +223,11 @@ impl<'a> Walk<'a> {
                 }
             }
             Expr::Subquery(select) | Expr::Exists(select) => self.select(select),
+            Expr::Raise { message, .. } => {
+                if let Some(inner) = message {
+                    self.expr(inner);
+                }
+            }
         }
     }
 }

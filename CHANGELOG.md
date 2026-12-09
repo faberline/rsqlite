@@ -26,6 +26,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ([#277](https://github.com/faberline/rsqlite/issues/277)).
 - `BEFORE` triggers fire for each row before it is written, with `WHEN`, `NEW`
   and `OLD` ([#278](https://github.com/faberline/rsqlite/issues/278)).
+- `RAISE(IGNORE)`, `RAISE(ROLLBACK, ...)`, `RAISE(ABORT, ...)` and
+  `RAISE(FAIL, ...)` in the `WHEN` and the body of a trigger
+  ([#297](https://github.com/faberline/rsqlite/issues/297)).
 - `INSERT ... RETURNING` ([#282](https://github.com/faberline/rsqlite/issues/282)).
 - `UPDATE ... RETURNING` and `DELETE ... RETURNING` ([#283](https://github.com/faberline/rsqlite/issues/283)).
 

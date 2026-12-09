@@ -1,7 +1,8 @@
 //! `DELETE` and `UPDATE`: a full scan of one table, then a change to each
 //! row that the `WHERE` keeps.
 
-use super::compare::{apply_affinity, truth};
+use super::compare::apply_affinity;
+use super::condition::Filter;
 use super::expr::{bind, eval, Row, ROWID_NAMES};
 use super::insert::{
     action_for, check_constraints, conflicts, fail, resolve_conflicts, stored_row,
@@ -26,10 +27,16 @@ fn matching(
     table: &Table,
     filter: &Option<Expr>,
 ) -> Result<Vec<(i64, Vec<Value>)>> {
-    let filter = match filter {
-        Some(expr) => Some(bind(expr, std::slice::from_ref(table))?),
-        None => None,
-    };
+    let filter = Filter::new(
+        filter
+            .as_ref()
+            .map(|expr| bind(expr, std::slice::from_ref(table)))
+            .transpose()?,
+    );
+    // The terms that read nothing of the rows run once, before the rows.
+    if !filter.constant_holds()? {
+        return Ok(Vec::new());
+    }
     let encoding = pager.header().text_encoding;
     let mut cursor = TableCursor::new(table.root_page);
     let mut rows = Vec::new();
@@ -40,11 +47,7 @@ fn matching(
             values: &values,
             inner: None,
         };
-        let keep = match &filter {
-            Some(f) => truth(&eval(f, &row)?) == Some(true),
-            None => true,
-        };
-        if keep {
+        if filter.row_holds(&row)? {
             rows.push((rowid, values));
         }
     }
@@ -109,7 +112,10 @@ pub(crate) fn run_delete_in(
             None
         } else {
             let old = Some((rowid, values.as_slice()));
-            fire_triggers(pager, &table, &before, old, None, None, running)?;
+            if !fire_triggers(pager, &table, &before, old, None, None, running)? {
+                // `RAISE(IGNORE)`: the row stays.
+                continue;
+            }
             match stored_row(pager, &table, rowid)? {
                 Some(current) => Some(current),
                 None => continue,
@@ -120,6 +126,7 @@ pub(crate) fn run_delete_in(
         if !after.is_empty() {
             // OLD is the row from before the BEFORE triggers, as in SQLite.
             let old = Some((rowid, values.as_slice()));
+            // After `RAISE(IGNORE)` the row stays deleted.
             fire_triggers(pager, &table, &after, old, None, None, running)?;
         }
         deleted.push((rowid, values));
@@ -229,7 +236,7 @@ pub(crate) fn run_update_in(
             }
             let old_row = Some((rowid, old.as_slice()));
             let new_row = Some((new_rowid, new_row.as_slice()));
-            fire_triggers(
+            let fired = fire_triggers(
                 pager,
                 &table,
                 &before,
@@ -237,7 +244,11 @@ pub(crate) fn run_update_in(
                 new_row,
                 update.conflict,
                 running,
-            )?;
+            );
+            if !fired? {
+                // `RAISE(IGNORE)`: the row keeps its values.
+                continue;
+            }
             let Some(current) = stored_row(pager, &table, rowid)? else {
                 continue;
             };
@@ -268,6 +279,7 @@ pub(crate) fn run_update_in(
             // OLD is the row from before the BEFORE triggers, as in SQLite.
             let old = Some((rowid, old.as_slice()));
             let new = Some((new_rowid, index_row.as_slice()));
+            // After `RAISE(IGNORE)` the row stays changed.
             fire_triggers(pager, &table, &after, old, new, update.conflict, running)?;
         }
         written.push((new_rowid, index_row));
