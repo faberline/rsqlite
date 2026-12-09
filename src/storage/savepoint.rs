@@ -26,7 +26,30 @@ impl Undo {
     }
 }
 
+/// What the end of a failing statement keeps. The constraint checks of an
+/// `INSERT` with a conflict action set it, and `change_in` takes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum OnError {
+    /// Drop the changes of the statement. The default.
+    #[default]
+    Undo,
+    /// Keep the changes of the statement made before the error (`OR FAIL`).
+    Keep,
+    /// Roll back the whole transaction (`OR ROLLBACK`).
+    Rollback,
+}
+
 impl Pager {
+    /// Set what the end of the running statement keeps when it fails.
+    pub(crate) fn set_on_error(&mut self, on_error: OnError) {
+        self.on_error = on_error;
+    }
+
+    /// Take what the failing statement keeps. The next statement starts with `Undo`.
+    pub(crate) fn take_on_error(&mut self) -> OnError {
+        std::mem::take(&mut self.on_error)
+    }
+
     /// Start a statement. This starts a transaction when none is open.
     pub fn begin_statement(&mut self) -> Result<()> {
         self.begin()?;

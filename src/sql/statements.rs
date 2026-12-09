@@ -1,9 +1,9 @@
 //! The parsers of `SELECT`, `INSERT`, `DELETE` and `UPDATE`.
 
 use super::ast::{
-    CommonTable, Compound, Delete, Expr, FromClause, Insert, InsertSource, Join, JoinKind,
-    OrderTerm, Query, ResultColumn, SchemaName, Select, SetOp, Statement, TableRef, Update, With,
-    SUBQUERY_NAME,
+    CommonTable, Compound, ConflictAction, Delete, Expr, FromClause, Insert, InsertSource, Join,
+    JoinKind, OrderTerm, Query, ResultColumn, SchemaName, Select, SetOp, Statement, TableRef,
+    Update, With, SUBQUERY_NAME,
 };
 use super::parser::{unsupported, Parser};
 use super::token::Token;
@@ -387,8 +387,36 @@ impl Parser<'_> {
         Ok((Some(first), 0))
     }
 
+    /// The `INSERT` after the keyword: an optional `OR <action>`, then the rest.
     pub(super) fn insert(&mut self) -> Result<Insert> {
-        self.reject(&["OR"], "INSERT OR with a conflict action")?;
+        let conflict = if self.keyword("OR") {
+            self.conflict_action()?
+        } else {
+            ConflictAction::Abort
+        };
+        self.insert_with(conflict)
+    }
+
+    /// The conflict action that follows `OR` in an `INSERT`.
+    fn conflict_action(&mut self) -> Result<ConflictAction> {
+        let actions = [
+            ("ABORT", ConflictAction::Abort),
+            ("FAIL", ConflictAction::Fail),
+            ("IGNORE", ConflictAction::Ignore),
+            ("REPLACE", ConflictAction::Replace),
+            ("ROLLBACK", ConflictAction::Rollback),
+        ];
+        for (word, action) in actions {
+            if self.keyword(word) {
+                return Ok(action);
+            }
+        }
+        Err(self.syntax_error())
+    }
+
+    /// The `INTO` part of an `INSERT` with the conflict action `conflict`.
+    /// `REPLACE INTO` starts here with `ConflictAction::Replace`.
+    pub(super) fn insert_with(&mut self, conflict: ConflictAction) -> Result<Insert> {
         self.expect_keyword("INTO")?;
         let (schema, table) = self.table_name()?;
         let mut columns = None;
@@ -407,6 +435,7 @@ impl Parser<'_> {
                 table,
                 columns: Some(Vec::new()),
                 source: InsertSource::Values(vec![Vec::new()]),
+                conflict,
             });
         }
         if self.at_any_keyword(&["SELECT", "WITH"]) {
@@ -416,6 +445,7 @@ impl Parser<'_> {
                 table,
                 columns,
                 source: InsertSource::Select(Box::new(select)),
+                conflict,
             });
         }
         self.expect_keyword("VALUES")?;
@@ -434,6 +464,7 @@ impl Parser<'_> {
                     table,
                     columns,
                     source: InsertSource::Values(rows),
+                    conflict,
                 });
             }
         }

@@ -3,7 +3,7 @@
 
 use super::file::{FileStorage, MemStorage, Shm, Storage};
 use super::journal::{roll_back, write_journal};
-use super::savepoint::Undo;
+use super::savepoint::{OnError, Undo};
 use super::wal::{append_commit, checkpoint, WalIndex};
 use crate::error::{Error, Result};
 use crate::format::{Header, TextEncoding, HEADER_SIZE, REFERENCE_VERSION_NUMBER};
@@ -46,6 +46,8 @@ pub struct Pager {
     pub(super) dirty: BTreeMap<u32, Vec<u8>>,
     /// The undo of the statement that runs now.
     pub(super) statement: Option<Undo>,
+    /// What the statement that runs now keeps when it fails.
+    pub(super) on_error: OnError,
     /// The header and the page count from before the transaction.
     saved: Option<(Header, u32)>,
     /// A commit failed. The storage can hold a part of a transaction.
@@ -146,6 +148,7 @@ impl Pager {
             shm: None,
             dirty: BTreeMap::new(),
             statement: None,
+            on_error: OnError::Undo,
             saved: None,
             failed: false,
             master_exists,

@@ -14,7 +14,7 @@ use crate::sql::{
     compound_tables, delete_tables, insert_tables, parse_statement_with, select_tables,
     update_tables, SchemaName, Statement, TableName,
 };
-use crate::storage::{MemStorage, Pager, Storage};
+use crate::storage::{MemStorage, OnError, Pager, Storage};
 use crate::value::Value;
 
 /// An open database.
@@ -407,43 +407,57 @@ impl Database {
     /// statement is one transaction. Inside `BEGIN`, the statement stays in
     /// the open transaction of its pager.
     fn change(&mut self, target: Target, run: impl FnOnce(&mut Pager) -> Result<()>) -> Result<()> {
-        match target {
-            Target::Main => {
-                let explicit = self.explicit;
-                change_in(&mut self.pager, explicit, run)
-            }
-            Target::Temp => {
-                let explicit = self.explicit;
-                change_in(self.temp_pager()?, explicit, run)
+        let explicit = self.explicit;
+        let (result, rolled_back) = match target {
+            Target::Main => change_in(&mut self.pager, explicit, run),
+            Target::Temp => change_in(self.temp_pager()?, explicit, run),
+        };
+        if rolled_back {
+            // `OR ROLLBACK` ends the transaction, as `ROLLBACK` does.
+            self.explicit = false;
+            self.pager.rollback();
+            if let Some(temp) = self.temp.as_mut() {
+                temp.rollback();
             }
         }
+        result
     }
 }
 
 /// The body of `Database::change` for one pager: with `explicit` true, the
-/// transaction stays open after the statement.
+/// transaction stays open after the statement. The flag tells whether the
+/// statement rolled back the whole transaction (`OR ROLLBACK`); the caller
+/// then drops every pager's transaction.
 fn change_in(
     pager: &mut Pager,
     explicit: bool,
     run: impl FnOnce(&mut Pager) -> Result<()>,
-) -> Result<()> {
-    pager.begin_statement()?;
-    let result = run(pager);
-    pager.end_statement(result.is_ok());
-    if explicit {
-        return result;
+) -> (Result<()>, bool) {
+    if let Err(error) = pager.begin_statement() {
+        return (Err(error), false);
     }
+    let result = run(pager);
+    let on_error = pager.take_on_error();
+    if result.is_err() && on_error == OnError::Rollback {
+        pager.rollback();
+        return (result, true);
+    }
+    // `OR FAIL` keeps the changes of the statement made before the error.
+    let keep = result.is_ok() || on_error == OnError::Keep;
+    pager.end_statement(keep);
+    if explicit {
+        return (result, false);
+    }
+    if !keep {
+        pager.rollback();
+        return (result, false);
+    }
+    let committed = pager.commit();
+    // A busy commit leaves the transaction open: drop it.
+    pager.rollback();
     match result {
-        Ok(()) => {
-            let committed = pager.commit();
-            // A busy commit leaves the transaction open: drop it.
-            pager.rollback();
-            committed
-        }
-        Err(error) => {
-            pager.rollback();
-            Err(error)
-        }
+        Ok(()) => (committed, false),
+        Err(error) => (Err(error), false),
     }
 }
 

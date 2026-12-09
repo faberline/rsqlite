@@ -1,6 +1,6 @@
 //! The parser of statements: tokens into a syntax tree.
 
-use super::ast::{SchemaName, Statement};
+use super::ast::{ConflictAction, SchemaName, Statement};
 use super::token::{tokenize_statement, Spanned, Token};
 use crate::error::{Error, Result};
 use crate::value::Value;
@@ -255,6 +255,11 @@ impl Parser<'_> {
                 return self.create_index().map(Statement::CreateIndex);
             }
             return self.create_table().map(Statement::CreateTable);
+        }
+        if self.keyword("REPLACE") {
+            return self
+                .insert_with(ConflictAction::Replace)
+                .map(Statement::Insert);
         }
         if self.keyword("INSERT") {
             return self.insert().map(Statement::Insert);

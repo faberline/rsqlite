@@ -48,6 +48,37 @@ pub(super) fn insert_keys(
     Ok(())
 }
 
+/// The rows of the table that conflict with `row` in a `UNIQUE` index: for
+/// each unique index whose indexed values are all not NULL, the rowid of each
+/// entry with equal values, except the rowid `except`. Each rowid is listed
+/// once, with the columns of the first index that it matches.
+pub(super) fn find_unique_conflicts(
+    pager: &mut Pager,
+    table: &Table,
+    row: &[Value],
+    except: Option<i64>,
+) -> Result<Vec<(i64, Vec<usize>)>> {
+    let mut found: Vec<(i64, Vec<usize>)> = Vec::new();
+    for index in &table.indexes {
+        let values: Vec<Value> = index.columns.iter().map(|c| row[*c].clone()).collect();
+        if !index.unique || values.contains(&Value::Null) {
+            continue;
+        }
+        let mut cursor = IndexCursor::new(index.root_page);
+        while let Some((stored, rowid)) = cursor.next_entry(pager)? {
+            let same = stored.len() == values.len()
+                && stored
+                    .iter()
+                    .zip(&values)
+                    .all(|(a, b)| compare_values(a, b) == Ordering::Equal);
+            if same && except != Some(rowid) && !found.iter().any(|(seen, _)| *seen == rowid) {
+                found.push((rowid, index.columns.clone()));
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Remove the keys of a row from each index. `row` as in `insert_keys`.
 pub(super) fn delete_keys(
     pager: &mut Pager,

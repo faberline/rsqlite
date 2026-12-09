@@ -1,6 +1,16 @@
 use super::file::MemStorage;
 use super::pager::Pager;
+use super::savepoint::OnError;
 use crate::format::{Header, HEADER_SIZE};
+
+#[test]
+fn on_error_is_undo_by_default_and_taken_once() {
+    let mut pager = open();
+    assert_eq!(pager.take_on_error(), OnError::Undo);
+    pager.set_on_error(OnError::Keep);
+    assert_eq!(pager.take_on_error(), OnError::Keep);
+    assert_eq!(pager.take_on_error(), OnError::Undo);
+}
 
 /// A pager on a database of 3 pages of 512 bytes. Page N has the byte N.
 fn open() -> Pager {

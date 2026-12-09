@@ -113,10 +113,6 @@ fn features_that_are_not_supported() {
             "NULLS FIRST and NULLS LAST",
         ),
         (
-            "INSERT OR REPLACE INTO t VALUES (1)",
-            "INSERT OR with a conflict action",
-        ),
-        (
             "UPDATE OR IGNORE t SET a = 1",
             "UPDATE OR with a conflict action",
         ),

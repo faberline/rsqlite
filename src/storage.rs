@@ -15,6 +15,7 @@ mod wal;
 
 pub use file::{FileStorage, MemStorage, Storage};
 pub use pager::Pager;
+pub(crate) use savepoint::OnError;
 
 #[cfg(test)]
 mod tests_file;
