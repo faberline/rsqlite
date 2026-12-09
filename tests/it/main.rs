@@ -36,6 +36,7 @@ mod predicate;
 mod programs;
 mod public_api;
 mod reference;
+mod returning;
 mod schema_name;
 mod select;
 mod subquery;

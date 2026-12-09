@@ -407,6 +407,8 @@ pub struct Insert {
     pub source: InsertSource,
     /// The conflict action. `Abort` for a plain `INSERT`.
     pub conflict: ConflictAction,
+    /// The `RETURNING` list. `None` when the SQL has none.
+    pub returning: Option<Vec<ResultColumn>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -415,6 +417,8 @@ pub struct Delete {
     pub schema: SchemaName,
     pub table: String,
     pub where_clause: Option<Expr>,
+    /// The `RETURNING` list. `None` when the SQL has none.
+    pub returning: Option<Vec<ResultColumn>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -424,6 +428,8 @@ pub struct Update {
     pub table: String,
     pub assignments: Vec<(String, Expr)>,
     pub where_clause: Option<Expr>,
+    /// The `RETURNING` list. `None` when the SQL has none.
+    pub returning: Option<Vec<ResultColumn>>,
 }
 
 /// The type affinity of a column: the storage class that the column prefers.

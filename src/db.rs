@@ -221,7 +221,9 @@ impl Database {
                     let mut tables = Vec::new();
                     insert_tables(&insert, &mut tables);
                     let target = self.common_target(Some(own), &tables)?;
-                    self.change(target, |pager| run_insert(pager, &insert))?
+                    if let Some(rows) = self.change(target, |pager| run_insert(pager, &insert))? {
+                        each(rows)
+                    }
                 }
                 Statement::Delete(delete) => {
                     let own = self.target(delete.schema, &delete.table)?;
@@ -406,7 +408,11 @@ impl Database {
     /// Run one statement that changes the database. Without `BEGIN`, the
     /// statement is one transaction. Inside `BEGIN`, the statement stays in
     /// the open transaction of its pager.
-    fn change(&mut self, target: Target, run: impl FnOnce(&mut Pager) -> Result<()>) -> Result<()> {
+    fn change<T>(
+        &mut self,
+        target: Target,
+        run: impl FnOnce(&mut Pager) -> Result<T>,
+    ) -> Result<T> {
         let explicit = self.explicit;
         let (result, rolled_back) = match target {
             Target::Main => change_in(&mut self.pager, explicit, run),
@@ -428,11 +434,11 @@ impl Database {
 /// transaction stays open after the statement. The flag tells whether the
 /// statement rolled back the whole transaction (`OR ROLLBACK`); the caller
 /// then drops every pager's transaction.
-fn change_in(
+fn change_in<T>(
     pager: &mut Pager,
     explicit: bool,
-    run: impl FnOnce(&mut Pager) -> Result<()>,
-) -> (Result<()>, bool) {
+    run: impl FnOnce(&mut Pager) -> Result<T>,
+) -> (Result<T>, bool) {
     if let Err(error) = pager.begin_statement() {
         return (Err(error), false);
     }
@@ -456,7 +462,7 @@ fn change_in(
     // A busy commit leaves the transaction open: drop it.
     pager.rollback();
     match result {
-        Ok(()) => (committed, false),
+        Ok(value) => (committed.map(|()| value), false),
         Err(error) => (Err(error), false),
     }
 }

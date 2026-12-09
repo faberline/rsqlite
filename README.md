@@ -238,6 +238,11 @@ A statement text can have more than one statement, with `;` between them.
   first and then inserts them, so `INSERT INTO t SELECT * FROM t` copies the
   table once. A wrong number of columns gives the error of the reference
   version, and the statement changes nothing.
+- `INSERT ... RETURNING`: one row for each inserted row, with the values as
+  stored (the rowid, the defaults and the affinity applied). `RETURNING *`,
+  aliases and expressions work, and so does `INSERT ... SELECT` and
+  `DEFAULT VALUES`. An aggregate or `table.*` in the list is an error, as in
+  the reference version.
 - `INSERT OR REPLACE`, `IGNORE`, `ABORT`, `FAIL` and `ROLLBACK`, and `REPLACE INTO`.
   `REPLACE` deletes the rows that conflict on the rowid or on a `UNIQUE` index,
   then inserts the new row. `IGNORE` skips the row that conflicts. `ABORT`
@@ -324,6 +329,7 @@ for each line. The number is the issue that adds the feature.
   an aggregate of an outer query in a subquery, and an outer result column
   alias in a subquery ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - `UPDATE OR ...` ([#273](https://github.com/faberline/rsqlite/issues/273)).
+- `UPDATE ... RETURNING` and `DELETE ... RETURNING` ([#283](https://github.com/faberline/rsqlite/issues/283)).
 - No issue yet: `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER`,
   `CREATE VIRTUAL TABLE`, `NATURAL` joins,
@@ -416,7 +422,8 @@ These are the differences in the features that `rsqlite` has.
 - **The largest rowid.** When the rowid 9223372036854775807 is in use, an
   `INSERT` without a rowid gives the error "unsupported". The reference
   version tries other rowids.
-- **`RETURNING`** gives a syntax error, not the error "unsupported".
+- **`RETURNING`** on `INSERT` works. A subquery in the list gives the error
+  "unsupported", and the reference version runs it.
 - **`rowid` of a subquery in `FROM`.** A subquery in `FROM` has the row numbers
   `1, 2, ...` as `rowid`. The reference version gives the error "no such
   column: rowid".

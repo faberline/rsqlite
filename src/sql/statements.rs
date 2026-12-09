@@ -255,6 +255,51 @@ impl Parser<'_> {
         Ok(ResultColumn::Expr { expr, alias, text })
     }
 
+    /// The `RETURNING` list after a statement that changes rows, or `None`
+    /// when the next word is not `RETURNING`.
+    fn returning(&mut self) -> Result<Option<Vec<ResultColumn>>> {
+        if !self.keyword("RETURNING") {
+            return Ok(None);
+        }
+        let mut items = vec![self.returning_column()?];
+        while self.symbol(",") {
+            items.push(self.returning_column()?);
+        }
+        Ok(Some(items))
+    }
+
+    /// One item of a `RETURNING` list. `table.*` and a window function are
+    /// refused with the error of the reference program.
+    fn returning_column(&mut self) -> Result<ResultColumn> {
+        let token = |ahead: usize| self.tokens.get(self.at + ahead).map(|t| &t.token);
+        if matches!(token(0), Some(Token::Word(_) | Token::Quoted(_)))
+            && token(1) == Some(&Token::Symbol("."))
+            && token(2) == Some(&Token::Symbol("*"))
+        {
+            return Err(Error::Sql(
+                "RETURNING may not use \"TABLE.*\" wildcards".into(),
+            ));
+        }
+        let item = self.result_column()?;
+        // `OVER` is not a reserved word, so `count(*) OVER (...)` reads `OVER`
+        // as an alias. A `(` after it shows the window function.
+        if let ResultColumn::Expr {
+            alias: Some(alias),
+            text,
+            ..
+        } = &item
+        {
+            let over = alias.eq_ignore_ascii_case("OVER")
+                && matches!(&self.tokens[self.at - 1].token, Token::Word(_))
+                && self.at_symbol("(");
+            if over {
+                let name = text.split('(').next().unwrap_or(text).trim();
+                return Err(Error::Sql(format!("misuse of window function {name}()")));
+            }
+        }
+        Ok(item)
+    }
+
     /// The tables of `FROM`: the first table, then the joins after it.
     fn table_source(&mut self) -> Result<FromClause> {
         let first = self.table_ref()?;
@@ -430,22 +475,26 @@ impl Parser<'_> {
         }
         if self.keyword("DEFAULT") {
             self.expect_keyword("VALUES")?;
+            let returning = self.returning()?;
             return Ok(Insert {
                 schema,
                 table,
                 columns: Some(Vec::new()),
                 source: InsertSource::Values(vec![Vec::new()]),
                 conflict,
+                returning,
             });
         }
         if self.at_any_keyword(&["SELECT", "WITH"]) {
             let select = self.subquery()?;
+            let returning = self.returning()?;
             return Ok(Insert {
                 schema,
                 table,
                 columns,
                 source: InsertSource::Select(Box::new(select)),
                 conflict,
+                returning,
             });
         }
         self.expect_keyword("VALUES")?;
@@ -459,12 +508,14 @@ impl Parser<'_> {
             self.expect_symbol(")")?;
             rows.push(row);
             if !self.symbol(",") {
+                let returning = self.returning()?;
                 return Ok(Insert {
                     schema,
                     table,
                     columns,
                     source: InsertSource::Values(rows),
                     conflict,
+                    returning,
                 });
             }
         }
@@ -474,10 +525,12 @@ impl Parser<'_> {
         self.expect_keyword("FROM")?;
         let (schema, table) = self.table_name()?;
         let where_clause = self.where_clause()?;
+        let returning = self.returning()?;
         Ok(Delete {
             schema,
             table,
             where_clause,
+            returning,
         })
     }
 
@@ -495,11 +548,13 @@ impl Parser<'_> {
             }
         }
         let where_clause = self.where_clause()?;
+        let returning = self.returning()?;
         Ok(Update {
             schema,
             table,
             assignments,
             where_clause,
+            returning,
         })
     }
 

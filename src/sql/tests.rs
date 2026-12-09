@@ -614,6 +614,7 @@ fn insert_statements() {
             vec![int(-2), Expr::Literal(Value::Null)],
         ]),
         conflict: ConflictAction::Abort,
+        returning: None,
     };
     assert_eq!(got, Statement::Insert(want));
     let got = one("insert into t values (1)");
@@ -623,6 +624,7 @@ fn insert_statements() {
         columns: None,
         source: InsertSource::Values(vec![vec![int(1)]]),
         conflict: ConflictAction::Abort,
+        returning: None,
     };
     assert_eq!(got, Statement::Insert(want));
     let got = one("INSERT INTO t DEFAULT VALUES");
@@ -632,6 +634,7 @@ fn insert_statements() {
         columns: Some(Vec::new()),
         source: InsertSource::Values(vec![Vec::new()]),
         conflict: ConflictAction::Abort,
+        returning: None,
     };
     assert_eq!(got, Statement::Insert(want));
 }
@@ -675,6 +678,7 @@ fn insert_select_statement() {
         columns: Some(vec!["a".into()]),
         source: InsertSource::Select(Box::new(sel)),
         conflict: ConflictAction::Abort,
+        returning: None,
     };
     assert_eq!(got, Statement::Insert(want));
     let Statement::Insert(insert) = one("INSERT INTO t SELECT a FROM u ORDER BY a LIMIT 2") else {
@@ -696,7 +700,8 @@ fn delete_and_update_statements() {
         Statement::Delete(Delete {
             schema: SchemaName::Unspecified,
             table: "t".into(),
-            where_clause: condition()
+            where_clause: condition(),
+            returning: None,
         })
     );
     assert_eq!(
@@ -704,7 +709,8 @@ fn delete_and_update_statements() {
         Statement::Delete(Delete {
             schema: SchemaName::Unspecified,
             table: "t".into(),
-            where_clause: None
+            where_clause: None,
+            returning: None,
         })
     );
     assert_eq!(
@@ -714,6 +720,7 @@ fn delete_and_update_statements() {
             table: "t".into(),
             assignments: vec![("a".into(), int(1)), ("b".into(), col("a"))],
             where_clause: condition(),
+            returning: None,
         })
     );
 }
@@ -1678,4 +1685,55 @@ fn a_subquery_can_have_with_and_be_a_compound() {
     assert_eq!(with.tables[0].name, SUBQUERY_NAME);
     assert!(matches!(with.tables[0].query, Query::Compound(_)));
     assert_eq!(inner.from.unwrap().first.name, SUBQUERY_NAME);
+}
+
+#[test]
+fn returning_is_parsed_after_insert_update_and_delete() {
+    let Statement::Insert(insert) = one("INSERT INTO t VALUES (1, 2) RETURNING a, b AS c, *")
+    else {
+        panic!("not an INSERT");
+    };
+    let items = insert.returning.expect("RETURNING");
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[2], ResultColumn::Star);
+    assert!(matches!(
+        &items[1],
+        ResultColumn::Expr { alias: Some(alias), .. } if alias == "c"
+    ));
+    let Statement::Insert(insert) = one("INSERT INTO t SELECT 1 RETURNING 1") else {
+        panic!("not an INSERT");
+    };
+    assert!(insert.returning.is_some());
+    let Statement::Insert(insert) = one("INSERT INTO t DEFAULT VALUES RETURNING rowid") else {
+        panic!("not an INSERT");
+    };
+    assert!(insert.returning.is_some());
+    let Statement::Update(update) = one("UPDATE t SET a = 1 WHERE b RETURNING a") else {
+        panic!("not an UPDATE");
+    };
+    assert_eq!(update.returning.map(|items| items.len()), Some(1));
+    let Statement::Delete(delete) = one("DELETE FROM t RETURNING *") else {
+        panic!("not a DELETE");
+    };
+    assert_eq!(delete.returning, Some(vec![ResultColumn::Star]));
+}
+
+#[test]
+fn a_statement_without_returning_has_none() {
+    let Statement::Insert(insert) = one("INSERT INTO t VALUES (1)") else {
+        panic!("not an INSERT");
+    };
+    assert_eq!(insert.returning, None);
+}
+
+#[test]
+fn returning_refuses_table_wildcards_and_window_functions() {
+    let error = parse("INSERT INTO t VALUES (1) RETURNING t.*").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "RETURNING may not use \"TABLE.*\" wildcards"
+    );
+    let error = parse("INSERT INTO t VALUES (1) RETURNING count(*) OVER (ORDER BY a)").unwrap_err();
+    assert_eq!(error.to_string(), "misuse of window function count()");
+    assert!(matches!(error, Error::Sql(_)));
 }

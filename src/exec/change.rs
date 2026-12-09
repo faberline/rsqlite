@@ -48,6 +48,9 @@ fn matching(
 
 /// Run a `DELETE`.
 pub(crate) fn run_delete(pager: &mut Pager, delete: &Delete) -> Result<()> {
+    if delete.returning.is_some() {
+        return Err(Error::Unsupported("DELETE ... RETURNING".into()));
+    }
     let table = Table::find_for_change(&read_schema(pager)?, &delete.table)?;
     table.check_writable()?;
     for (rowid, values) in matching(pager, &table, &delete.where_clause)? {
@@ -60,6 +63,9 @@ pub(crate) fn run_delete(pager: &mut Pager, delete: &Delete) -> Result<()> {
 /// Run an `UPDATE`. Each expression of `SET` sees the row from before the
 /// statement.
 pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<()> {
+    if update.returning.is_some() {
+        return Err(Error::Unsupported("UPDATE ... RETURNING".into()));
+    }
     let table = Table::find_for_change(&read_schema(pager)?, &update.table)?;
     table.check_writable()?;
     // The target of each assignment: a column, or `None` for the rowid.

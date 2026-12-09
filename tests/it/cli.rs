@@ -85,3 +85,14 @@ line', 1e300, x'6162');";
         );
     }
 }
+
+#[test]
+fn insert_returning_prints_the_rows() {
+    let dir = TempDir::new("cli-returning");
+    let db = dir.file("r.db");
+    let write = "CREATE TABLE t(id INTEGER PRIMARY KEY, n TEXT);
+        INSERT INTO t(n) VALUES ('a') RETURNING id, n";
+    let (code, out, err) = rsqlite(&[path(&db), write]);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "1|a\n", ""));
+    check(&db);
+}
