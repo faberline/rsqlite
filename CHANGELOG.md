@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `INSERT OR REPLACE`, `INSERT OR IGNORE`, `INSERT OR ABORT`, `INSERT OR FAIL`,
   `INSERT OR ROLLBACK` and `REPLACE INTO`
   ([#272](https://github.com/faberline/rsqlite/issues/272)).
+- `UPDATE OR REPLACE`, `UPDATE OR IGNORE`, `UPDATE OR ABORT`,
+  `UPDATE OR FAIL` and `UPDATE OR ROLLBACK`
+  ([#273](https://github.com/faberline/rsqlite/issues/273)).
 
 ## [0.3.0] - 2026-12-09
 

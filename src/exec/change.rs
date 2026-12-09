@@ -3,14 +3,17 @@
 
 use super::compare::{apply_affinity, truth};
 use super::expr::{bind, eval, Row, ROWID_NAMES};
-use super::insert::{check_constraints, unique_error};
+use super::index::unique_failed;
+use super::insert::{
+    check_constraints, conflicts, delete_conflicting, fail, stored_row, unique_error,
+};
 use super::keys::{delete_keys, insert_keys};
 use super::table::Table;
 use crate::btree::{delete_row, insert_row, TableCursor};
 use crate::error::{Error, Result};
 use crate::format::{decode_record, encode_record};
 use crate::schema::read_schema;
-use crate::sql::{Affinity, Delete, Expr, Update};
+use crate::sql::{Affinity, ConflictAction, Delete, Expr, Update};
 use crate::storage::Pager;
 use crate::value::Value;
 
@@ -74,6 +77,11 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<()> {
         sets.push((target, bind(expr, std::slice::from_ref(&table))?));
     }
     for (rowid, old) in matching(pager, &table, &update.where_clause)? {
+        // An earlier row of this statement (`OR REPLACE`) may have deleted this one.
+        if update.conflict == ConflictAction::Replace && stored_row(pager, &table, rowid)?.is_none()
+        {
+            continue;
+        }
         let row = Row {
             rowids: &[Some(rowid)],
             values: &old,
@@ -92,19 +100,57 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<()> {
         let Value::Integer(new_rowid) = new_rowid else {
             return Err(Error::Sql("datatype mismatch".to_string()));
         };
+        // All checks of this row run before its first write.
+        let mut skip = false;
         for index in sets.iter().filter_map(|(target, _)| *target) {
             let column = &table.columns[index];
             if new[index] == Value::Null && column.not_null {
-                let message = format!("NOT NULL constraint failed: {}.{}", table.name, column.name);
-                return Err(Error::Sql(message));
+                if update.conflict == ConflictAction::Replace {
+                    new[index] = column.default_value()?;
+                }
+                if new[index] == Value::Null {
+                    if update.conflict == ConflictAction::Ignore {
+                        skip = true;
+                        break;
+                    }
+                    let message =
+                        format!("NOT NULL constraint failed: {}.{}", table.name, column.name);
+                    return Err(fail(pager, update.conflict, Error::Sql(message)));
+                }
             }
+        }
+        if skip {
+            continue;
         }
         // The keys and the checks use the new row with its rowid in the alias column.
         let mut index_row = new.clone();
         if let Some(alias) = table.rowid_alias {
             index_row[alias] = Value::Integer(new_rowid);
         }
-        check_constraints(&table, new_rowid, &index_row)?;
+        if let Err(error) = check_constraints(&table, new_rowid, &index_row) {
+            if update.conflict == ConflictAction::Ignore {
+                continue;
+            }
+            return Err(fail(pager, update.conflict, error));
+        }
+        // The rows that the new row conflicts with. The changed row itself is not one.
+        let found = conflicts(pager, &table, new_rowid, &index_row, Some(rowid))?;
+        if !found.is_empty() {
+            match update.conflict {
+                ConflictAction::Ignore => continue,
+                ConflictAction::Replace => {
+                    let rowids: Vec<i64> = found.iter().map(|(other, _)| *other).collect();
+                    delete_conflicting(pager, &table, &rowids)?;
+                }
+                _ => {
+                    let error = match &found[0].1 {
+                        None => unique_error(&table),
+                        Some(columns) => unique_failed(&table, columns),
+                    };
+                    return Err(fail(pager, update.conflict, error));
+                }
+            }
+        }
         // The old keys go first: an update that keeps a unique value must not
         // find its own old key.
         delete_keys(pager, &table, &old, rowid)?;
@@ -116,10 +162,14 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<()> {
         if new_rowid == rowid {
             delete_row(pager, table.root_page, rowid)?;
             insert_row(pager, table.root_page, rowid, &record)?;
-        } else if insert_row(pager, table.root_page, new_rowid, &record)? {
-            delete_row(pager, table.root_page, rowid)?;
         } else {
-            return Err(unique_error(&table));
+            // The conflict check above found no row of the new rowid.
+            let inserted = insert_row(pager, table.root_page, new_rowid, &record)?;
+            debug_assert!(
+                inserted,
+                "the conflict check found no row of rowid {new_rowid}"
+            );
+            delete_row(pager, table.root_page, rowid)?;
         }
         insert_keys(pager, &table, &index_row, new_rowid)?;
     }

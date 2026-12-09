@@ -6,8 +6,7 @@
 > - On platforms other than unix, do not open the same database file from
 >   another program at the same time: there `rsqlite` does not take the file
 >   locks of SQLite. See [Known differences](#known-differences-from-sqlite-3541).
-> - Large parts of SQL are missing. The main gaps are `UPDATE OR ...`
->   and triggers.
+> - Large parts of SQL are missing. The main gap is triggers.
 >   See [Not supported](#not-supported).
 
 SQLite made again in Rust.
@@ -282,6 +281,16 @@ A statement text can have more than one statement, with `;` between them.
   and the schema rows stay the same. `VACUUM` in a transaction gives the error
   of the reference version. See "Known differences" for the limits.
 - `UPDATE ... SET ... WHERE`. It can change the rowid.
+- `UPDATE OR REPLACE`, `IGNORE`, `ABORT`, `FAIL` and `ROLLBACK`. They act as
+  the same actions of `INSERT OR ...`, for the rows that the `UPDATE`
+  changes: `REPLACE` deletes the other rows that conflict on the new rowid
+  or on a `UNIQUE` index, then changes the row; `IGNORE` leaves a row that
+  would conflict unchanged and goes on with the next row; `ABORT` (the
+  default) undoes the statement; `FAIL` keeps the rows that the statement
+  changed before the error; `ROLLBACK` rolls back the whole transaction.
+  With `REPLACE`, a `NOT NULL` column that gets `NULL` takes its default,
+  and a failed `CHECK` is an error. rsqlite has no triggers, so `REPLACE`
+  never runs one.
 - `BEGIN`, `COMMIT`, `END` and `ROLLBACK`. Without `BEGIN`, each statement is
   one transaction. A statement that gives an error in a transaction changes
   nothing, and the earlier statements of the transaction stay.
@@ -323,7 +332,6 @@ for each line. The number is the issue that adds the feature.
 - `WITH` before `INSERT`, `UPDATE` or `DELETE`, `CREATE TABLE ... AS SELECT`,
   an aggregate of an outer query in a subquery, and an outer result column
   alias in a subquery ([#35](https://github.com/faberline/rsqlite/issues/35)).
-- `UPDATE OR ...` ([#273](https://github.com/faberline/rsqlite/issues/273)).
 - No issue yet: `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER`,
   `CREATE VIRTUAL TABLE`, `NATURAL` joins,
