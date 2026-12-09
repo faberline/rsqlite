@@ -6,7 +6,7 @@
 > - On platforms other than unix, do not open the same database file from
 >   another program at the same time: there `rsqlite` does not take the file
 >   locks of SQLite. See [Known differences](#known-differences-from-sqlite-3541).
-> - Large parts of SQL are missing. The main gap is triggers.
+> - Large parts of SQL are missing. The main gap is that a trigger does not fire.
 >   See [Not supported](#not-supported).
 
 SQLite made again in Rust.
@@ -281,6 +281,12 @@ A statement text can have more than one statement, with `;` between them.
   and the schema rows stay the same. `VACUUM` in a transaction gives the error
   of the reference version. See "Known differences" for the limits.
 - `UPDATE ... SET ... WHERE`. It can change the rowid.
+- `CREATE TRIGGER` and `DROP TRIGGER`. rsqlite parses a trigger and writes its
+  row in `sqlite_schema` in the format of SQLite. `DROP TABLE` removes the
+  triggers of the table. The body can have `INSERT`, `UPDATE`, `DELETE` and
+  `SELECT` statements. A trigger does not fire yet: a change to a table that
+  has a trigger gives the error "unsupported" ([#277](https://github.com/faberline/rsqlite/issues/277)).
+  The reference program fires a trigger that rsqlite made.
 - `UPDATE OR REPLACE`, `IGNORE`, `ABORT`, `FAIL` and `ROLLBACK`. They act as
   the same actions of `INSERT OR ...`, for the rows that the `UPDATE`
   changes: `REPLACE` deletes the other rows that conflict on the new rowid
@@ -332,8 +338,10 @@ for each line. The number is the issue that adds the feature.
 - `WITH` before `INSERT`, `UPDATE` or `DELETE`, `CREATE TABLE ... AS SELECT`,
   an aggregate of an outer query in a subquery, and an outer result column
   alias in a subquery ([#35](https://github.com/faberline/rsqlite/issues/35)).
+- A trigger does not fire ([#277](https://github.com/faberline/rsqlite/issues/277)).
+  `INSTEAD OF` triggers ([#271](https://github.com/faberline/rsqlite/issues/271)).
 - No issue yet: `SAVEPOINT`,
-  `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER`,
+  `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TEMP TRIGGER`,
   `CREATE VIRTUAL TABLE`, `NATURAL` joins,
   `JOIN ... USING`, `VACUUM INTO` and `VACUUM` with a schema name.
 

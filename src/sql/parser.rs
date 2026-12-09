@@ -251,6 +251,9 @@ impl Parser<'_> {
             if self.at_keyword("VIEW") {
                 return self.create_view().map(Statement::CreateView);
             }
+            if self.at_keyword("TRIGGER") {
+                return self.create_trigger().map(Statement::CreateTrigger);
+            }
             if self.at_any_keyword(&["INDEX", "UNIQUE"]) {
                 return self.create_index().map(Statement::CreateIndex);
             }
@@ -306,6 +309,10 @@ impl Parser<'_> {
         if self.at_keyword("DROP") && self.keyword_at(1, "VIEW") {
             self.advance(2);
             return self.drop_view().map(Statement::DropView);
+        }
+        if self.at_keyword("DROP") && self.keyword_at(1, "TRIGGER") {
+            self.advance(2);
+            return self.drop_trigger().map(Statement::DropTrigger);
         }
         if self.keyword("ALTER") {
             return self.alter_table().map(Statement::AlterTable);

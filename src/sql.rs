@@ -9,6 +9,7 @@ mod parser;
 mod statements;
 mod tables;
 mod token;
+mod trigger;
 mod view;
 
 #[cfg(test)]
@@ -23,14 +24,16 @@ mod tests_errors;
 mod tests_index;
 #[cfg(test)]
 mod tests_tables;
+#[cfg(test)]
+mod tests_trigger;
 
 pub(crate) use alter::rename_table_in_sql;
 pub use ast::{
     AddColumn, Affinity, AggregateFunc, AlterAction, AlterTable, BinaryOp, Check, ColumnDefault,
-    CommonTable, CompareOp, Compound, ConflictAction, CreateIndex, CreateTable, CreateView, Delete,
-    DropIndex, DropTable, DropView, Expr, Insert, InsertSource, JoinKind, OrderTerm, PatternOp,
-    Query, ResultColumn, SchemaName, Select, SetOp, Statement, SubqueryTest, TableRef, Update,
-    With,
+    CommonTable, CompareOp, Compound, ConflictAction, CreateIndex, CreateTable, CreateTrigger,
+    CreateView, Delete, DropIndex, DropTable, DropTrigger, DropView, Expr, Insert, InsertSource,
+    JoinKind, OrderTerm, PatternOp, Query, ResultColumn, SchemaName, Select, SetOp, Statement,
+    SubqueryTest, TableRef, TriggerTime, Update, With,
 };
 #[cfg(test)]
 pub use ast::{ColumnDef, FromClause, Join};

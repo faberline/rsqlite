@@ -42,6 +42,7 @@ mod subquery;
 mod subquery_correlated;
 mod temp_schema;
 mod temp_table;
+mod trigger;
 mod update_conflict;
 mod vacuum;
 mod view;
