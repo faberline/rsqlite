@@ -1736,4 +1736,8 @@ fn returning_refuses_table_wildcards_and_window_functions() {
     let error = parse("INSERT INTO t VALUES (1) RETURNING count(*) OVER (ORDER BY a)").unwrap_err();
     assert_eq!(error.to_string(), "misuse of window function count()");
     assert!(matches!(error, Error::Sql(_)));
+    let error = parse("INSERT INTO t VALUES (1) RETURNING 1 + row_number() OVER ()").unwrap_err();
+    assert!(matches!(error, Error::Sql(_)));
+    let error = parse("INSERT INTO t VALUES (1) RETURNING row_number() OVER ()").unwrap_err();
+    assert_eq!(error.to_string(), "misuse of window function row_number()");
 }

@@ -280,24 +280,41 @@ impl Parser<'_> {
                 "RETURNING may not use \"TABLE.*\" wildcards".into(),
             ));
         }
-        let item = self.result_column()?;
-        // `OVER` is not a reserved word, so `count(*) OVER (...)` reads `OVER`
-        // as an alias. A `(` after it shows the window function.
-        if let ResultColumn::Expr {
-            alias: Some(alias),
-            text,
-            ..
-        } = &item
-        {
-            let over = alias.eq_ignore_ascii_case("OVER")
-                && matches!(&self.tokens[self.at - 1].token, Token::Word(_))
-                && self.at_symbol("(");
-            if over {
-                let name = text.split('(').next().unwrap_or(text).trim();
-                return Err(Error::Sql(format!("misuse of window function {name}()")));
-            }
+        if let Some(name) = self.window_call_name() {
+            return Err(Error::Sql(format!("misuse of window function {name}()")));
         }
-        Ok(item)
+        self.result_column()
+    }
+
+    /// The name of the call at the start of the item when it is a window
+    /// function: `name(...) OVER`. The name can be one that rsqlite does not
+    /// know, so the tokens are read before the expression is parsed.
+    fn window_call_name(&self) -> Option<String> {
+        let Some(Token::Word(name)) = self.peek() else {
+            return None;
+        };
+        if self.tokens.get(self.at + 1)?.token != Token::Symbol("(") {
+            return None;
+        }
+        let mut depth = 0;
+        let mut at = self.at + 1;
+        loop {
+            match self.tokens.get(at)?.token {
+                Token::Symbol("(") => depth += 1,
+                Token::Symbol(")") => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+        match &self.tokens.get(at + 1)?.token {
+            Token::Word(word) if word.eq_ignore_ascii_case("OVER") => Some(name.clone()),
+            _ => None,
+        }
     }
 
     /// The tables of `FROM`: the first table, then the joins after it.
