@@ -12,14 +12,27 @@ use crate::value::Value;
 /// Run a `CREATE TRIGGER`: its row joins the schema.
 pub(crate) fn run_create_trigger(pager: &mut Pager, create: &CreateTrigger) -> Result<()> {
     let name = &create.name;
-    let reserved = name
-        .get(..7)
-        .is_some_and(|start| start.eq_ignore_ascii_case("sqlite_"));
-    if reserved {
+    let table_name = &create.table;
+    let entries = read_schema(pager)?;
+    // The same order as SQLite: the table (or view) first, then the names,
+    // then the table kind.
+    let is_system = |name: &str| {
+        name.get(..7)
+            .is_some_and(|start| start.eq_ignore_ascii_case("sqlite_"))
+    };
+    let table = entries
+        .iter()
+        .find(|e| e.kind == ObjectKind::Table && e.name.eq_ignore_ascii_case(table_name));
+    let is_view = entries
+        .iter()
+        .any(|e| e.kind == ObjectKind::View && e.name.eq_ignore_ascii_case(table_name));
+    if table.is_none() && !is_view && !is_system(table_name) {
+        return Err(Error::Sql(format!("no such table: main.{table_name}")));
+    }
+    if is_system(name) {
         let message = format!("object name reserved for internal use: {name}");
         return Err(Error::Sql(message));
     }
-    let entries = read_schema(pager)?;
     let taken = entries
         .iter()
         .any(|e| e.kind == ObjectKind::Trigger && e.name.eq_ignore_ascii_case(name));
@@ -29,36 +42,23 @@ pub(crate) fn run_create_trigger(pager: &mut Pager, create: &CreateTrigger) -> R
         }
         return Err(Error::Sql(format!("trigger {name} already exists")));
     }
-    let table_name = &create.table;
-    let table = entries
-        .iter()
-        .find(|e| e.kind == ObjectKind::Table && e.name.eq_ignore_ascii_case(table_name));
-    let Some(table) = table else {
-        let is_view = entries
-            .iter()
-            .any(|e| e.kind == ObjectKind::View && e.name.eq_ignore_ascii_case(table_name));
-        if is_view {
-            let when = match create.time {
-                TriggerTime::Before => "BEFORE",
-                TriggerTime::After => "AFTER",
-            };
-            let message = format!("cannot create {when} trigger on view: {table_name}");
-            return Err(Error::Sql(message));
-        }
-        return Err(Error::Sql(format!("no such table: main.{table_name}")));
-    };
-    let reserved_table = table
-        .name
-        .get(..7)
-        .is_some_and(|start| start.eq_ignore_ascii_case("sqlite_"));
-    if reserved_table {
+    if is_system(table_name) {
         return Err(Error::Sql("cannot create trigger on system table".into()));
+    }
+    if table.is_none() {
+        let when = match create.time {
+            TriggerTime::Before => "BEFORE",
+            TriggerTime::After => "AFTER",
+        };
+        let message = format!("cannot create {when} trigger on view: {table_name}");
+        return Err(Error::Sql(message));
     }
     let text = |text: &str| Value::Text(text.to_string());
     let row = [
         text("trigger"),
         text(name),
-        text(&table.name),
+        // The spelling of the statement, as SQLite stores it.
+        text(table_name),
         Value::Integer(0),
         text(&create.sql),
     ];

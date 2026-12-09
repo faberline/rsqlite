@@ -32,7 +32,7 @@ fn create_trigger_writes_one_schema_row() {
         vec![vec![
             text("trigger"),
             text("g"),
-            text("t"),
+            text("T"),
             Value::Integer(0),
             text("CREATE TRIGGER g AFTER INSERT ON T BEGIN SELECT 1; END"),
         ]]
@@ -67,6 +67,42 @@ fn create_trigger_refuses_a_clash_and_a_missing_table() {
             "CREATE TRIGGER h AFTER INSERT ON nope BEGIN SELECT 1; END"
         ),
         "no such table: main.nope"
+    );
+    // The table is looked up first, so a clash or a reserved name does not win.
+    assert_eq!(
+        sql_error(
+            &mut db,
+            "CREATE TRIGGER g AFTER INSERT ON nope BEGIN SELECT 1; END"
+        ),
+        "no such table: main.nope"
+    );
+    assert_eq!(
+        sql_error(
+            &mut db,
+            "CREATE TRIGGER IF NOT EXISTS g AFTER INSERT ON nope BEGIN SELECT 1; END"
+        ),
+        "no such table: main.nope"
+    );
+    assert_eq!(
+        sql_error(
+            &mut db,
+            "CREATE TRIGGER sqlite_x AFTER INSERT ON nope BEGIN SELECT 1; END"
+        ),
+        "no such table: main.nope"
+    );
+    assert_eq!(
+        sql_error(
+            &mut db,
+            "CREATE TRIGGER g AFTER INSERT ON v BEGIN SELECT 1; END"
+        ),
+        "trigger g already exists"
+    );
+    assert_eq!(
+        sql_error(
+            &mut db,
+            "CREATE TRIGGER sqlite_x AFTER INSERT ON sqlite_schema BEGIN SELECT 1; END"
+        ),
+        "object name reserved for internal use: sqlite_x"
     );
     assert_eq!(
         sql_error(

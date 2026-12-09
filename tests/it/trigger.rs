@@ -91,10 +91,25 @@ fn create_trigger_errors_match_the_reference() {
         "CREATE TRIGGER h AFTER INSERT ON t BEGIN INSERT INTO main.log VALUES (1); END",
         "CREATE TRIGGER h AFTER INSERT ON t BEGIN SELECT 1 END",
         "CREATE TRIGGER h AFTER INSERT ON t BEGIN END",
+        "CREATE TRIGGER g AFTER INSERT ON nope BEGIN SELECT 1; END",
+        "CREATE TRIGGER IF NOT EXISTS g AFTER INSERT ON nope BEGIN SELECT 1; END",
+        "CREATE TRIGGER sqlite_x AFTER INSERT ON nope BEGIN SELECT 1; END",
+        "CREATE TRIGGER g AFTER INSERT ON v BEGIN SELECT 1; END",
+        "CREATE TRIGGER sqlite_x AFTER INSERT ON sqlite_schema BEGIN SELECT 1; END",
     ] {
         assert!(!twins.step(sql), "{sql}");
     }
     twins.compare(&["t", "log"]);
+}
+
+#[test]
+fn a_table_name_keeps_its_spelling() {
+    let twins = Twins::new("trigger-spelling", SETUP);
+    assert!(twins.step("CREATE TRIGGER g AFTER INSERT ON T BEGIN SELECT 1; END"));
+    twins.compare(&["t", "log"]);
+    // The trigger goes with the table, whatever its spelling.
+    assert!(twins.step("DROP TABLE t"));
+    twins.compare(&["log"]);
 }
 
 #[test]
