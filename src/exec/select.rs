@@ -749,7 +749,7 @@ fn select_body(
     let resolved = super::subquery::resolve_subqueries(pager, select, tables, outer, cx)?;
     let select = &resolved;
     let mut aggregates = Some(Vec::new());
-    let (columns, exprs) = result_columns(select, tables, &mut aggregates)?;
+    let (columns, mut exprs) = result_columns(select, tables, &mut aggregates)?;
     let types = exprs
         .iter()
         .map(|expr| ColumnType::of(expr, tables))
@@ -844,6 +844,11 @@ fn select_body(
         })
         .transpose()?;
     let specs = aggregates.unwrap_or_default();
+    // The result columns of the `SELECT` of `EXISTS` never run (see
+    // `exists_select`). Their aggregates stay: they decide the rows.
+    if select.rows_only {
+        exprs.fill(Bound::Literal(Value::Null));
+    }
     // An aggregate query, or a query with `GROUP BY`, gives one row for each group.
     let grouped = !specs.is_empty() || !select.group_by.is_empty();
     if having.is_some() && !grouped {

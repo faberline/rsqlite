@@ -435,6 +435,15 @@ These are the differences in the features that `rsqlite` has.
   in a `CHECK` or a view until it runs, and drops it in a part that is always
   false, such as `WHERE 0 AND RAISE(IGNORE)`.
 
+- **`RAISE` in the `ORDER BY` of a subquery in `FROM`.** In a `SELECT` of a
+  trigger body, and in the `SELECT` of `EXISTS`, nobody reads the rows.
+  SQLite flattens a subquery in their `FROM` and drops its `ORDER BY`, so a
+  `RAISE` there never runs. `rsqlite` does not flatten, so it refuses such a
+  `RAISE` when the trigger runs: `unsupported: RAISE in the ORDER BY of a
+  subquery in FROM whose rows nobody reads`. It runs the `ORDER BY` as SQLite
+  does when the outer query has an aggregate, `GROUP BY` or `HAVING`, or when
+  the subquery has `DISTINCT`, an aggregate, `GROUP BY`, `HAVING` or `OFFSET`.
+
 - **Locks.** On unix, `rsqlite` takes the byte-range locks of the reference
   version (`fcntl`): SHARED for a reader, RESERVED for a writer, and
   EXCLUSIVE while a commit changes the file. So `rsqlite` and the reference

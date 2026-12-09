@@ -216,9 +216,11 @@ fn run_trigger(
             }
             // Nobody reads the rows of a `SELECT` in a body, so, as in
             // SQLite, its `ORDER BY` is dropped before it is resolved: its
-            // terms never run. `LIMIT` and `OFFSET` stay.
+            // terms never run. `LIMIT` and `OFFSET` stay. See
+            // `refuse_unread_raise` for a subquery in its `FROM`.
             Statement::Select(mut select) => {
                 select.order_by.clear();
+                super::subquery::refuse_unread_raise(&select)?;
                 run_select(pager, &select)?;
             }
             Statement::Compound(mut compound) => {

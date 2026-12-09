@@ -112,6 +112,7 @@ fn a_select_with_every_clause() {
         order_by: vec![term("a", true), term("b", false), term("c", false)],
         limit: Some(10),
         offset: 2,
+        rows_only: false,
     };
     assert_eq!(got, want);
 }

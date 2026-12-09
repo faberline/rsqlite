@@ -877,3 +877,118 @@ fn an_order_by_that_nobody_reads() {
     ];
     same_effect("order", cases);
 }
+
+/// A body `SELECT` with `EXISTS (<select>)`, or with `<from>` as its `FROM`,
+/// for `CREATE TABLE c(x)` and `e(v)` with the rows 1 and 2.
+fn body(statement: &str) -> String {
+    format!(
+        "CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES (1),(2); \
+         CREATE TRIGGER g BEFORE INSERT ON c BEGIN {statement}; END;"
+    )
+}
+
+/// `CASE WHEN new.x = 2 THEN RAISE(IGNORE) END`: it skips the row 2 when it
+/// runs.
+const SKIP_2: &str = "CASE WHEN new.x = 2 THEN RAISE(IGNORE) END";
+
+#[test]
+fn the_result_columns_of_exists_never_run() {
+    let exists = |select: String| body(&format!("SELECT 1 WHERE EXISTS ({select})"));
+    let setups = [
+        exists(format!("SELECT DISTINCT {SKIP_2} FROM e")),
+        exists(format!("SELECT {SKIP_2}, count(*) FROM e")),
+        exists(format!("SELECT max(v), {SKIP_2} FROM e GROUP BY v")),
+        exists(
+            "SELECT CASE WHEN new.x = 2 THEN RAISE(ABORT, 'boom') END FROM e GROUP BY v HAVING 1"
+                .to_string(),
+        ),
+        exists(format!("SELECT DISTINCT {SKIP_2} FROM e WHERE v = new.x")),
+        exists(format!("SELECT {SKIP_2} FROM e LIMIT 1 OFFSET 1")),
+        exists(format!("SELECT {SKIP_2} AS v FROM e GROUP BY v")),
+        exists(format!("SELECT *, {SKIP_2} FROM e GROUP BY 1")),
+        // These run the expression of the column, as in SQLite.
+        exists(format!(
+            "SELECT {SKIP_2} AS r FROM e GROUP BY v HAVING r IS NULL"
+        )),
+        exists(format!("SELECT count({SKIP_2}) FROM e")),
+        exists(format!("SELECT {SKIP_2} FROM e GROUP BY 1")),
+        exists(format!("SELECT {SKIP_2} AS r FROM e GROUP BY r")),
+        exists(format!("SELECT *, {SKIP_2} FROM e GROUP BY 2")),
+    ];
+    let cases: Vec<(&str, &str, &[&str])> = setups
+        .iter()
+        .map(|setup| {
+            (
+                setup.as_str(),
+                "INSERT INTO c VALUES(1),(2),(3)",
+                &["c", "e"][..],
+            )
+        })
+        .collect();
+    same_effect("exists-columns", &cases);
+}
+
+#[test]
+fn the_order_by_of_a_from_subquery_that_sqlite_keeps() {
+    let setups = [
+        body(&format!(
+            "SELECT count(*) FROM (SELECT v FROM e ORDER BY {SKIP_2})"
+        )),
+        body(&format!(
+            "SELECT v FROM (SELECT v FROM e ORDER BY {SKIP_2}) GROUP BY v"
+        )),
+        body(&format!(
+            "SELECT * FROM (SELECT DISTINCT v FROM e ORDER BY {SKIP_2})"
+        )),
+        body(&format!(
+            "SELECT * FROM (SELECT v, count(*) FROM e GROUP BY v ORDER BY {SKIP_2})"
+        )),
+        body(&format!(
+            "SELECT * FROM (SELECT v FROM e ORDER BY {SKIP_2} LIMIT 1 OFFSET 1)"
+        )),
+        body(&format!(
+            "INSERT INTO e SELECT * FROM (SELECT v FROM e ORDER BY {SKIP_2})"
+        )),
+    ];
+    let cases: Vec<(&str, &str, &[&str])> = setups
+        .iter()
+        .map(|setup| {
+            (
+                setup.as_str(),
+                "INSERT INTO c VALUES(1),(2),(3)",
+                &["c", "e"][..],
+            )
+        })
+        .collect();
+    same_effect("from-order-kept", &cases);
+}
+
+/// SQLite flattens these subqueries and drops their `ORDER BY`, so the
+/// `RAISE` never runs; `rsqlite` refuses it (README, "Known differences").
+#[test]
+fn a_raise_in_the_order_by_of_a_flattened_from_subquery_is_refused() {
+    let statements = [
+        format!("SELECT * FROM (SELECT v FROM e ORDER BY {SKIP_2})"),
+        format!("SELECT * FROM (SELECT v FROM e ORDER BY {SKIP_2} LIMIT 5)"),
+        format!("SELECT v FROM (SELECT v FROM e ORDER BY {SKIP_2}) WHERE v > 0"),
+        format!("SELECT 1 WHERE EXISTS (SELECT * FROM (SELECT v FROM e ORDER BY {SKIP_2}))"),
+        "SELECT * FROM (SELECT v FROM e ORDER BY CASE WHEN new.x = 2 THEN RAISE(ABORT, 'boom') END)"
+            .to_string(),
+        format!("SELECT * FROM e AS f, (SELECT v FROM e ORDER BY {SKIP_2})"),
+        format!("SELECT * FROM (SELECT * FROM (SELECT v FROM e ORDER BY {SKIP_2}))"),
+    ];
+    let sql = "INSERT INTO c VALUES(1),(2),(3)";
+    let want = "unsupported: RAISE in the ORDER BY of a subquery in FROM whose rows nobody reads";
+    for (index, statement) in statements.iter().enumerate() {
+        let twins = Twins::new(&format!("raise-from-order-{index}"), &body(statement));
+        reference::exec(&twins.theirs, sql).unwrap();
+        let rows = reference::query(&twins.theirs, "SELECT x FROM c").unwrap();
+        let all: Vec<_> = (1..=3).map(|x| vec![reference::Val::Int(x)]).collect();
+        assert_eq!(rows, all, "{statement}");
+        let got = run(&twins.ours, sql).unwrap_err().to_string();
+        assert_eq!(got, want, "{statement}");
+        assert!(rsqlite_rows(&twins.ours, "SELECT x FROM c")
+            .unwrap()
+            .is_empty());
+    }
+}

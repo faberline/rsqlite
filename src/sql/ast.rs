@@ -303,6 +303,10 @@ pub struct Select {
     pub limit: Option<i64>,
     /// The value of `OFFSET`. 0 when the SQL gives none.
     pub offset: i64,
+    /// True for the `SELECT` of `EXISTS`: only the number of its rows
+    /// counts, so its result columns are resolved but never run. The parser
+    /// gives false.
+    pub rows_only: bool,
 }
 
 /// The operator between two parts of a compound `SELECT`.
