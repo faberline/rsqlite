@@ -213,6 +213,11 @@ impl Database {
                     self.change(Target::Main, |pager| run_drop_view(pager, &drop))?
                 }
                 Statement::CreateTrigger(create) => {
+                    // A temp table comes first for a name without a schema;
+                    // rsqlite does not keep a trigger in the temp schema.
+                    if self.temp_has(&create.table, ObjectKind::Table)? {
+                        return Err(Error::Unsupported("a trigger on a temp table".into()));
+                    }
                     self.change(Target::Main, |pager| run_create_trigger(pager, &create))?
                 }
                 Statement::DropTrigger(drop) => {

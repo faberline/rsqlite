@@ -9,6 +9,8 @@ use crate::sql::{CreateTrigger, DropTrigger, TriggerTime};
 use crate::storage::Pager;
 use crate::value::Value;
 
+use super::table::is_schema_table_name;
+
 /// Run a `CREATE TRIGGER`: its row joins the schema.
 pub(crate) fn run_create_trigger(pager: &mut Pager, create: &CreateTrigger) -> Result<()> {
     let name = &create.name;
@@ -26,7 +28,9 @@ pub(crate) fn run_create_trigger(pager: &mut Pager, create: &CreateTrigger) -> R
     let is_view = entries
         .iter()
         .any(|e| e.kind == ObjectKind::View && e.name.eq_ignore_ascii_case(table_name));
-    if table.is_none() && !is_view && !is_system(table_name) {
+    // The schema table has no row in the schema; every other missing name
+    // is `no such table`, also a name that starts with `sqlite_`.
+    if table.is_none() && !is_view && !is_schema_table_name(table_name) {
         return Err(Error::Sql(format!("no such table: main.{table_name}")));
     }
     if is_system(name) {

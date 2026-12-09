@@ -346,7 +346,7 @@ for each line. The number is the issue that adds the feature.
   `INSTEAD OF` triggers ([#271](https://github.com/faberline/rsqlite/issues/271)).
 - `UPDATE ... RETURNING` and `DELETE ... RETURNING` ([#283](https://github.com/faberline/rsqlite/issues/283)).
 - No issue yet: `SAVEPOINT`,
-  `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TEMP TRIGGER`,
+  `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TEMP TRIGGER` and a trigger on a temp table,
   `CREATE VIRTUAL TABLE`, `NATURAL` joins,
   `JOIN ... USING`, `VACUUM INTO` and `VACUUM` with a schema name.
 

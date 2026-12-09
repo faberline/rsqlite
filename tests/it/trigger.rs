@@ -5,6 +5,7 @@
 use crate::differential::rsqlite_rows;
 use crate::reference::{self, Val};
 use crate::write::{check, Twins};
+use rsqlite::{Database, Value};
 
 /// Two tables and a log. `t` has two rows.
 const SETUP: &str = "CREATE TABLE t(a INTEGER, b TEXT); CREATE TABLE log(x); \
@@ -96,10 +97,36 @@ fn create_trigger_errors_match_the_reference() {
         "CREATE TRIGGER sqlite_x AFTER INSERT ON nope BEGIN SELECT 1; END",
         "CREATE TRIGGER g AFTER INSERT ON v BEGIN SELECT 1; END",
         "CREATE TRIGGER sqlite_x AFTER INSERT ON sqlite_schema BEGIN SELECT 1; END",
+        // A missing name that starts with `sqlite_` is `no such table`.
+        "CREATE TRIGGER g AFTER INSERT ON sqlite_nope BEGIN SELECT 1; END",
+        // The schema table is a system table.
+        "CREATE TRIGGER g AFTER INSERT ON sqlite_master BEGIN SELECT 1; END",
     ] {
         assert!(!twins.step(sql), "{sql}");
     }
     twins.compare(&["t", "log"]);
+}
+
+#[test]
+fn a_trigger_on_a_temp_table_is_unsupported() {
+    let twins = Twins::new("trigger-temp", SETUP);
+    let mut db = Database::open(&twins.ours).unwrap();
+    db.query("CREATE TEMP TABLE tt(a)").unwrap();
+    let error = db
+        .query("CREATE TRIGGER g AFTER INSERT ON tt BEGIN SELECT 1; END")
+        .unwrap_err();
+    assert!(error.to_string().starts_with("unsupported"), "{error}");
+    // A temp table hides the main table of the same name.
+    db.query("CREATE TEMP TABLE t(a)").unwrap();
+    let error = db
+        .query("CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END")
+        .unwrap_err();
+    assert!(error.to_string().starts_with("unsupported"), "{error}");
+    let rows = db
+        .query("SELECT count(*) FROM sqlite_schema WHERE type = 'trigger'")
+        .unwrap()
+        .rows;
+    assert_eq!(rows, vec![vec![Value::Integer(0)]]);
 }
 
 #[test]

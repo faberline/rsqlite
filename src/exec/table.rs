@@ -102,6 +102,14 @@ pub(crate) fn is_temp_schema_name(name: &str) -> bool {
         || name.eq_ignore_ascii_case("sqlite_temp_master")
 }
 
+/// The names of the schema table: `sqlite_schema`, `sqlite_master` and the
+/// two names of the temp schema table. The case of ASCII letters is ignored.
+pub(crate) fn is_schema_table_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("sqlite_schema")
+        || name.eq_ignore_ascii_case("sqlite_master")
+        || is_temp_schema_name(name)
+}
+
 /// The schema table. Each database has it, and no row describes it.
 fn schema_table(name: &str) -> Table {
     let column = |name: &str, affinity| Column {
@@ -197,14 +205,13 @@ impl Table {
 
     /// Find the table `name` in the rows of the schema table.
     pub(crate) fn find(entries: &[SchemaEntry], name: &str) -> Result<Table> {
-        let is = |other: &str| name.eq_ignore_ascii_case(other);
-        if is("sqlite_schema") || is("sqlite_master") || is_temp_schema_name(name) {
+        if is_schema_table_name(name) {
             return Ok(schema_table(name));
         }
         let kinds = [ObjectKind::Table, ObjectKind::View];
         let entry = entries
             .iter()
-            .find(|entry| kinds.contains(&entry.kind) && is(&entry.name))
+            .find(|entry| kinds.contains(&entry.kind) && entry.name.eq_ignore_ascii_case(name))
             .ok_or_else(|| Error::Sql(format!("no such table: {name}")))?;
         if entry.kind == ObjectKind::View {
             return Err(unsupported("a view"));

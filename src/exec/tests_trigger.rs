@@ -132,6 +132,39 @@ fn create_trigger_refuses_a_clash_and_a_missing_table() {
         ),
         "cannot create trigger on system table"
     );
+    // A missing name that starts with `sqlite_` is not a system table.
+    assert_eq!(
+        sql_error(
+            &mut db,
+            "CREATE TRIGGER h AFTER INSERT ON sqlite_nope BEGIN SELECT 1; END"
+        ),
+        "no such table: main.sqlite_nope"
+    );
+    for name in [
+        "sqlite_master",
+        "SQLITE_SCHEMA",
+        "sqlite_temp_master",
+        "sqlite_temp_schema",
+    ] {
+        let sql = format!("CREATE TRIGGER h AFTER INSERT ON {name} BEGIN SELECT 1; END");
+        assert_eq!(
+            sql_error(&mut db, &sql),
+            "cannot create trigger on system table",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn create_trigger_on_a_temp_table_is_unsupported() {
+    let mut db = database("CREATE TABLE t(a); CREATE TEMP TABLE tt(a);");
+    let error = db
+        .query("CREATE TRIGGER g AFTER INSERT ON tt BEGIN SELECT 1; END")
+        .unwrap_err();
+    assert_eq!(
+        error,
+        crate::Error::Unsupported("a trigger on a temp table".into())
+    );
 }
 
 #[test]
