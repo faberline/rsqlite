@@ -4,7 +4,9 @@ use super::compare::apply_affinity;
 use super::expr::{bind, eval, Row};
 use crate::error::{Error, Result};
 use crate::schema::{ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
-use crate::sql::{parse_statement, Affinity, Check, ColumnDefault, CreateTable, Expr, Statement};
+use crate::sql::{
+    parse_statement, Affinity, Check, ColumnDefault, ConflictAction, CreateTable, Expr, Statement,
+};
 use crate::value::Value;
 
 /// One column of a table.
@@ -19,6 +21,8 @@ pub(crate) struct Column {
     pub(crate) default_expr: Option<Expr>,
     /// The column has `NOT NULL`.
     pub(crate) not_null: bool,
+    /// The action of the `ON CONFLICT` clause of `NOT NULL`, if the column has one.
+    pub(crate) not_null_conflict: Option<ConflictAction>,
 }
 
 impl Column {
@@ -47,6 +51,8 @@ pub(crate) struct TableIndex {
     /// The positions in `Table::columns` of the indexed columns, in order.
     pub(crate) columns: Vec<usize>,
     pub(crate) unique: bool,
+    /// The action of the `ON CONFLICT` clause of the key, if it has one.
+    pub(crate) conflict: Option<ConflictAction>,
 }
 
 /// A table that a statement can read.
@@ -63,6 +69,8 @@ pub(crate) struct Table {
     pub(crate) indexes: Vec<TableIndex>,
     /// The `CHECK` constraints that a change keeps correct.
     pub(crate) checks: Vec<Check>,
+    /// The action of the `ON CONFLICT` clause of the rowid key, if it has one.
+    pub(crate) rowid_conflict: Option<ConflictAction>,
     /// The error that a change to the table gives. `None` for a table that
     /// rsqlite can change.
     pub(crate) write_error: Option<Error>,
@@ -91,6 +99,7 @@ pub(crate) fn columns_of(create: &CreateTable) -> Vec<Column> {
                 default,
                 default_expr,
                 not_null: column.not_null,
+                not_null_conflict: column.not_null_conflict,
             }
         })
         .collect()
@@ -110,6 +119,7 @@ fn schema_table(name: &str) -> Table {
         default: Some(Value::Null),
         default_expr: None,
         not_null: false,
+        not_null_conflict: None,
     };
     Table {
         name: name.to_string(),
@@ -125,6 +135,7 @@ fn schema_table(name: &str) -> Table {
         autoincrement: false,
         indexes: Vec::new(),
         checks: Vec::new(),
+        rowid_conflict: None,
         write_error: Some(Error::Sql(format!("table {name} may not be modified"))),
     }
 }
@@ -143,6 +154,7 @@ fn readable_index(table: &Table, root_page: u32, sql: &str) -> Option<TableIndex
         root_page,
         columns,
         unique: create.unique,
+        conflict: None,
     })
 }
 
@@ -164,12 +176,14 @@ impl Table {
                     default: Some(Value::Null),
                     default_expr: None,
                     not_null: false,
+                    not_null_conflict: None,
                 })
                 .collect(),
             rowid_alias: None,
             autoincrement: false,
             indexes: Vec::new(),
             checks: Vec::new(),
+            rowid_conflict: None,
             write_error: Some(Error::Sql(format!(
                 "cannot modify {name} because it is a view"
             ))),
@@ -228,6 +242,7 @@ impl Table {
             autoincrement: create.autoincrement,
             indexes: Vec::new(),
             checks: create.checks.clone(),
+            rowid_conflict: create.rowid_conflict,
             write_error: None,
         };
         // rsqlite does not run a trigger, and it changes an index only when
@@ -254,11 +269,13 @@ impl Table {
         // The automatic indexes are in the order of the keys of the table. A
         // different count means that SQLite made another set of indexes.
         if automatic.len() == create.unique_keys.len() {
-            for (root_page, key) in automatic.iter().zip(&create.unique_keys) {
+            let keys = create.unique_keys.iter().zip(&create.unique_conflicts);
+            for (root_page, (key, conflict)) in automatic.iter().zip(keys) {
                 table.indexes.push(TableIndex {
                     root_page: *root_page,
                     columns: key.clone(),
                     unique: true,
+                    conflict: *conflict,
                 });
             }
         } else {
@@ -273,6 +290,32 @@ impl Table {
         table.write_error =
             limit.map(|limit| unsupported(&format!("a change to a table with {limit}")));
         Ok(table)
+    }
+
+    /// The `ON CONFLICT` action of the key of the columns `columns`, or of
+    /// the rowid when `columns` is `None`. A key is the first `UNIQUE` index
+    /// with these columns.
+    pub(crate) fn conflict_of(&self, columns: Option<&[usize]>) -> Option<ConflictAction> {
+        match columns {
+            None => self.rowid_conflict,
+            Some(columns) => self
+                .indexes
+                .iter()
+                .find(|index| index.unique && index.columns == columns)
+                .and_then(|index| index.conflict),
+        }
+    }
+
+    /// True when a key, the rowid or a `NOT NULL` column has the action `REPLACE`.
+    /// A statement with no `OR` clause then needs the rows of the table in its checks.
+    pub(crate) fn can_replace(&self) -> bool {
+        let replace = Some(ConflictAction::Replace);
+        self.rowid_conflict == replace
+            || self.indexes.iter().any(|index| index.conflict == replace)
+            || self
+                .columns
+                .iter()
+                .any(|column| column.not_null_conflict == replace)
     }
 
     /// The error for a table that rsqlite cannot change.
@@ -431,11 +474,41 @@ mod tests {
             [TableIndex {
                 root_page: 5,
                 columns: vec![0],
-                unique: true
+                unique: true,
+                conflict: None,
             }]
         );
         let schema = Table::find(&[], "sqlite_schema").unwrap();
         assert!(schema.check_writable().is_err());
+    }
+
+    #[test]
+    fn a_table_with_conflict_clauses_is_writable() {
+        let sql = "CREATE TABLE u(a UNIQUE ON CONFLICT REPLACE, b NOT NULL ON CONFLICT IGNORE, \
+            id INTEGER PRIMARY KEY ON CONFLICT FAIL)";
+        let unique = entry(ObjectKind::Table, "u", 2, Some(sql));
+        let mut autoindex = entry(ObjectKind::Index, "sqlite_autoindex_u_1", 5, None);
+        autoindex.table_name = "u".into();
+        let table = Table::find(&[unique, autoindex], "u").unwrap();
+        assert_eq!(table.check_writable(), Ok(()));
+        assert_eq!(
+            table.columns[1].not_null_conflict,
+            Some(ConflictAction::Ignore)
+        );
+        assert_eq!(table.rowid_conflict, Some(ConflictAction::Fail));
+        assert_eq!(table.indexes[0].conflict, Some(ConflictAction::Replace));
+        assert_eq!(table.conflict_of(None), Some(ConflictAction::Fail));
+        assert_eq!(
+            table.conflict_of(Some(&[0usize][..])),
+            Some(ConflictAction::Replace)
+        );
+        assert_eq!(table.conflict_of(Some(&[1usize][..])), None);
+        assert!(table.can_replace());
+        let plain = entry(ObjectKind::Table, "p", 2, Some("CREATE TABLE p(a UNIQUE)"));
+        let mut plain_index = entry(ObjectKind::Index, "sqlite_autoindex_p_1", 5, None);
+        plain_index.table_name = "p".into();
+        let plain = Table::find(&[plain, plain_index], "p").unwrap();
+        assert!(!plain.can_replace());
     }
 
     #[test]

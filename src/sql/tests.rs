@@ -613,7 +613,7 @@ fn insert_statements() {
             vec![int(1), Expr::Literal(Value::Text("x".into()))],
             vec![int(-2), Expr::Literal(Value::Null)],
         ]),
-        conflict: ConflictAction::Abort,
+        conflict: None,
     };
     assert_eq!(got, Statement::Insert(want));
     let got = one("insert into t values (1)");
@@ -622,7 +622,7 @@ fn insert_statements() {
         table: "t".into(),
         columns: None,
         source: InsertSource::Values(vec![vec![int(1)]]),
-        conflict: ConflictAction::Abort,
+        conflict: None,
     };
     assert_eq!(got, Statement::Insert(want));
     let got = one("INSERT INTO t DEFAULT VALUES");
@@ -631,7 +631,7 @@ fn insert_statements() {
         table: "t".into(),
         columns: Some(Vec::new()),
         source: InsertSource::Values(vec![Vec::new()]),
-        conflict: ConflictAction::Abort,
+        conflict: None,
     };
     assert_eq!(got, Statement::Insert(want));
 }
@@ -643,7 +643,7 @@ fn insert_or_actions_parse() {
     let Statement::Insert(insert) = replace else {
         panic!()
     };
-    assert_eq!(insert.conflict, ConflictAction::Replace);
+    assert_eq!(insert.conflict, Some(ConflictAction::Replace));
     let actions = [
         ("ABORT", ConflictAction::Abort),
         ("FAIL", ConflictAction::Fail),
@@ -654,12 +654,12 @@ fn insert_or_actions_parse() {
         let Statement::Insert(insert) = one(&format!("INSERT OR {word} INTO t VALUES (1)")) else {
             panic!()
         };
-        assert_eq!(insert.conflict, action);
+        assert_eq!(insert.conflict, Some(action));
     }
     let Statement::Insert(plain) = one("INSERT INTO t VALUES (1)") else {
         panic!()
     };
-    assert_eq!(plain.conflict, ConflictAction::Abort);
+    assert_eq!(plain.conflict, None);
     assert!(parse("INSERT OR BOGUS INTO t VALUES (1)").is_err());
 }
 
@@ -674,7 +674,7 @@ fn insert_select_statement() {
         table: "t".into(),
         columns: Some(vec!["a".into()]),
         source: InsertSource::Select(Box::new(sel)),
-        conflict: ConflictAction::Abort,
+        conflict: None,
     };
     assert_eq!(got, Statement::Insert(want));
     let Statement::Insert(insert) = one("INSERT INTO t SELECT a FROM u ORDER BY a LIMIT 2") else {
@@ -714,7 +714,7 @@ fn delete_and_update_statements() {
             table: "t".into(),
             assignments: vec![("a".into(), int(1)), ("b".into(), col("a"))],
             where_clause: condition(),
-            conflict: ConflictAction::Abort,
+            conflict: None,
         })
     );
 }
@@ -732,12 +732,12 @@ fn update_or_actions_parse() {
         let Statement::Update(update) = one(&format!("UPDATE OR {word} t SET a = 1")) else {
             panic!()
         };
-        assert_eq!(update.conflict, action);
+        assert_eq!(update.conflict, Some(action));
     }
     let Statement::Update(plain) = one("UPDATE t SET a = 1") else {
         panic!()
     };
-    assert_eq!(plain.conflict, ConflictAction::Abort);
+    assert_eq!(plain.conflict, None);
     assert!(parse("UPDATE OR BOGUS t SET a = 1").is_err());
 }
 

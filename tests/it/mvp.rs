@@ -224,7 +224,6 @@ fn each_unsupported_statement_says_so() {
         "CREATE TABLE n AS SELECT 1",
         "CREATE TABLE n(a) WITHOUT ROWID",
         "CREATE TABLE n(a) STRICT",
-        "CREATE TABLE n(a UNIQUE ON CONFLICT IGNORE)",
         "CREATE TABLE n(a PRIMARY KEY DESC)",
         "CREATE TABLE n(a COLLATE NOCASE)",
         "SAVEPOINT s",

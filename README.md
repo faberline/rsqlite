@@ -288,6 +288,13 @@ A statement text can have more than one statement, with `;` between them.
   would conflict unchanged and goes on with the next row; `ABORT` (the
   default) undoes the statement; `FAIL` keeps the rows that the statement
   changed before the error; `ROLLBACK` rolls back the whole transaction.
+- `ON CONFLICT <action>` after `PRIMARY KEY`, `UNIQUE` or `NOT NULL` (the
+  same actions as above). The clause is kept in the schema text. An `INSERT`
+  or an `UPDATE` with no `OR` clause uses it; an `OR` clause of the statement
+  wins. A `CHECK` has no action of its own: a failed `CHECK` is an error, or
+  skips the row with `OR IGNORE`. Two different clauses for one key (a
+  `UNIQUE` and a `PRIMARY KEY` on the same columns) are an error, "conflicting
+  ON CONFLICT clauses specified".
   With `REPLACE`, a `NOT NULL` column that gets `NULL` takes its default,
   and a failed `CHECK` is an error. rsqlite has no triggers, so `REPLACE`
   never runs one.
@@ -338,7 +345,7 @@ for each line. The number is the issue that adds the feature.
   `JOIN ... USING`, `VACUUM INTO` and `VACUUM` with a schema name.
 
 A table that has a trigger, a descending `PRIMARY KEY`
-or `UNIQUE`, an `ON CONFLICT` clause, or a default that is
+or `UNIQUE`, or a default that is
 `CURRENT_TIME`, `CURRENT_DATE` or `CURRENT_TIMESTAMP` is read-only: `SELECT` reads it, and a change gives the
 error "unsupported". A database with auto-vacuum, a database with UTF-16 text
 and a rollback-journal database with a WAL file that is not empty are

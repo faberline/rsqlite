@@ -258,7 +258,7 @@ impl Parser<'_> {
         }
         if self.keyword("REPLACE") {
             return self
-                .insert_with(ConflictAction::Replace)
+                .insert_with(Some(ConflictAction::Replace))
                 .map(Statement::Insert);
         }
         if self.keyword("INSERT") {
