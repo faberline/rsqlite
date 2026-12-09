@@ -11,10 +11,10 @@ fn one(sql: &str) -> Statement {
 }
 
 fn trigger(sql: &str) -> CreateTrigger {
-    match one(sql) {
-        Statement::CreateTrigger(create) => create,
-        other => panic!("{sql}: {other:?}"),
-    }
+    let Statement::CreateTrigger(create) = one(sql) else {
+        panic!("{sql}")
+    };
+    create
 }
 
 #[test]

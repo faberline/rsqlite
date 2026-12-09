@@ -45,7 +45,7 @@ pub(crate) fn run_create_trigger(pager: &mut Pager, create: &CreateTrigger) -> R
             let message = format!("cannot create {when} trigger on view: {table_name}");
             return Err(Error::Sql(message));
         }
-        return Err(Error::Sql(format!("no such table: {table_name}")));
+        return Err(Error::Sql(format!("no such table: main.{table_name}")));
     };
     let reserved_table = table
         .name

@@ -66,7 +66,7 @@ fn create_trigger_refuses_a_clash_and_a_missing_table() {
             &mut db,
             "CREATE TRIGGER h AFTER INSERT ON nope BEGIN SELECT 1; END"
         ),
-        "no such table: nope"
+        "no such table: main.nope"
     );
     assert_eq!(
         sql_error(
