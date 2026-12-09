@@ -1,6 +1,6 @@
 //! `CREATE TRIGGER` and `DROP TRIGGER`: a trigger has a row in the schema
-//! table and no pages. AFTER triggers fire for each changed row; a BEFORE
-//! trigger does not fire yet (#278), and its table is read-only.
+//! table and no pages. For each changed row, the BEFORE triggers fire before
+//! the row is written and the AFTER triggers fire after it.
 
 use crate::btree::{delete_row, insert_row, max_rowid};
 use crate::error::{Error, Result};
@@ -29,7 +29,7 @@ pub(crate) enum Change {
     Update,
 }
 
-/// One AFTER trigger that fires for a change.
+/// One BEFORE or AFTER trigger that fires for a change.
 #[derive(Clone, Debug)]
 pub(crate) struct RowTrigger {
     pub(crate) name: String,
@@ -37,16 +37,18 @@ pub(crate) struct RowTrigger {
     pub(crate) body: Vec<Statement>,
 }
 
-/// The AFTER triggers of the table `table` that fire for `change`, in the
-/// order of SQLite: the largest schema rowid (the newest trigger) first.
+/// The triggers of the table `table` with the time `time` (BEFORE or AFTER)
+/// that fire for `change`, in the order of SQLite: the largest schema rowid
+/// (the newest trigger) first.
 /// `set` has the column names of the `SET` list of an UPDATE (empty for
 /// INSERT and DELETE): a trigger `UPDATE OF <columns>` fires only when one
 /// of its columns is in `set`. A trigger whose name is in `running` is left
 /// out: it runs already, and recursive triggers are off. Names compare with
 /// the ASCII case ignored.
-pub(crate) fn after_triggers(
+pub(crate) fn row_triggers(
     entries: &[SchemaEntry],
     table: &str,
+    time: TriggerTime,
     change: Change,
     set: &[String],
     running: &[String],
@@ -60,11 +62,11 @@ pub(crate) fn after_triggers(
         if running.iter().any(|name| same(name, &entry.name)) {
             continue;
         }
-        // `Table::find` makes the table of any other trigger read-only, so
-        // such a trigger does not reach this place.
+        // A trigger that rsqlite cannot parse makes its table read-only
+        // (`Table::find`), so it does not reach this place.
         let parsed = entry.sql.as_deref().map(|sql| parse_statement(sql, 0));
         if let Some(Ok(Some((Statement::CreateTrigger(create), _)))) = parsed {
-            if create.time == TriggerTime::After && fires(&create.event, change, set) {
+            if create.time == time && fires(&create.event, change, set) {
                 let trigger = RowTrigger {
                     name: entry.name.clone(),
                     when: create.when,
@@ -115,13 +117,14 @@ pub(crate) fn check_triggers(table: &Table, triggers: &[RowTrigger], change: Cha
     Ok(())
 }
 
-/// Run `triggers` for one changed row, in order. `old` and `new` are the row
+/// Run `triggers` for one row, in order. `old` and `new` are the row
 /// before and after the change (`None` for the OLD row of an INSERT and the
-/// NEW row of a DELETE). `conflict` is the `OR` clause of the statement that
+/// NEW row of a DELETE). For a BEFORE trigger, `new` is the row that the
+/// statement is about to write. `conflict` is the `OR` clause of the statement that
 /// made the change: when it has one, it replaces the `OR` clause of each
 /// INSERT and UPDATE of the bodies. `running` has the names of the triggers
 /// that run already.
-pub(crate) fn fire_after(
+pub(crate) fn fire_triggers(
     pager: &mut Pager,
     table: &Table,
     triggers: &[RowTrigger],

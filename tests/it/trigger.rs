@@ -1,6 +1,6 @@
 //! Triggers, compared with the reference program: `CREATE TRIGGER`,
-//! `DROP TRIGGER`, and AFTER triggers that fire in rsqlite. A BEFORE trigger
-//! does not fire in rsqlite yet: its table stays read-only. See `write::Twins`.
+//! `DROP TRIGGER`, and BEFORE and AFTER triggers that fire in rsqlite. See
+//! `write::Twins`.
 
 use crate::differential::rsqlite_rows;
 use crate::reference::{self, Val};
@@ -50,23 +50,6 @@ fn a_trigger_made_by_the_reference_is_read_by_rsqlite() {
     let twins = Twins::new("trigger-read-table", setup);
     assert!(twins.step("DROP TABLE t"));
     twins.compare(&["log"]);
-}
-
-#[test]
-fn a_table_with_a_before_trigger_stays_read_only() {
-    let twins = Twins::new("trigger-read-only", SETUP);
-    assert!(twins.step("CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT 1; END"));
-    for sql in [
-        "INSERT INTO t VALUES (3, 'q')",
-        "UPDATE t SET a = 5",
-        "DELETE FROM t",
-    ] {
-        let message = rsqlite_rows(&twins.ours, sql).unwrap_err();
-        assert!(message.starts_with("unsupported"), "{sql}: {message}");
-        assert!(message.contains("a BEFORE trigger"), "{sql}: {message}");
-    }
-    let count = reference::query(&twins.ours, "SELECT count(*) FROM t").unwrap();
-    assert_eq!(count, vec![vec![Val::Int(2)]]);
 }
 
 #[test]
@@ -580,4 +563,209 @@ fn after_triggers_with_returning() {
     drop(db);
     reference::exec(&twins.theirs, sql).unwrap();
     twins.compare(&["t", "log"]);
+}
+
+/// The rows of `sql` in rsqlite and in the reference program must be equal.
+/// `twins.ours` runs the statement in rsqlite and `twins.theirs` in the
+/// reference program, so both files change in the same way.
+fn same_rows(twins: &Twins, sql: &str) -> Vec<Vec<Val>> {
+    let want = reference::query(&twins.theirs, sql).unwrap();
+    let got = rsqlite_rows(&twins.ours, sql).unwrap();
+    assert_eq!(got, want, "{sql}");
+    got
+}
+
+#[test]
+fn before_insert_sees_new() {
+    let twins = Twins::new(
+        "trigger-before-new",
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, b TEXT, c INT DEFAULT 7 NOT NULL); \
+         CREATE TABLE log(x); \
+         CREATE TRIGGER bi BEFORE INSERT ON t BEGIN INSERT INTO log VALUES ('bi ' || \
+         quote(NEW.rowid) || ' ' || quote(NEW.id) || ' ' || quote(NEW.b) || ' ' || \
+         quote(NEW.c) || ' ' || typeof(NEW.b)); END; \
+         CREATE TRIGGER ai AFTER INSERT ON t BEGIN INSERT INTO log VALUES ('ai ' || \
+         NEW.rowid || ' ' || NEW.id); END;",
+    );
+    steps(
+        &twins,
+        &[
+            "INSERT INTO t(b) VALUES (5)",
+            "INSERT INTO t VALUES (10, 'x', 1)",
+            "INSERT INTO t(rowid, b) VALUES (20, 'y')",
+            "INSERT INTO t(id, b) VALUES ('30', 'y')",
+            "INSERT INTO t(id, b) VALUES (NULL, 'z')",
+            "INSERT OR IGNORE INTO t VALUES (10, 'dup', 1)",
+            "INSERT OR IGNORE INTO t(b, c) VALUES ('nn', NULL)",
+            "INSERT INTO t(b) VALUES ('m'), ('n')",
+        ],
+    );
+    twins.compare(&["t", "log"]);
+
+    let twins = Twins::new(
+        "trigger-before-rowid",
+        "CREATE TABLE n(c NOT NULL); CREATE TABLE log(x); \
+         CREATE TRIGGER bn BEFORE INSERT ON n BEGIN INSERT INTO log VALUES (quote(NEW.rowid)); END;",
+    );
+    steps(
+        &twins,
+        &["INSERT INTO n(rowid, c) VALUES (NULL, 1), (5.0, 1), ('7', 1)"],
+    );
+    twins.compare(&["n", "log"]);
+}
+
+#[test]
+fn the_rowid_type_comes_before_not_null() {
+    let twins = Twins::new(
+        "trigger-before-mismatch",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY, c NOT NULL); CREATE TABLE nn(x NOT NULL);",
+    );
+    assert!(!twins.step("INSERT INTO t VALUES ('abc', NULL)"));
+    steps(&twins, &["INSERT INTO t VALUES (1, 1)"]);
+    assert!(!twins.step("UPDATE t SET a = 'x', c = NULL"));
+    steps(
+        &twins,
+        &["CREATE TRIGGER bi BEFORE INSERT ON t BEGIN INSERT INTO nn VALUES (NULL); END"],
+    );
+    assert!(!twins.step("INSERT INTO t VALUES ('abc', 1)"));
+    assert!(!twins.step("INSERT INTO t VALUES (2, 1)"));
+    twins.compare(&["t", "nn"]);
+}
+
+#[test]
+fn before_and_after_fire_per_row() {
+    let twins = Twins::new(
+        "trigger-before-per-row",
+        "CREATE TABLE t(a, b); CREATE INDEX ib ON t(b); CREATE TABLE log(x); \
+         INSERT INTO t VALUES (1, 10), (2, 20); \
+         CREATE TRIGGER bi1 BEFORE INSERT ON t BEGIN INSERT INTO log VALUES ('bi1 ' || NEW.a); END; \
+         CREATE TRIGGER bi0 BEFORE INSERT ON t BEGIN INSERT INTO log VALUES ('bi0 ' || NEW.a); END; \
+         CREATE TRIGGER ai AFTER INSERT ON t BEGIN INSERT INTO log VALUES ('ai ' || NEW.a); END;",
+    );
+    steps(
+        &twins,
+        &[
+            "INSERT INTO t VALUES (3, 30), (4, 40)",
+            "CREATE TRIGGER bu BEFORE UPDATE OF a ON t BEGIN \
+             UPDATE t SET b = b + 100 WHERE rowid = OLD.rowid; END",
+            "UPDATE t SET a = a * 10 WHERE a < 3",
+            "UPDATE t SET b = b + 1 WHERE a = 3",
+            "CREATE TRIGGER bd BEFORE DELETE ON t WHEN OLD.a = 3 BEGIN \
+             UPDATE t SET b = -1 WHERE rowid = OLD.rowid; END",
+            "DELETE FROM t WHERE a = 3",
+        ],
+    );
+    twins.compare(&["t", "log"]);
+    // `compare` ran `PRAGMA integrity_check`, so the keys of `ib` are right.
+    same_rows(&twins, "SELECT b FROM t WHERE b > 0 ORDER BY b");
+}
+
+#[test]
+fn a_before_trigger_changes_the_table_first() {
+    let twins = Twins::new(
+        "trigger-before-self",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY, b); CREATE TABLE log(x); \
+         CREATE TRIGGER bi BEFORE INSERT ON t BEGIN \
+         INSERT INTO log VALUES ('bi ' || quote(NEW.a) || ' ' || NEW.b); END; \
+         CREATE TRIGGER bi2 BEFORE INSERT ON t WHEN NEW.b = 'self' BEGIN \
+         INSERT INTO t(b) VALUES ('inner'); END; \
+         CREATE TRIGGER ai AFTER INSERT ON t BEGIN INSERT INTO log VALUES ('ai ' || NEW.a); END;",
+    );
+    steps(&twins, &["INSERT INTO t(b) VALUES ('self')"]);
+    twins.compare(&["t", "log"]);
+
+    let twins = Twins::new(
+        "trigger-before-conflict",
+        "CREATE TABLE v(a INTEGER PRIMARY KEY, b UNIQUE); \
+         CREATE TRIGGER bv BEFORE INSERT ON v BEGIN INSERT INTO v VALUES (NEW.a, NEW.b); END;",
+    );
+    assert!(!twins.step("INSERT INTO v VALUES (1, 'x')"));
+    twins.compare(&["v"]);
+
+    let twins = Twins::new(
+        "trigger-before-mutual",
+        "CREATE TABLE t(a); CREATE TABLE u(b); \
+         CREATE TRIGGER g1 BEFORE INSERT ON t BEGIN INSERT INTO u VALUES (NEW.a + 1); END; \
+         CREATE TRIGGER g2 BEFORE INSERT ON u BEGIN INSERT INTO t VALUES (NEW.b + 1); END;",
+    );
+    steps(&twins, &["INSERT INTO t VALUES (1)"]);
+    twins.compare(&["t", "u"]);
+}
+
+#[test]
+fn before_update_reads_the_row_again() {
+    let twins = Twins::new(
+        "trigger-before-update",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY, b, c); CREATE TABLE log(x); \
+         INSERT INTO t VALUES (1, 'b1', 'c1'), (2, 'b2', 'c2'), (3, 'b3', 'c3'); \
+         CREATE TRIGGER bu BEFORE UPDATE ON t BEGIN INSERT INTO log VALUES ('bu old=' || \
+         OLD.b || ',' || OLD.c || ' new=' || NEW.b || ',' || NEW.c); \
+         UPDATE t SET c = 'trig' WHERE a = OLD.a; DELETE FROM t WHERE a = 3 AND OLD.a = 2; END; \
+         CREATE TRIGGER au AFTER UPDATE ON t BEGIN INSERT INTO log VALUES ('au old=' || \
+         OLD.b || ',' || OLD.c || ' new=' || NEW.b || ',' || NEW.c); END;",
+    );
+    steps(&twins, &["UPDATE t SET b = b || '!'"]);
+    twins.compare(&["t", "log"]);
+}
+
+#[test]
+fn before_update_of_and_returning() {
+    let twins = Twins::new(
+        "trigger-before-update-of",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY, b INT, c TEXT); CREATE TABLE log(x); \
+         INSERT INTO t VALUES (1, 1, 'a'); \
+         CREATE TRIGGER bu BEFORE UPDATE OF c ON t BEGIN INSERT INTO log VALUES ('bu ' || \
+         typeof(NEW.b) || ' ' || typeof(NEW.c) || ' ' || NEW.rowid); END; \
+         CREATE TRIGGER bw BEFORE UPDATE ON t WHEN NEW.b > 3 BEGIN \
+         INSERT INTO log VALUES ('bw ' || NEW.b); END;",
+    );
+    same_rows(
+        &twins,
+        "UPDATE t SET b = '5', c = 5, a = a + 100 RETURNING *",
+    );
+    steps(&twins, &["UPDATE t SET b = 0"]);
+    twins.compare(&["t", "log"]);
+
+    let twins = Twins::new(
+        "trigger-before-update-returning",
+        "CREATE TABLE r(a INTEGER PRIMARY KEY, b); INSERT INTO r VALUES (2, 'b'); \
+         CREATE TRIGGER bu BEFORE UPDATE ON r BEGIN UPDATE r SET b = 'trig' WHERE a = OLD.a; END;",
+    );
+    same_rows(&twins, "UPDATE r SET a = a + 10 RETURNING *");
+    twins.compare(&["r"]);
+}
+
+#[test]
+fn before_delete_reads_the_row_again() {
+    let twins = Twins::new(
+        "trigger-before-delete",
+        "CREATE TABLE r(a INTEGER PRIMARY KEY, b); INSERT INTO r VALUES (1, 'a'), (2, 'b'); \
+         CREATE TRIGGER br BEFORE DELETE ON r BEGIN UPDATE r SET b = 'z' WHERE a = OLD.a; END;",
+    );
+    same_rows(&twins, "DELETE FROM r WHERE a = 1 RETURNING *");
+    twins.compare(&["r"]);
+
+    let twins = Twins::new(
+        "trigger-before-delete-gone",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY, b); CREATE TABLE log(x); \
+         INSERT INTO t VALUES (1, 1), (2, 2), (3, 3); \
+         CREATE TRIGGER bd BEFORE DELETE ON t WHEN OLD.a = 1 BEGIN DELETE FROM t WHERE a = 1; \
+         UPDATE t SET b = 'changed' WHERE a = 2; END; \
+         CREATE TRIGGER ad AFTER DELETE ON t BEGIN \
+         INSERT INTO log VALUES ('ad ' || OLD.a || ' ' || OLD.b); END;",
+    );
+    same_rows(&twins, "DELETE FROM t RETURNING a, b");
+    twins.compare(&["t", "log"]);
+}
+
+#[test]
+fn the_outer_or_clause_wins_in_a_before_trigger() {
+    let twins = Twins::new(
+        "trigger-before-or",
+        "CREATE TABLE t(a); CREATE TABLE u(b UNIQUE); INSERT INTO u VALUES (5); \
+         CREATE TRIGGER g BEFORE INSERT ON t BEGIN INSERT INTO u VALUES (5); END;",
+    );
+    assert!(twins.step("INSERT OR IGNORE INTO t VALUES (1)"));
+    assert!(!twins.step("INSERT INTO t VALUES (2)"));
+    twins.compare(&["t", "u"]);
 }

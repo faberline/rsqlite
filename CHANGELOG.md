@@ -20,8 +20,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ([#276](https://github.com/faberline/rsqlite/issues/276)).
 - `AFTER` triggers fire for each changed row, with `WHEN`, `NEW` and `OLD`
   ([#277](https://github.com/faberline/rsqlite/issues/277)).
+- `BEFORE` triggers fire for each row before it is written, with `WHEN`, `NEW`
+  and `OLD` ([#278](https://github.com/faberline/rsqlite/issues/278)).
 - `INSERT ... RETURNING` ([#282](https://github.com/faberline/rsqlite/issues/282)).
 - `UPDATE ... RETURNING` and `DELETE ... RETURNING` ([#283](https://github.com/faberline/rsqlite/issues/283)).
+
+### Fixed
+
+- An `INSERT` with a rowid that is not an integer gives `datatype mismatch`
+  before a NOT NULL error of the same row, as in SQLite
+  ([#278](https://github.com/faberline/rsqlite/issues/278)).
 
 ## [0.3.0] - 2026-12-09
 

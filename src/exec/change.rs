@@ -10,12 +10,12 @@ use super::keys::{delete_keys, insert_keys};
 use super::returning::returning_rows;
 use super::select::QueryResult;
 use super::table::Table;
-use super::trigger::{after_triggers, check_triggers, fire_after, Change};
+use super::trigger::{check_triggers, fire_triggers, row_triggers, Change};
 use crate::btree::{delete_row, insert_row, TableCursor};
 use crate::error::{Error, Result};
 use crate::format::{decode_record, encode_record};
 use crate::schema::read_schema;
-use crate::sql::{Affinity, ConflictAction, Delete, Expr, Update};
+use crate::sql::{Affinity, ConflictAction, Delete, Expr, TriggerTime, Update};
 use crate::storage::Pager;
 use crate::value::Value;
 
@@ -71,14 +71,31 @@ pub(crate) fn run_delete_in(
     if let Some(items) = &delete.returning {
         returning_rows(&table, items, &[])?;
     }
-    let triggers = after_triggers(&entries, &table.name, Change::Delete, &[], running)?;
-    check_triggers(&table, &triggers, Change::Delete)?;
+    let change = Change::Delete;
+    let before = row_triggers(
+        &entries,
+        &table.name,
+        TriggerTime::Before,
+        change,
+        &[],
+        running,
+    )?;
+    let after = row_triggers(
+        &entries,
+        &table.name,
+        TriggerTime::After,
+        change,
+        &[],
+        running,
+    )?;
+    check_triggers(&table, &before, change)?;
+    check_triggers(&table, &after, change)?;
     let rows = matching(pager, &table, &delete.where_clause)?;
     let mut deleted = Vec::with_capacity(rows.len());
     for (rowid, snapshot) in rows {
         // A trigger may have changed or deleted this row: like SQLite, use
         // the row that is there now, and skip the rowid when it is gone.
-        let values = if triggers.is_empty() {
+        let values = if before.is_empty() && after.is_empty() {
             snapshot
         } else {
             match stored_row(pager, &table, rowid)? {
@@ -86,11 +103,24 @@ pub(crate) fn run_delete_in(
                 None => continue,
             }
         };
-        delete_keys(pager, &table, &values, rowid)?;
-        delete_row(pager, table.root_page, rowid)?;
-        if !triggers.is_empty() {
+        // A BEFORE trigger may change or delete the row: the keys to delete
+        // are the keys of the row that is in the table now.
+        let stored = if before.is_empty() {
+            None
+        } else {
             let old = Some((rowid, values.as_slice()));
-            fire_after(pager, &table, &triggers, old, None, None, running)?;
+            fire_triggers(pager, &table, &before, old, None, None, running)?;
+            match stored_row(pager, &table, rowid)? {
+                Some(current) => Some(current),
+                None => continue,
+            }
+        };
+        delete_keys(pager, &table, stored.as_deref().unwrap_or(&values), rowid)?;
+        delete_row(pager, table.root_page, rowid)?;
+        if !after.is_empty() {
+            // OLD is the row from before the BEFORE triggers, as in SQLite.
+            let old = Some((rowid, values.as_slice()));
+            fire_triggers(pager, &table, &after, old, None, None, running)?;
         }
         deleted.push((rowid, values));
     }
@@ -137,8 +167,25 @@ pub(crate) fn run_update_in(
         .iter()
         .map(|(name, _)| name.clone())
         .collect();
-    let triggers = after_triggers(&entries, &table.name, Change::Update, &set, running)?;
-    check_triggers(&table, &triggers, Change::Update)?;
+    let change = Change::Update;
+    let before = row_triggers(
+        &entries,
+        &table.name,
+        TriggerTime::Before,
+        change,
+        &set,
+        running,
+    )?;
+    let after = row_triggers(
+        &entries,
+        &table.name,
+        TriggerTime::After,
+        change,
+        &set,
+        running,
+    )?;
+    check_triggers(&table, &before, change)?;
+    check_triggers(&table, &after, change)?;
     // The changed rows, with the new rowid in the alias column.
     let mut written: Vec<(i64, Vec<Value>)> = Vec::new();
     // A plain UPDATE can replace a row too, through a constraint with REPLACE.
@@ -149,7 +196,7 @@ pub(crate) fn run_update_in(
         // this rowid, or moved another row into it, and so may a trigger.
         // Like SQLite, use the row that is there now, and skip the rowid when
         // no row is there.
-        let old = if replacing || !triggers.is_empty() {
+        let old = if replacing || !before.is_empty() || !after.is_empty() {
             match stored_row(pager, &table, rowid)? {
                 Some(current) => current,
                 None => continue,
@@ -174,6 +221,38 @@ pub(crate) fn run_update_in(
         }
         let Value::Integer(new_rowid) = new_rowid else {
             return Err(Error::Sql("datatype mismatch".to_string()));
+        };
+        // A BEFORE trigger may change or delete the row: the keys to delete
+        // are the keys of the row that is in the table now.
+        let stored = if before.is_empty() {
+            None
+        } else {
+            let mut new_row = new.clone();
+            if let Some(alias) = table.rowid_alias {
+                new_row[alias] = Value::Integer(new_rowid);
+            }
+            let old_row = Some((rowid, old.as_slice()));
+            let new_row = Some((new_rowid, new_row.as_slice()));
+            fire_triggers(
+                pager,
+                &table,
+                &before,
+                old_row,
+                new_row,
+                update.conflict,
+                running,
+            )?;
+            let Some(current) = stored_row(pager, &table, rowid)? else {
+                continue;
+            };
+            // A column that SET does not name takes the value that is there now.
+            for (index, value) in current.iter().enumerate() {
+                let named = sets.iter().any(|(target, _)| *target == Some(index));
+                if !named && table.rowid_alias != Some(index) {
+                    new[index] = value.clone();
+                }
+            }
+            Some(current)
         };
         // All checks of this row run before its first write.
         let mut skip = false;
@@ -218,7 +297,7 @@ pub(crate) fn run_update_in(
         }
         // The old keys go first: an update that keeps a unique value must not
         // find its own old key.
-        delete_keys(pager, &table, &old, rowid)?;
+        delete_keys(pager, &table, stored.as_deref().unwrap_or(&old), rowid)?;
         // The record has NULL in the place of the column that is the rowid.
         if let Some(alias) = table.rowid_alias {
             new[alias] = Value::Null;
@@ -237,10 +316,11 @@ pub(crate) fn run_update_in(
             delete_row(pager, table.root_page, rowid)?;
         }
         insert_keys(pager, &table, &index_row, new_rowid)?;
-        if !triggers.is_empty() {
+        if !after.is_empty() {
+            // OLD is the row from before the BEFORE triggers, as in SQLite.
             let old = Some((rowid, old.as_slice()));
             let new = Some((new_rowid, index_row.as_slice()));
-            fire_after(pager, &table, &triggers, old, new, update.conflict, running)?;
+            fire_triggers(pager, &table, &after, old, new, update.conflict, running)?;
         }
         written.push((new_rowid, index_row));
     }

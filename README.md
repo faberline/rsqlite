@@ -6,7 +6,7 @@
 > - On platforms other than unix, do not open the same database file from
 >   another program at the same time: there `rsqlite` does not take the file
 >   locks of SQLite. See [Known differences](#known-differences-from-sqlite-3541).
-> - Large parts of SQL are missing. The main gap is that a `BEFORE` trigger does not fire.
+> - Large parts of SQL are missing, for example `RAISE` and `INSTEAD OF` triggers.
 >   See [Not supported](#not-supported).
 
 SQLite made again in Rust.
@@ -298,8 +298,13 @@ A statement text can have more than one statement, with `;` between them.
   triggers are off: a trigger does not fire while it runs. The `OR` clause of
   the statement that fires a trigger wins over the `OR` clause of an `INSERT`
   or `UPDATE` in the body. An error in the body is an error of the statement.
-  A table with a `BEFORE` trigger is read-only
-  ([#278](https://github.com/faberline/rsqlite/issues/278)).
+- `BEFORE INSERT`, `BEFORE DELETE`, `BEFORE UPDATE` and `BEFORE UPDATE OF`
+  triggers fire for each row before the row is written, with `WHEN`,
+  `NEW.<column>` and `OLD.<column>`. In a `BEFORE INSERT` trigger, `NEW.rowid`
+  is -1 when the statement gives no rowid. After the `BEFORE` triggers, an
+  `UPDATE` or `DELETE` reads the row again: a row that a trigger deleted is
+  skipped, and an `UPDATE` takes the columns that its `SET` list does not name
+  from the row as it is now.
 - `UPDATE OR REPLACE`, `IGNORE`, `ABORT`, `FAIL` and `ROLLBACK`. They act as
   the same actions of `INSERT OR ...`, for the rows that the `UPDATE`
   changes: `REPLACE` deletes the other rows that conflict on the new rowid
@@ -358,14 +363,13 @@ for each line. The number is the issue that adds the feature.
 - `WITH` before `INSERT`, `UPDATE` or `DELETE`, `CREATE TABLE ... AS SELECT`,
   an aggregate of an outer query in a subquery, and an outer result column
   alias in a subquery ([#35](https://github.com/faberline/rsqlite/issues/35)).
-- `BEFORE` triggers ([#278](https://github.com/faberline/rsqlite/issues/278)).
-  `RAISE` and `INSTEAD OF` triggers ([#271](https://github.com/faberline/rsqlite/issues/271)).
+- `RAISE` and `INSTEAD OF` triggers ([#271](https://github.com/faberline/rsqlite/issues/271)).
 - No issue yet: `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TEMP TRIGGER` and a trigger on a temp table,
   `CREATE VIRTUAL TABLE`, `NATURAL` joins,
   `JOIN ... USING`, `VACUUM INTO` and `VACUUM` with a schema name.
 
-A table that has a `BEFORE` trigger or a trigger that rsqlite cannot read
+A table that has a trigger that rsqlite cannot read
 (for example one with `RAISE`), a descending `PRIMARY KEY`
 or `UNIQUE`, or a default that is
 `CURRENT_TIME`, `CURRENT_DATE` or `CURRENT_TIMESTAMP` is read-only: `SELECT` reads it, and a change gives the
