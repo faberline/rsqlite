@@ -244,6 +244,10 @@ A statement text can have more than one statement, with `;` between them.
   wrote before the error. `ROLLBACK` rolls back the whole transaction. With
   `REPLACE`, a `NOT NULL` column takes its default, and a failed `CHECK` is an
   error. rsqlite has no triggers, so `REPLACE` never runs one.
+- `INSERT ... RETURNING` with a list of expressions, `*` and `AS` aliases. The statement gives
+  the written rows like a `SELECT`, with the values as stored (the rowid, the defaults and the
+  affinity applied), in the order of the rows. `OR IGNORE` gives no row for a skipped row. A
+  statement that fails gives no rows and changes nothing.
 - `INTEGER PRIMARY KEY AUTOINCREMENT`, and the table `sqlite_sequence(name,seq)`
   that the first such table makes. A new rowid is `max(largest rowid, seq) + 1`.
   `seq` is kept for each AUTOINCREMENT table: a rowid that is larger than `seq`
@@ -340,6 +344,7 @@ for each line. The number is the issue that adds the feature.
   alias in a subquery ([#35](https://github.com/faberline/rsqlite/issues/35)).
 - A trigger does not fire ([#277](https://github.com/faberline/rsqlite/issues/277)).
   `INSTEAD OF` triggers ([#271](https://github.com/faberline/rsqlite/issues/271)).
+- `UPDATE ... RETURNING` and `DELETE ... RETURNING` ([#283](https://github.com/faberline/rsqlite/issues/283)).
 - No issue yet: `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TEMP TRIGGER`,
   `CREATE VIRTUAL TABLE`, `NATURAL` joins,
@@ -432,7 +437,8 @@ These are the differences in the features that `rsqlite` has.
 - **The largest rowid.** When the rowid 9223372036854775807 is in use, an
   `INSERT` without a rowid gives the error "unsupported". The reference
   version tries other rowids.
-- **`RETURNING`** gives a syntax error, not the error "unsupported".
+- **`RETURNING`** works on `INSERT`. A subquery in the list gives the error
+  "unsupported"; the reference version runs it.
 - **`rowid` of a subquery in `FROM`.** A subquery in `FROM` has the row numbers
   `1, 2, ...` as `rowid`. The reference version gives the error "no such
   column: rowid".

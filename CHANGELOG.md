@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ([#273](https://github.com/faberline/rsqlite/issues/273)).
 - `CREATE TRIGGER` and `DROP TRIGGER`: a trigger is stored in the schema; it does
   not fire yet ([#276](https://github.com/faberline/rsqlite/issues/276)).
+- `INSERT ... RETURNING` ([#282](https://github.com/faberline/rsqlite/issues/282)).
 
 ## [0.3.0] - 2026-12-09
 

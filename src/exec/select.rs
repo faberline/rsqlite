@@ -52,7 +52,7 @@ pub(super) fn ordinal(n: usize) -> String {
 }
 
 /// The result columns: their names and their expressions.
-fn result_columns(
+pub(super) fn result_columns(
     select: &Select,
     tables: &[Table],
     aggregates: &mut Option<Vec<AggregateSpec>>,

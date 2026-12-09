@@ -18,6 +18,7 @@ mod lookup;
 mod pattern;
 mod pragma;
 mod recursive;
+mod returning;
 mod select;
 mod subquery;
 mod table;
@@ -51,6 +52,8 @@ mod tests_drop;
 mod tests_index;
 #[cfg(test)]
 mod tests_lookup;
+#[cfg(test)]
+mod tests_returning;
 #[cfg(test)]
 mod tests_trigger;
 #[cfg(test)]
