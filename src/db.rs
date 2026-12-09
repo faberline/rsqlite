@@ -221,7 +221,14 @@ impl Database {
                     let mut tables = Vec::new();
                     insert_tables(&insert, &mut tables);
                     let target = self.common_target(Some(own), &tables)?;
-                    self.change(target, |pager| run_insert(pager, &insert))?
+                    let mut returned = None;
+                    self.change(target, |pager| {
+                        returned = run_insert(pager, &insert)?;
+                        Ok(())
+                    })?;
+                    if let Some(result) = returned {
+                        each(result);
+                    }
                 }
                 Statement::Delete(delete) => {
                     let own = self.target(delete.schema, &delete.table)?;
