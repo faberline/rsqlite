@@ -7,6 +7,7 @@ use super::keys::{delete_keys, find_unique_conflicts, insert_keys};
 use super::returning::returning_rows;
 use super::select::{run_select, QueryResult};
 use super::table::Table;
+use super::trigger::{after_triggers, check_triggers, fire_after, Change};
 use crate::btree::{delete_row, insert_row, max_rowid, TableCursor};
 use crate::error::{Error, Result};
 use crate::format::{decode_record, encode_record};
@@ -96,13 +97,26 @@ pub(super) fn check_constraints(table: &Table, rowid: i64, values: &[Value]) -> 
 /// to the end before the first row is written, so `INSERT INTO t SELECT * FROM t`
 /// does not see its own rows.
 pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<Option<QueryResult>> {
-    let table = Table::find_for_change(&read_schema(pager)?, &insert.table)?;
+    run_insert_in(pager, insert, &[])
+}
+
+/// Run an `INSERT` while the triggers named in `running` run: they do not
+/// fire again.
+pub(crate) fn run_insert_in(
+    pager: &mut Pager,
+    insert: &Insert,
+    running: &[String],
+) -> Result<Option<QueryResult>> {
+    let entries = read_schema(pager)?;
+    let table = Table::find_for_change(&entries, &insert.table)?;
     table.check_writable()?;
     let targets = targets(&table, insert)?;
     // A bad `RETURNING` list fails before the first row is written.
     if let Some(items) = &insert.returning {
         returning_rows(&table, items, &[])?;
     }
+    let triggers = after_triggers(&entries, &table.name, Change::Insert, &[], running)?;
+    check_triggers(&table, &triggers, Change::Insert)?;
     let rows = match &insert.source {
         InsertSource::Values(lists) => {
             let count = lists.first().map_or(0, Vec::len);
@@ -137,6 +151,18 @@ pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<Option<Qu
         if let Written::Row(rowid, values) =
             insert_values(pager, &table, &targets, insert.conflict, row)?
         {
+            if !triggers.is_empty() {
+                let new = Some((rowid, values.as_slice()));
+                fire_after(
+                    pager,
+                    &table,
+                    &triggers,
+                    None,
+                    new,
+                    insert.conflict,
+                    running,
+                )?;
+            }
             written.push((rowid, values));
         }
     }

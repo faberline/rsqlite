@@ -1,6 +1,6 @@
-//! `CREATE TRIGGER` and `DROP TRIGGER`, compared with the reference program.
-//! A trigger does not fire in rsqlite yet: it is stored in the schema, and
-//! the reference program reads it and fires it. See `write::Twins`.
+//! Triggers, compared with the reference program: `CREATE TRIGGER`,
+//! `DROP TRIGGER`, and AFTER triggers that fire in rsqlite. A BEFORE trigger
+//! does not fire in rsqlite yet: its table stays read-only. See `write::Twins`.
 
 use crate::differential::rsqlite_rows;
 use crate::reference::{self, Val};
@@ -53,9 +53,9 @@ fn a_trigger_made_by_the_reference_is_read_by_rsqlite() {
 }
 
 #[test]
-fn a_table_with_a_trigger_stays_read_only() {
+fn a_table_with_a_before_trigger_stays_read_only() {
     let twins = Twins::new("trigger-read-only", SETUP);
-    assert!(twins.step("CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END"));
+    assert!(twins.step("CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT 1; END"));
     for sql in [
         "INSERT INTO t VALUES (3, 'q')",
         "UPDATE t SET a = 5",
@@ -63,7 +63,7 @@ fn a_table_with_a_trigger_stays_read_only() {
     ] {
         let message = rsqlite_rows(&twins.ours, sql).unwrap_err();
         assert!(message.starts_with("unsupported"), "{sql}: {message}");
-        assert!(message.contains("a trigger"), "{sql}: {message}");
+        assert!(message.contains("a BEFORE trigger"), "{sql}: {message}");
     }
     let count = reference::query(&twins.ours, "SELECT count(*) FROM t").unwrap();
     assert_eq!(count, vec![vec![Val::Int(2)]]);
@@ -214,5 +214,370 @@ fn a_body_that_sqlite_refuses_is_not_stored() {
         assert!(!twins.step(sql), "{sql}");
     }
     assert!(twins.step("INSERT INTO t VALUES (3, 'z')"));
+    twins.compare(&["t", "log"]);
+}
+
+#[test]
+fn a_trigger_that_rsqlite_cannot_read_keeps_the_table_read_only() {
+    let setup = "CREATE TABLE t(a); \
+        CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT RAISE(IGNORE); END;";
+    let twins = Twins::new("trigger-unreadable", setup);
+    let message = rsqlite_rows(&twins.ours, "INSERT INTO t VALUES (1)").unwrap_err();
+    assert!(message.starts_with("unsupported"), "{message}");
+    assert!(
+        message.contains("a trigger that rsqlite cannot read"),
+        "{message}"
+    );
+}
+
+/// Run each statement of `steps` on the two files; each one must succeed.
+fn steps(twins: &Twins, steps: &[&str]) {
+    for sql in steps {
+        assert!(twins.step(sql), "{sql}");
+    }
+}
+
+#[test]
+fn after_insert_triggers_fire_newest_first() {
+    let mut setup = String::from(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); CREATE TABLE log(x);",
+    );
+    for name in ["g1", "g0", "g2"] {
+        setup.push_str(&format!(
+            "CREATE TRIGGER {name} AFTER INSERT ON t BEGIN INSERT INTO log VALUES \
+             ('{name} ' || new.id || ' ' || new.a || ' ' || NEW.B || ' ' || new.rowid); END;"
+        ));
+    }
+    let twins = Twins::new("trigger-order", &setup);
+    steps(
+        &twins,
+        &[
+            "INSERT INTO t(a, b) VALUES ('1', 2), (3, 'x')",
+            "INSERT INTO t VALUES (10, 4, 4)",
+        ],
+    );
+    twins.compare(&["t", "log"]);
+}
+
+#[test]
+fn after_update_and_update_of() {
+    let setup = "CREATE TABLE t(id INTEGER PRIMARY KEY, a, b, c); CREATE TABLE log(x); \
+        INSERT INTO t VALUES (1, 1, 2, 3); \
+        CREATE TRIGGER g AFTER UPDATE OF a, b ON t BEGIN \
+          INSERT INTO log VALUES ('ab ' || old.a || '>' || new.a); END; \
+        CREATE TRIGGER h AFTER UPDATE OF id ON t BEGIN \
+          INSERT INTO log VALUES ('id ' || old.id || '>' || new.id); END; \
+        CREATE TRIGGER k AFTER UPDATE OF zz ON t BEGIN INSERT INTO log VALUES ('zz'); END; \
+        CREATE TRIGGER m AFTER UPDATE ON t BEGIN \
+          INSERT INTO log VALUES ('all ' || old.c || '>' || new.c); END;";
+    let twins = Twins::new("trigger-update-of", setup);
+    steps(
+        &twins,
+        &[
+            "UPDATE t SET c = 9",
+            "UPDATE t SET b = b",
+            "UPDATE t SET A = 5",
+            "UPDATE t SET rowid = 7",
+            "UPDATE t SET id = 8",
+        ],
+    );
+    twins.compare(&["t", "log"]);
+}
+
+#[test]
+fn after_delete_sees_old() {
+    let setup = "CREATE TABLE t(a, b); CREATE TABLE log(x, y); \
+        INSERT INTO t VALUES (1, 'p'), (2, 'q'), (3, 'r'); \
+        CREATE TRIGGER g AFTER DELETE ON t BEGIN INSERT INTO log VALUES (old.a, old.rowid); END;";
+    let twins = Twins::new("trigger-delete", setup);
+    steps(&twins, &["DELETE FROM t WHERE a >= 2", "DELETE FROM t"]);
+    twins.compare(&["t", "log"]);
+}
+
+#[test]
+fn when_skips_the_body() {
+    let setup = "CREATE TABLE t(a); CREATE TABLE log(x); \
+        CREATE TRIGGER g AFTER INSERT ON t WHEN new.a BEGIN INSERT INTO log VALUES (new.a); END; \
+        CREATE TRIGGER h AFTER INSERT ON t WHEN (SELECT count(*) FROM log) < 2 BEGIN \
+          INSERT INTO log VALUES ('h' || new.a); END;";
+    let twins = Twins::new("trigger-when", setup);
+    steps(
+        &twins,
+        &["INSERT INTO t VALUES (NULL), (0), (2), ('x'), (5)"],
+    );
+    twins.compare(&["t", "log"]);
+}
+
+#[test]
+fn new_and_old_have_no_affinity() {
+    let setup = "CREATE TABLE t(a INTEGER, b TEXT); CREATE TABLE u(c TEXT); \
+        INSERT INTO u VALUES ('1'); CREATE TABLE log(p, q, r, s, v); \
+        CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO log SELECT typeof(new.a), \
+          new.a = '1', new.b = 1, new.a IN ('1'), (SELECT count(*) FROM u WHERE c = new.a); END;";
+    let twins = Twins::new("trigger-affinity", setup);
+    steps(&twins, &["INSERT INTO t VALUES ('1', 1)"]);
+    twins.compare(&["t", "log"]);
+}
+
+#[test]
+fn rows_are_read_again_after_a_trigger_changed_them() {
+    let setup = "CREATE TABLE t(a); CREATE TABLE log(x); INSERT INTO t VALUES (1), (2), (3);";
+    let twins = Twins::new(
+        "trigger-per-row",
+        &format!(
+            "{setup} CREATE TRIGGER g AFTER UPDATE ON t BEGIN \
+             INSERT INTO log SELECT group_concat(a) FROM t; END;"
+        ),
+    );
+    steps(&twins, &["UPDATE t SET a = a * 10"]);
+    twins.compare(&["t", "log"]);
+
+    let twins = Twins::new(
+        "trigger-gone",
+        &format!(
+            "{setup} CREATE TRIGGER g AFTER DELETE ON t BEGIN \
+             DELETE FROM t WHERE a = old.a + 1; INSERT INTO log VALUES (old.a); END;"
+        ),
+    );
+    steps(&twins, &["DELETE FROM t"]);
+    twins.compare(&["t", "log"]);
+
+    let twins = Twins::new(
+        "trigger-changed",
+        &format!(
+            "{setup} CREATE TRIGGER g AFTER UPDATE ON t BEGIN \
+             UPDATE t SET a = a + 100 WHERE rowid = old.rowid + 1; \
+             INSERT INTO log VALUES (old.a || '>' || new.a); END;"
+        ),
+    );
+    steps(&twins, &["UPDATE t SET a = a + 1"]);
+    twins.compare(&["t", "log"]);
+}
+
+#[test]
+fn a_trigger_does_not_fire_while_it_runs() {
+    let twins = Twins::new(
+        "trigger-self",
+        "CREATE TABLE t(a); \
+         CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO t VALUES (new.a + 1); END;",
+    );
+    steps(&twins, &["INSERT INTO t VALUES (1)"]);
+    twins.compare(&["t"]);
+
+    let twins = Twins::new(
+        "trigger-mutual",
+        "CREATE TABLE t(a); CREATE TABLE u(b); \
+         CREATE TRIGGER g1 AFTER INSERT ON t BEGIN INSERT INTO u VALUES (new.a + 1); END; \
+         CREATE TRIGGER g2 AFTER INSERT ON u BEGIN INSERT INTO t VALUES (new.b + 1); END;",
+    );
+    steps(&twins, &["INSERT INTO t VALUES (1)"]);
+    twins.compare(&["t", "u"]);
+}
+
+#[test]
+fn the_outer_or_clause_wins() {
+    let setup = "CREATE TABLE t(a); CREATE TABLE u(b UNIQUE); INSERT INTO u VALUES (1), (5);";
+    let twins = Twins::new(
+        "trigger-or-ignore",
+        &format!(
+            "{setup} CREATE TRIGGER g AFTER INSERT ON t BEGIN \
+             INSERT OR IGNORE INTO u VALUES (5); END;"
+        ),
+    );
+    assert!(!twins.step("INSERT OR ABORT INTO t VALUES (9)"));
+    assert!(twins.step("INSERT INTO t VALUES (9)"));
+    twins.compare(&["t", "u"]);
+
+    let twins = Twins::new(
+        "trigger-or-actions",
+        &format!(
+            "{setup} CREATE TRIGGER g AFTER INSERT ON t BEGIN \
+             INSERT INTO u VALUES (new.a); INSERT INTO u VALUES (new.a + 100); END;"
+        ),
+    );
+    assert!(twins.step("INSERT OR IGNORE INTO t VALUES (5), (1), (7)"));
+    assert!(!twins.step("INSERT OR FAIL INTO t VALUES (8), (1), (6)"));
+    assert!(!twins.step("INSERT INTO t VALUES (20), (1)"));
+    assert!(twins.step("BEGIN"));
+    assert!(twins.step("INSERT INTO t VALUES (30)"));
+    assert!(!twins.step("INSERT OR ROLLBACK INTO t VALUES (1)"));
+    assert!(!twins.step("COMMIT"));
+    twins.compare(&["t", "u"]);
+
+    let twins = Twins::new(
+        "trigger-or-replace",
+        &format!(
+            "{setup} CREATE TRIGGER g AFTER INSERT ON t BEGIN \
+             INSERT OR REPLACE INTO u VALUES (new.a); END;"
+        ),
+    );
+    steps(&twins, &["INSERT INTO t VALUES (5)"]);
+    twins.compare(&["t", "u"]);
+
+    let twins = Twins::new(
+        "trigger-outer-replace",
+        &format!(
+            "{setup} CREATE TABLE w(b UNIQUE, c); INSERT INTO w VALUES (1, 'old'); \
+             CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO w VALUES (new.a, 'new'); END;"
+        ),
+    );
+    steps(&twins, &["REPLACE INTO t VALUES (1)"]);
+    twins.compare(&["t", "u", "w"]);
+}
+
+#[test]
+fn name_errors_come_before_any_change() {
+    let setup = "CREATE TABLE t(a); CREATE TABLE log(x); INSERT INTO t VALUES (1);";
+    let cases = [
+        (
+            "CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO log VALUES (old.a); END",
+            "INSERT INTO t VALUES (2)",
+        ),
+        (
+            "CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO log VALUES (NEW.zz); END",
+            "INSERT INTO t VALUES (2)",
+        ),
+        (
+            "CREATE TRIGGER g AFTER DELETE ON t WHEN new.a > 0 BEGIN SELECT 1; END",
+            "DELETE FROM t WHERE 0",
+        ),
+        (
+            "CREATE TRIGGER g AFTER DELETE ON t BEGIN UPDATE log SET x = OLD.zz; END",
+            "DELETE FROM t WHERE 0",
+        ),
+        (
+            "CREATE TRIGGER g AFTER UPDATE ON t BEGIN DELETE FROM log WHERE x = old.nope; END",
+            "UPDATE t SET a = 1 WHERE 0",
+        ),
+    ];
+    for (trigger, statement) in cases {
+        let twins = Twins::new("trigger-name-error", setup);
+        assert!(twins.step(trigger), "{trigger}");
+        assert!(!twins.step(statement), "{statement}");
+        twins.compare(&["t", "log"]);
+    }
+}
+
+#[test]
+fn names_in_the_body() {
+    let twins = Twins::new(
+        "trigger-from-new",
+        "CREATE TABLE new(a); CREATE TABLE t(a); CREATE TABLE log(x); \
+         INSERT INTO new VALUES (99); \
+         CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO log SELECT new.a FROM new; \
+           INSERT INTO log SELECT old.a FROM t AS old WHERE old.a = new.a; END;",
+    );
+    steps(&twins, &["INSERT INTO t VALUES (3)"]);
+    twins.compare(&["new", "t", "log"]);
+
+    let twins = Twins::new(
+        "trigger-rowid-column",
+        "CREATE TABLE t(rowid, a); CREATE TABLE log(x); \
+         CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO log VALUES (new.rowid); \
+           INSERT INTO log VALUES (new.oid); END;",
+    );
+    steps(&twins, &["INSERT INTO t VALUES ('r', 3)"]);
+    twins.compare(&["log"]);
+
+    let twins = Twins::new(
+        "trigger-plain-names",
+        "CREATE TABLE t(a); CREATE TABLE u(a); CREATE TABLE log(x); INSERT INTO u VALUES (7); \
+         CREATE TRIGGER g AFTER INSERT ON t BEGIN \
+           INSERT INTO log SELECT a FROM u WHERE a <> new.a; UPDATE u SET a = new.a + a; END;",
+    );
+    steps(&twins, &["INSERT INTO t VALUES (1)"]);
+    twins.compare(&["t", "u", "log"]);
+}
+
+#[test]
+fn new_in_many_expression_forms() {
+    let setup = "CREATE TABLE t(a, b); CREATE TABLE u(k, v); CREATE TABLE log(x); \
+        INSERT INTO u VALUES (1, 'one'), (2, 'two'), (3, 'three'); \
+        CREATE TRIGGER g AFTER INSERT ON t BEGIN \
+          INSERT INTO log SELECT CASE WHEN new.a > 1 THEN -new.a ELSE ~new.a END; \
+          INSERT INTO log SELECT v FROM u WHERE k IN (new.a, new.a + 1) \
+            AND v LIKE '%' || substr(new.b, 1, 1) || '%' ORDER BY k; \
+          INSERT INTO log SELECT count(*) FROM u JOIN u AS w ON w.k = u.k + new.a \
+            GROUP BY u.k HAVING u.k < new.a + 2; \
+          INSERT INTO log SELECT CAST(new.a AS TEXT) || x FROM (SELECT v AS x FROM u WHERE k = new.a); \
+          INSERT INTO log SELECT k FROM u WHERE EXISTS (SELECT 1 FROM u AS z WHERE z.k = new.a) \
+            AND k IN (SELECT k FROM u WHERE k <= new.a) UNION SELECT new.a * 100; \
+          INSERT INTO log SELECT (SELECT max(k) FROM u WHERE k < new.a); \
+          UPDATE u SET v = v || new.b WHERE k = new.a; \
+          DELETE FROM u WHERE k = new.a + 10; \
+          INSERT INTO log SELECT * FROM (WITH w AS (SELECT new.a + 1 UNION SELECT 7) SELECT * FROM w); \
+          INSERT INTO log SELECT * FROM (WITH w AS (SELECT new.a * 2) SELECT * FROM w); \
+          SELECT 1 UNION SELECT new.a ORDER BY 1; \
+          INSERT INTO log SELECT new.a > 5 OR new.a < 0; END;";
+    let twins = Twins::new("trigger-forms", setup);
+    steps(
+        &twins,
+        &[
+            "INSERT INTO t VALUES (1, 'o')",
+            "INSERT INTO t VALUES (2, 'w')",
+        ],
+    );
+    twins.compare(&["t", "u", "log"]);
+}
+
+#[test]
+fn insert_select_and_replace() {
+    let twins = Twins::new(
+        "trigger-insert-select",
+        "CREATE TABLE t(a); CREATE TABLE log(x); INSERT INTO t VALUES (1); \
+         CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO log SELECT count(*) FROM t; END;",
+    );
+    steps(
+        &twins,
+        &[
+            "INSERT INTO t SELECT a + 1 FROM t",
+            "INSERT INTO t SELECT a + 10 FROM t",
+        ],
+    );
+    twins.compare(&["t", "log"]);
+
+    let twins = Twins::new(
+        "trigger-replace",
+        "CREATE TABLE t(a UNIQUE); CREATE TABLE log(x); INSERT INTO t VALUES (1); \
+         CREATE TRIGGER d AFTER DELETE ON t BEGIN INSERT INTO log VALUES ('del' || old.a); END; \
+         CREATE TRIGGER i AFTER INSERT ON t BEGIN INSERT INTO log VALUES ('ins' || new.a); END;",
+    );
+    steps(
+        &twins,
+        &[
+            "INSERT OR REPLACE INTO t VALUES (1)",
+            "INSERT OR IGNORE INTO t VALUES (1)",
+            "UPDATE OR REPLACE t SET a = 1 WHERE 0",
+        ],
+    );
+    twins.compare(&["t", "log"]);
+}
+
+#[test]
+fn a_trigger_made_by_the_reference_fires_in_rsqlite() {
+    let twins = Twins::new(
+        "trigger-reference-made",
+        "CREATE TABLE t(a); CREATE TABLE log(x); \
+         CREATE TRIGGER g AFTER UPDATE ON t BEGIN INSERT INTO log VALUES (old.a || '>' || new.a); END; \
+         INSERT INTO t VALUES (1);",
+    );
+    steps(&twins, &["UPDATE t SET a = a + 1"]);
+    twins.compare(&["t", "log"]);
+}
+
+#[test]
+fn after_triggers_with_returning() {
+    let twins = Twins::new(
+        "trigger-returning",
+        "CREATE TABLE t(a); CREATE TABLE log(x); \
+         CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO log VALUES (new.a); \
+           SELECT 'hidden'; END;",
+    );
+    let sql = "INSERT INTO t VALUES (3), (4) RETURNING a";
+    let mut db = Database::open(&twins.ours).unwrap();
+    let rows = db.query(sql).unwrap().rows;
+    assert_eq!(rows, vec![vec![Value::Integer(3)], vec![Value::Integer(4)]]);
+    drop(db);
+    reference::exec(&twins.theirs, sql).unwrap();
     twins.compare(&["t", "log"]);
 }

@@ -284,7 +284,7 @@ fn not_supported_list_matches_the_code() {
     let twins = Twins::new("mvp-not-supported-list", SETUP);
     let section = not_supported_section(readme);
     assert!(twins.step("CREATE TABLE gt(a)"));
-    assert!(twins.step("CREATE TRIGGER g AFTER INSERT ON gt BEGIN SELECT 1; END"));
+    assert!(twins.step("CREATE TRIGGER g BEFORE INSERT ON gt BEGIN SELECT 1; END"));
     let features: [(&str, &str); 19] = [
         ("WITHOUT ROWID", "CREATE TABLE n(a) WITHOUT ROWID"),
         ("STRICT", "CREATE TABLE n(a) STRICT"),
@@ -298,7 +298,7 @@ fn not_supported_list_matches_the_code() {
             "NULLS FIRST",
             "SELECT name FROM users ORDER BY age NULLS FIRST",
         ),
-        ("A trigger does not fire", "INSERT INTO gt VALUES (1)"),
+        ("`BEFORE` triggers", "INSERT INTO gt VALUES (1)"),
         (
             "CREATE VIRTUAL TABLE",
             "CREATE VIRTUAL TABLE n USING fts5(a)",

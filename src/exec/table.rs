@@ -6,8 +6,22 @@ use crate::error::{Error, Result};
 use crate::schema::{ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
 use crate::sql::{
     parse_statement, Affinity, Check, ColumnDefault, ConflictAction, CreateTable, Expr, Statement,
+    TriggerTime,
 };
 use crate::value::Value;
+
+/// The write limit that a trigger gives its table: `None` for an AFTER
+/// trigger that rsqlite parses. rsqlite does not fire a BEFORE trigger yet,
+/// and it cannot fire a trigger that it cannot parse.
+fn trigger_write_limit(sql: Option<&str>) -> Option<String> {
+    match sql.map(|sql| parse_statement(sql, 0)) {
+        Some(Ok(Some((Statement::CreateTrigger(create), _)))) => match create.time {
+            TriggerTime::After => None,
+            TriggerTime::Before => Some("a BEFORE trigger".to_string()),
+        },
+        _ => Some("a trigger that rsqlite cannot read".to_string()),
+    }
+}
 
 /// One column of a table.
 #[derive(Clone, Debug, PartialEq)]
@@ -253,12 +267,12 @@ impl Table {
             rowid_conflict: create.rowid_conflict,
             write_error: None,
         };
-        // rsqlite does not run a trigger, and it changes an index only when
-        // it can read the index's columns from its SQL text.
+        // rsqlite fires only AFTER triggers that it can parse, and it changes
+        // an index only when it can read the index's columns from its SQL text.
         let mut unreadable = false;
         let mut automatic: Vec<u32> = Vec::new();
         let mut explicit = Vec::new();
-        let mut trigger = false;
+        let mut trigger_limit = None;
         let related = entries.iter().filter(|other| {
             other.kind != ObjectKind::Table && other.table_name.eq_ignore_ascii_case(&entry.name)
         });
@@ -272,7 +286,10 @@ impl Table {
                 }
                 // An automatic index has no SQL text.
                 (ObjectKind::Index, None) => automatic.push(other.root_page),
-                _ => trigger = true,
+                (ObjectKind::Trigger, sql) if trigger_limit.is_none() => {
+                    trigger_limit = trigger_write_limit(sql);
+                }
+                _ => {}
             }
         }
         // The automatic indexes are in the order of the keys of the table. A
@@ -296,8 +313,7 @@ impl Table {
         let limit = match create.write_limits.first() {
             Some(limit) => Some(limit.clone()),
             None if unreadable => Some("an index that rsqlite cannot change".to_string()),
-            None if trigger => Some("a trigger".to_string()),
-            None => None,
+            None => trigger_limit,
         };
         table.write_error =
             limit.map(|limit| unsupported(&format!("a change to a table with {limit}")));
@@ -458,7 +474,7 @@ mod tests {
         assert_eq!(found.indexes[0].columns, vec![0]);
         assert_eq!(found.check_writable(), Ok(()));
         let found = Table::find(&[other.clone(), table.clone(), trigger], "t").unwrap();
-        let error = unsupported("a change to a table with a trigger");
+        let error = unsupported("a change to a table with a trigger that rsqlite cannot read");
         assert_eq!(found.check_writable(), Err(error));
         // An automatic index (no SQL text) with no key of the table is not
         // a key that rsqlite can keep correct.
