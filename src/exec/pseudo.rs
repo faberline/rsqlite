@@ -6,7 +6,9 @@ use std::rc::Rc;
 use super::expr::ROWID_NAMES;
 use super::table::Table;
 use crate::error::{Error, Result};
-use crate::sql::{Compound, Expr, InsertSource, Query, ResultColumn, Select, Statement, TableRef};
+use crate::sql::{
+    Compound, Expr, InsertSource, Query, ResultColumn, Select, Statement, TableRef, UpsertAction,
+};
 use crate::value::Value;
 
 /// One row that `NEW` or `OLD` names: the rowid, and the values of the
@@ -71,15 +73,30 @@ struct Rewrite<'a> {
 impl Rewrite<'_> {
     fn statement(&mut self, statement: &mut Statement) -> Result<()> {
         match statement {
-            Statement::Insert(insert) => match &mut insert.source {
-                InsertSource::Values(rows) => {
-                    for expr in rows.iter_mut().flatten() {
-                        self.expr(expr)?;
+            Statement::Insert(insert) => {
+                match &mut insert.source {
+                    InsertSource::Values(rows) => {
+                        for expr in rows.iter_mut().flatten() {
+                            self.expr(expr)?;
+                        }
                     }
-                    Ok(())
+                    InsertSource::Select(select) => self.select(select)?,
                 }
-                InsertSource::Select(select) => self.select(select),
-            },
+                for upsert in &mut insert.upserts {
+                    self.optional(&mut upsert.target_where)?;
+                    if let UpsertAction::Update {
+                        assignments,
+                        where_clause,
+                    } = &mut upsert.action
+                    {
+                        for (_, expr) in assignments {
+                            self.expr(expr)?;
+                        }
+                        self.optional(where_clause)?;
+                    }
+                }
+                Ok(())
+            }
             Statement::Update(update) => {
                 for (_, expr) in &mut update.assignments {
                     self.expr(expr)?;

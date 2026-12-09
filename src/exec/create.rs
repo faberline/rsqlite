@@ -65,6 +65,7 @@ pub(crate) fn run_create_table(pager: &mut Pager, create: &CreateTable) -> Resul
         checks: Vec::new(),
         rowid_conflict: None,
         write_error: None,
+        excluded: false,
     };
     for check in &create.checks {
         bind(&check.expr, std::slice::from_ref(&shape))?;

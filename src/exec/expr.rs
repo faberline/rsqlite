@@ -381,7 +381,9 @@ fn bind_pair(
 /// With a qualifier, the table is the one whose name is the qualifier. Without
 /// one, the name must be the name of a column of exactly one table. A rowid
 /// name is a column name only when no column has it. Then it is the rowid of
-/// the only table, and with two or more tables it is ambiguous.
+/// the only table, and with two or more tables it is ambiguous. Without a
+/// qualifier, the excluded row of an upsert (`Table::excluded`) loses to the
+/// other tables.
 fn resolve(qualifier: &Option<String>, name: &str, tables: &[Table]) -> Result<Bound> {
     if let Some(q) = qualifier {
         let source = tables
@@ -394,15 +396,22 @@ fn resolve(qualifier: &Option<String>, name: &str, tables: &[Table]) -> Result<B
             None => Err(no_such_column(qualifier, name)),
         };
     }
-    let found: Vec<(usize, usize)> = tables
+    let mut found: Vec<(usize, usize)> = tables
         .iter()
         .enumerate()
         .filter_map(|(source, table)| table.column_index(name).map(|index| (source, index)))
         .collect();
     // A view, a subquery and a common table have no rowid.
-    let with_rowid: Vec<usize> = (0..tables.len())
+    let mut with_rowid: Vec<usize> = (0..tables.len())
         .filter(|&source| tables[source].has_rowid())
         .collect();
+    // Without a qualifier, the excluded row of an upsert loses to the table.
+    if found.len() > 1 {
+        found.retain(|(source, _)| !tables[*source].excluded);
+    }
+    if with_rowid.len() > 1 {
+        with_rowid.retain(|source| !tables[*source].excluded);
+    }
     match found.as_slice() {
         [(source, index)] => Ok(Bound::Column(offset_of(tables, *source) + index)),
         [] if is_rowid_name(name) && with_rowid.len() == 1 => Ok(Bound::Rowid(with_rowid[0])),
@@ -782,6 +791,28 @@ mod tests {
         );
         assert_eq!(bind_text("b.rowid").unwrap(), Bound::Rowid(1));
         assert_eq!(bind_text("z").unwrap_err(), sql("no such column: z"));
+    }
+
+    #[test]
+    fn excluded_loses_to_the_target_without_a_qualifier() {
+        let target = table("CREATE TABLE t(a, b)");
+        let excluded = Table {
+            name: "excluded".into(),
+            excluded: true,
+            ..target.clone()
+        };
+        let tables = [target, excluded];
+        let bind_text = |text: &str| bind(&expr(text), &tables);
+        assert_eq!(bind_text("a").unwrap(), Bound::Column(0));
+        assert_eq!(bind_text("t.b").unwrap(), Bound::Column(1));
+        assert_eq!(bind_text("excluded.a").unwrap(), Bound::Column(2));
+        assert_eq!(bind_text("EXCLUDED.b").unwrap(), Bound::Column(3));
+        assert_eq!(bind_text("rowid").unwrap(), Bound::Rowid(0));
+        assert_eq!(bind_text("excluded.rowid").unwrap(), Bound::Rowid(1));
+        assert_eq!(
+            bind_text("excluded.z").unwrap_err(),
+            Error::Sql("no such column: excluded.z".into())
+        );
     }
 
     #[test]

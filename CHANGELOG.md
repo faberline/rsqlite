@@ -18,6 +18,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ([#274](https://github.com/faberline/rsqlite/issues/274)).
 - `INSERT ... ON CONFLICT ... DO NOTHING` (upsert), with one or more clauses
   ([#280](https://github.com/faberline/rsqlite/issues/280)).
+- `INSERT ... ON CONFLICT ... DO UPDATE SET ... [WHERE ...]` with the
+  `excluded` row ([#281](https://github.com/faberline/rsqlite/issues/281)).
 - `CREATE TRIGGER` and `DROP TRIGGER`: a trigger is stored in the schema
   ([#276](https://github.com/faberline/rsqlite/issues/276)).
 - `AFTER` triggers fire for each changed row, with `WHEN`, `NEW` and `OLD`
@@ -32,6 +34,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - An `INSERT` with a rowid that is not an integer gives `datatype mismatch`
   before a NOT NULL error of the same row, as in SQLite
   ([#278](https://github.com/faberline/rsqlite/issues/278)).
+- A row that `ON CONFLICT ... DO NOTHING` or `OR IGNORE` skips now moves
+  `sqlite_sequence` to its rowid in an `AUTOINCREMENT` table, as in SQLite
+  ([#281](https://github.com/faberline/rsqlite/issues/281)).
 
 ## [0.3.0] - 2026-12-09
 

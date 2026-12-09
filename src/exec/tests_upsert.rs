@@ -1,6 +1,6 @@
-//! Unit tests of the `ON CONFLICT ... DO NOTHING` clauses of `INSERT`.
+//! Unit tests of the `ON CONFLICT` clauses of `INSERT` (upsert).
 
-use super::upsert::{skips, UpsertKey};
+use super::upsert::{choose, Action, UpsertClause, UpsertKey};
 use crate::value::Value;
 use crate::{Database, MemStorage};
 
@@ -90,15 +90,22 @@ fn target_matching() {
 }
 
 #[test]
-fn do_update_is_unsupported() {
+fn do_update_changes_the_row() {
     let mut db = database(SETUP);
-    let message = sql_error(
-        &mut db,
-        "INSERT INTO t VALUES (9, 99, 9, 9) ON CONFLICT (a) DO UPDATE SET b = 1",
+    db.query("INSERT INTO t VALUES (9, 99, 9, 9) ON CONFLICT (a) DO UPDATE SET b = 1")
+        .unwrap();
+    assert_eq!(count(&mut db), Value::Integer(3));
+    db.query("INSERT INTO t VALUES (8, 99, 8, 8) ON CONFLICT (a) DO UPDATE SET b = excluded.b + 1")
+        .unwrap();
+    assert_eq!(count(&mut db), Value::Integer(3));
+    let rows = db
+        .query("SELECT id, b, c FROM t WHERE a = 99")
+        .unwrap()
+        .rows;
+    assert_eq!(
+        rows,
+        [[Value::Integer(9), Value::Integer(9), Value::Integer(9)]]
     );
-    assert!(message.starts_with("unsupported"), "{message}");
-    assert!(message.contains("ON CONFLICT DO UPDATE"), "{message}");
-    assert_eq!(count(&mut db), Value::Integer(2));
 }
 
 #[test]
@@ -123,6 +130,7 @@ fn target_where_names_are_columns_of_the_table() {
             "ON CONFLICT (a) WHERE qq > 0 DO UPDATE SET b = 1",
             "no such column: qq",
         ),
+        ("ON CONFLICT (a) DO UPDATE SET zz = 1", "no such column: zz"),
     ];
     for (clause, message) in cases {
         let sql = format!("INSERT INTO t VALUES (9, 99, 9, 9) {clause}");
@@ -143,15 +151,30 @@ fn a_column_named_rowid_is_the_column() {
     );
 }
 
+fn clause(key: UpsertKey) -> UpsertClause {
+    UpsertClause {
+        key,
+        action: Action::Nothing,
+    }
+}
+
 #[test]
-fn skips_unit() {
-    assert!(!skips(&[], &[(1, None, None)]));
-    assert!(!skips(&[UpsertKey::Any], &[]));
-    assert!(skips(&[UpsertKey::Any], &[(1, None, None)]));
-    let index = UpsertKey::Key(Some(vec![1]));
-    assert!(!skips(std::slice::from_ref(&index), &[(1, None, None)]));
-    assert!(skips(
-        &[index],
-        &[(1, None, None), (2, Some(vec![1]), None)]
-    ));
+fn choose_unit() {
+    let any = || clause(UpsertKey::Any);
+    let key1 = || clause(UpsertKey::Key(Some(vec![1])));
+    let key23 = || clause(UpsertKey::Key(Some(vec![2, 3])));
+    let rowid = (1, None, None);
+    let on_1 = (2, Some(vec![1]), None);
+    assert_eq!(choose(&[], std::slice::from_ref(&rowid)), None);
+    assert_eq!(choose(&[any()], &[]), None);
+    assert_eq!(
+        choose(&[any()], &[rowid.clone(), on_1.clone()]),
+        Some((0, 1))
+    );
+    assert_eq!(
+        choose(&[key1(), any()], &[rowid.clone(), on_1.clone()]),
+        Some((0, 2))
+    );
+    assert_eq!(choose(&[key23(), key1()], &[on_1]), Some((1, 2)));
+    assert_eq!(choose(&[key23()], &[rowid]), None);
 }
