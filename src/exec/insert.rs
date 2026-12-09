@@ -6,6 +6,7 @@ use super::condition::holds;
 use super::expr::Bound;
 use super::expr::{bind, eval, Row, ROWID_NAMES};
 use super::index::unique_failed;
+use super::instead::{find_view, insert_view};
 use super::keys::{delete_keys, find_unique_conflicts, insert_keys};
 use super::returning::returning_rows;
 use super::select::{run_select, QueryResult};
@@ -22,13 +23,13 @@ use crate::value::Value;
 
 /// The place that one value of a row goes to.
 #[derive(Clone, Copy)]
-enum Target {
+pub(super) enum Target {
     Column(usize),
     Rowid,
 }
 
 /// The targets of the values of a row, from the column list of the INSERT.
-fn targets(table: &Table, insert: &Insert) -> Result<Vec<Target>> {
+pub(super) fn targets(table: &Table, insert: &Insert) -> Result<Vec<Target>> {
     let Some(names) = &insert.columns else {
         return Ok((0..table.columns.len()).map(Target::Column).collect());
     };
@@ -112,7 +113,10 @@ pub(crate) fn run_insert_in(
     running: &[String],
 ) -> Result<Option<QueryResult>> {
     let entries = read_schema(pager)?;
-    let table = Table::find_for_change(&entries, &insert.table)?;
+    if let Some(view) = find_view(&entries, &insert.table) {
+        return insert_view(pager, &entries, view, insert, running);
+    }
+    let table = Table::find(&entries, &insert.table)?;
     table.check_writable()?;
     let targets = targets(&table, insert)?;
     let clauses = upsert_clauses(&table, &insert.upserts)?;
@@ -140,35 +144,7 @@ pub(crate) fn run_insert_in(
     )?;
     check_triggers(&table, &before, change)?;
     check_triggers(&table, &after, change)?;
-    let rows = match &insert.source {
-        InsertSource::Values(lists) => {
-            let count = lists.first().map_or(0, Vec::len);
-            if lists.iter().any(|exprs| exprs.len() != count) {
-                let message = "all VALUES must have the same number of terms";
-                return Err(Error::Sql(message.to_string()));
-            }
-            check_counts(&table, insert, count, targets.len())?;
-            let no_row = Row {
-                rowids: &[],
-                values: &[],
-                inner: None,
-            };
-            let mut rows = Vec::with_capacity(lists.len());
-            for exprs in lists {
-                let mut row = Vec::with_capacity(count);
-                for expr in exprs {
-                    row.push(eval(&bind(expr, &[])?, &no_row)?);
-                }
-                rows.push(row);
-            }
-            rows
-        }
-        InsertSource::Select(select) => {
-            let result = run_select(pager, select)?;
-            check_counts(&table, insert, result.columns.len(), targets.len())?;
-            result.rows
-        }
-    };
+    let rows = source_rows(pager, &table, insert, targets.len())?;
     let mut written = Vec::new();
     for row in rows {
         let (rowid, values) = new_values(&table, &targets, row)?;
@@ -204,6 +180,45 @@ pub(crate) fn run_insert_in(
         Some(items) => Ok(Some(returning_rows(&table, items, &written)?)),
         None => Ok(None),
     }
+}
+
+/// The rows of the source of `insert`, each with one value for each of
+/// its `targets` targets. A `SELECT` is read to its end first.
+pub(super) fn source_rows(
+    pager: &mut Pager,
+    table: &Table,
+    insert: &Insert,
+    targets: usize,
+) -> Result<Vec<Vec<Value>>> {
+    Ok(match &insert.source {
+        InsertSource::Values(lists) => {
+            let count = lists.first().map_or(0, Vec::len);
+            if lists.iter().any(|exprs| exprs.len() != count) {
+                let message = "all VALUES must have the same number of terms";
+                return Err(Error::Sql(message.to_string()));
+            }
+            check_counts(table, insert, count, targets)?;
+            let no_row = Row {
+                rowids: &[],
+                values: &[],
+                inner: None,
+            };
+            let mut rows = Vec::with_capacity(lists.len());
+            for exprs in lists {
+                let mut row = Vec::with_capacity(count);
+                for expr in exprs {
+                    row.push(eval(&bind(expr, &[])?, &no_row)?);
+                }
+                rows.push(row);
+            }
+            rows
+        }
+        InsertSource::Select(select) => {
+            let result = run_select(pager, select)?;
+            check_counts(table, insert, result.columns.len(), targets)?;
+            result.rows
+        }
+    })
 }
 
 /// `UPDATE` triggers that a `DO UPDATE` clause of `insert` would fire are

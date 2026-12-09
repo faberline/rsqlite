@@ -56,6 +56,9 @@ fn trigger_time_and_event_variants() {
     assert_eq!(delete.event, TriggerEvent::Delete);
     let update = trigger("CREATE TRIGGER g AFTER UPDATE ON t BEGIN SELECT 1; END");
     assert_eq!(update.event, TriggerEvent::Update(Vec::new()));
+    let instead = trigger("CREATE TRIGGER g INSTEAD OF UPDATE OF b ON v BEGIN SELECT 1; END");
+    assert_eq!(instead.time, TriggerTime::Instead);
+    assert_eq!(instead.event, TriggerEvent::Update(vec!["b".to_string()]));
 }
 
 #[test]
@@ -93,8 +96,8 @@ fn trigger_parse_errors() {
         assert!(matches!(parse(sql), Err(Error::Syntax(_))), "{sql}");
     }
     assert!(matches!(
-        parse("CREATE TRIGGER g INSTEAD OF INSERT ON v BEGIN SELECT 1; END"),
-        Err(Error::Unsupported(_))
+        parse("CREATE TRIGGER g INSTEAD INSERT ON v BEGIN SELECT 1; END"),
+        Err(Error::Syntax(_))
     ));
     assert!(matches!(
         parse("CREATE TRIGGER main.g AFTER INSERT ON t BEGIN SELECT 1; END"),

@@ -7,6 +7,7 @@ use super::expr::{bind, eval, Row, ROWID_NAMES};
 use super::insert::{
     action_for, check_constraints, conflicts, fail, resolve_conflicts, stored_row,
 };
+use super::instead::{delete_view, find_view, update_view};
 use super::keys::{delete_keys, insert_keys};
 use super::returning::returning_rows;
 use super::select::QueryResult;
@@ -68,7 +69,10 @@ pub(crate) fn run_delete_in(
     running: &[String],
 ) -> Result<Option<QueryResult>> {
     let entries = read_schema(pager)?;
-    let table = Table::find_for_change(&entries, &delete.table)?;
+    if let Some(view) = find_view(&entries, &delete.table) {
+        return delete_view(pager, &entries, view, delete, running);
+    }
+    let table = Table::find(&entries, &delete.table)?;
     table.check_writable()?;
     // A bad `RETURNING` list fails before the first change.
     if let Some(items) = &delete.returning {
@@ -152,7 +156,10 @@ pub(crate) fn run_update_in(
     running: &[String],
 ) -> Result<Option<QueryResult>> {
     let entries = read_schema(pager)?;
-    let table = Table::find_for_change(&entries, &update.table)?;
+    if let Some(view) = find_view(&entries, &update.table) {
+        return update_view(pager, &entries, view, update, running);
+    }
+    let table = Table::find(&entries, &update.table)?;
     table.check_writable()?;
     // A bad `RETURNING` list fails before the first change.
     if let Some(items) = &update.returning {

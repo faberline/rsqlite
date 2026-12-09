@@ -643,6 +643,8 @@ pub struct DropView {
 pub enum TriggerTime {
     Before,
     After,
+    /// `INSTEAD OF`: the trigger runs instead of a change of a view.
+    Instead,
 }
 
 /// The change that fires a trigger.

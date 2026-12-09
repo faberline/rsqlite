@@ -58,6 +58,13 @@ pub(crate) fn run_drop_view(pager: &mut Pager, drop: &DropView) -> Result<()> {
         .iter()
         .find(|e| e.kind == ObjectKind::View && e.name.eq_ignore_ascii_case(name));
     if let Some(entry) = found {
+        // The triggers of the view go with it.
+        let triggers = entries.iter().filter(|e| {
+            e.kind == ObjectKind::Trigger && e.table_name.eq_ignore_ascii_case(&entry.name)
+        });
+        for trigger in triggers {
+            delete_row(pager, SCHEMA_ROOT_PAGE, trigger.rowid)?;
+        }
         delete_row(pager, SCHEMA_ROOT_PAGE, entry.rowid)?;
         return pager.change_schema_cookie();
     }
