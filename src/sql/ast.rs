@@ -405,8 +405,9 @@ pub struct Insert {
     /// The column list. `None` when the SQL gives none.
     pub columns: Option<Vec<String>>,
     pub source: InsertSource,
-    /// The conflict action. `Abort` for a plain `INSERT`.
-    pub conflict: ConflictAction,
+    /// The `OR` clause of the statement. `None` when it has none: then the
+    /// `ON CONFLICT` clause of the violated constraint decides.
+    pub conflict: Option<ConflictAction>,
     /// The `RETURNING` list. `None` when the SQL has none.
     pub returning: Option<Vec<ResultColumn>>,
 }
@@ -428,8 +429,9 @@ pub struct Update {
     pub table: String,
     pub assignments: Vec<(String, Expr)>,
     pub where_clause: Option<Expr>,
-    /// The conflict action. `Abort` for a plain `UPDATE`.
-    pub conflict: ConflictAction,
+    /// The `OR` clause of the statement. `None` when it has none: then the
+    /// `ON CONFLICT` clause of the violated constraint decides.
+    pub conflict: Option<ConflictAction>,
     /// The `RETURNING` list. `None` when the SQL has none.
     pub returning: Option<Vec<ResultColumn>>,
 }
@@ -474,6 +476,8 @@ pub struct ColumnDef {
     /// The declared type, for example `INTEGER` or `VARCHAR`. It can be empty.
     pub type_name: String,
     pub not_null: bool,
+    /// The action of the `ON CONFLICT` clause of `NOT NULL`. `None` when there is none.
+    pub not_null_conflict: Option<ConflictAction>,
     pub default: ColumnDefault,
 }
 
@@ -517,6 +521,10 @@ pub struct CreateTable {
     pub autoincrement: bool,
     /// The automatic indexes of the table, in order: the positions in `columns` of the key columns of each `UNIQUE` and each `PRIMARY KEY` that is not the rowid alias. A key that repeats the columns of an earlier key is not in the list.
     pub unique_keys: Vec<Vec<usize>>,
+    /// The `ON CONFLICT` action of each key of `unique_keys`, in the same order.
+    pub unique_conflicts: Vec<Option<ConflictAction>>,
+    /// The `ON CONFLICT` action of the `PRIMARY KEY` that is the rowid alias.
+    pub rowid_conflict: Option<ConflictAction>,
     /// The `CHECK` constraints of the table and of its columns, in the order of the statement.
     pub checks: Vec<Check>,
     /// The features of the table that stop a read and a write.
@@ -635,6 +643,7 @@ mod tests {
                 name: "c".into(),
                 type_name: type_name.into(),
                 not_null: false,
+                not_null_conflict: None,
                 default: ColumnDefault::Value(Value::Null),
             }
             .affinity()

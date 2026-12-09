@@ -112,6 +112,8 @@ impl Parser<'_> {
             rowid_alias: None,
             autoincrement: false,
             unique_keys: Vec::new(),
+            unique_conflicts: Vec::new(),
+            rowid_conflict: None,
             checks: Vec::new(),
             read_limits: Vec::new(),
             write_limits: Vec::new(),

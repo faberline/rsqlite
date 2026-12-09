@@ -389,16 +389,15 @@ impl Parser<'_> {
 
     /// The `INSERT` after the keyword: an optional `OR <action>`, then the rest.
     pub(super) fn insert(&mut self) -> Result<Insert> {
-        let conflict = if self.keyword("OR") {
-            self.conflict_action()?
-        } else {
-            ConflictAction::Abort
+        let conflict = match self.keyword("OR") {
+            true => Some(self.conflict_action()?),
+            false => None,
         };
         self.insert_with(conflict)
     }
 
     /// The conflict action that follows `OR` in an `INSERT`.
-    fn conflict_action(&mut self) -> Result<ConflictAction> {
+    pub(super) fn conflict_action(&mut self) -> Result<ConflictAction> {
         let actions = [
             ("ABORT", ConflictAction::Abort),
             ("FAIL", ConflictAction::Fail),
@@ -414,9 +413,10 @@ impl Parser<'_> {
         Err(self.syntax_error())
     }
 
-    /// The `INTO` part of an `INSERT` with the conflict action `conflict`.
-    /// `REPLACE INTO` starts here with `ConflictAction::Replace`.
-    pub(super) fn insert_with(&mut self, conflict: ConflictAction) -> Result<Insert> {
+    /// The `INTO` part of an `INSERT` with the `OR` clause `conflict`, or
+    /// `None` when the statement has no `OR` clause. `REPLACE INTO` starts
+    /// here with `Some(ConflictAction::Replace)`.
+    pub(super) fn insert_with(&mut self, conflict: Option<ConflictAction>) -> Result<Insert> {
         self.expect_keyword("INTO")?;
         let (schema, table) = self.table_name()?;
         let mut columns = None;
@@ -568,10 +568,9 @@ impl Parser<'_> {
     }
 
     pub(super) fn update(&mut self) -> Result<Update> {
-        let conflict = if self.keyword("OR") {
-            self.conflict_action()?
-        } else {
-            ConflictAction::Abort
+        let conflict = match self.keyword("OR") {
+            true => Some(self.conflict_action()?),
+            false => None,
         };
         let (schema, table) = self.table_name()?;
         self.expect_keyword("SET")?;

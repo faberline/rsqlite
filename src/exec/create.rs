@@ -63,6 +63,7 @@ pub(crate) fn run_create_table(pager: &mut Pager, create: &CreateTable) -> Resul
         autoincrement: create.autoincrement,
         indexes: Vec::new(),
         checks: Vec::new(),
+        rowid_conflict: None,
         write_error: None,
     };
     for check in &create.checks {

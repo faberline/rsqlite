@@ -4,7 +4,7 @@
 //! accepts the full syntax of the column and table constraints. A part that
 //! rsqlite cannot do goes to the lists of limits of the table.
 
-use super::ast::{Check, ColumnDef, ColumnDefault, CreateTable, Expr, SchemaName};
+use super::ast::{Check, ColumnDef, ColumnDefault, ConflictAction, CreateTable, Expr, SchemaName};
 use super::parser::{unsupported, Parser};
 use super::token::{Spanned, Token};
 use crate::error::{Error, Result};
@@ -30,11 +30,32 @@ const NOT_ROWID: &str = "a PRIMARY KEY that is not the rowid";
 /// The error of `AUTOINCREMENT` on a key that is not an `INTEGER PRIMARY KEY`.
 const AUTOINCREMENT_ERROR: &str = "AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY";
 
-/// Add the key of an automatic index, unless the table has the same key.
-fn add_unique_key(table: &mut CreateTable, key: Vec<usize>) {
-    if !table.unique_keys.contains(&key) {
-        table.unique_keys.push(key);
+/// Add the key of an automatic index with its `ON CONFLICT` action. A key
+/// that repeats an earlier key keeps the first one. Two different actions
+/// for the same key are an error; a clause on the repeat fills an empty one.
+fn add_unique_key(
+    table: &mut CreateTable,
+    key: Vec<usize>,
+    conflict: Option<ConflictAction>,
+) -> Result<()> {
+    match table.unique_keys.iter().position(|other| *other == key) {
+        Some(position) => {
+            let kept = &mut table.unique_conflicts[position];
+            match (*kept, conflict) {
+                (Some(first), Some(second)) if first != second => {
+                    let message = "conflicting ON CONFLICT clauses specified";
+                    return Err(Error::Sql(message.to_string()));
+                }
+                (None, _) => *kept = conflict,
+                _ => {}
+            }
+        }
+        None => {
+            table.unique_keys.push(key);
+            table.unique_conflicts.push(conflict);
+        }
     }
+    Ok(())
 }
 
 impl Parser<'_> {
@@ -76,6 +97,8 @@ impl Parser<'_> {
             rowid_alias: None,
             autoincrement: false,
             unique_keys: Vec::new(),
+            unique_conflicts: Vec::new(),
+            rowid_conflict: None,
             checks: Vec::new(),
             read_limits: Vec::new(),
             write_limits: Vec::new(),
@@ -130,6 +153,7 @@ impl Parser<'_> {
             name,
             type_name,
             not_null: false,
+            not_null_conflict: None,
             default: ColumnDefault::Value(Value::Null),
         };
         // The name of a `CONSTRAINT <name>` goes to the constraint after it.
@@ -142,7 +166,7 @@ impl Parser<'_> {
                 self.expect_keyword("KEY")?;
                 let descending = self.keyword("DESC");
                 let _ = self.keyword("ASC");
-                self.conflict_clause(table)?;
+                let conflict = self.conflict_clause()?;
                 if self.keyword("AUTOINCREMENT") {
                     if !(is_integer && !descending) {
                         return Err(Error::Sql(AUTOINCREMENT_ERROR.to_string()));
@@ -151,19 +175,22 @@ impl Parser<'_> {
                 }
                 let position = table.columns.len();
                 match (is_integer, descending) {
-                    (true, false) => table.rowid_alias = Some(position),
+                    (true, false) => {
+                        table.rowid_alias = Some(position);
+                        table.rowid_conflict = conflict;
+                    }
                     (_, true) => table.write_limits.push(NOT_ROWID.to_string()),
-                    (false, false) => add_unique_key(table, vec![position]),
+                    (false, false) => add_unique_key(table, vec![position], conflict)?,
                 }
             } else if self.keyword("NOT") {
                 self.expect_keyword("NULL")?;
-                self.conflict_clause(table)?;
+                column.not_null_conflict = self.conflict_clause()?;
                 column.not_null = true;
             } else if self.keyword("NULL") {
-                self.conflict_clause(table)?;
+                self.conflict_clause()?;
             } else if self.keyword("UNIQUE") {
-                self.conflict_clause(table)?;
-                add_unique_key(table, vec![table.columns.len()]);
+                let conflict = self.conflict_clause()?;
+                add_unique_key(table, vec![table.columns.len()], conflict)?;
             } else if self.keyword("CHECK") {
                 self.check_constraint(table, named)?;
             } else if self.keyword("DEFAULT") {
@@ -252,14 +279,13 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// `ON CONFLICT <action>` after a constraint.
-    fn conflict_clause(&mut self, table: &mut CreateTable) -> Result<()> {
+    /// `ON CONFLICT <action>` after a constraint, when the constraint has one.
+    fn conflict_clause(&mut self) -> Result<Option<ConflictAction>> {
         if self.keyword("ON") {
             self.expect_keyword("CONFLICT")?;
-            self.name()?;
-            table.write_limits.push("an ON CONFLICT clause".to_string());
+            return Ok(Some(self.conflict_action()?));
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Go past `( ... )` with all brackets in it.
@@ -327,21 +353,26 @@ impl Parser<'_> {
                 }
                 _ => None,
             };
-            self.conflict_clause(table)?;
+            let conflict = self.conflict_clause()?;
             match (column, key) {
-                (Some(_), _) => table.rowid_alias = column,
-                (None, Some(key)) => add_unique_key(table, key),
+                (Some(_), _) => {
+                    table.rowid_alias = column;
+                    table.rowid_conflict = conflict;
+                }
+                (None, Some(key)) => add_unique_key(table, key, conflict)?,
                 (None, None) => table.write_limits.push(NOT_ROWID.to_string()),
             }
         } else if self.keyword("UNIQUE") {
             let key = self.key_columns(table)?;
-            self.conflict_clause(table)?;
+            let conflict = self.conflict_clause()?;
             match key {
-                Some(key) => add_unique_key(table, key),
+                Some(key) => add_unique_key(table, key, conflict)?,
                 None => table.write_limits.push("a UNIQUE constraint".to_string()),
             }
         } else if self.keyword("CHECK") {
             self.check_constraint(table, named)?;
+            // SQLite reads the clause after a table CHECK and gives it no action.
+            self.conflict_clause()?;
         } else {
             self.expect_keyword("FOREIGN")?;
             self.expect_keyword("KEY")?;

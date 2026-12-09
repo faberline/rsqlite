@@ -16,6 +16,7 @@ fn column(name: &str, type_name: &str) -> ColumnDef {
         name: name.into(),
         type_name: type_name.into(),
         not_null: false,
+        not_null_conflict: None,
         default: ColumnDefault::Value(Value::Null),
     }
 }
@@ -40,6 +41,8 @@ fn a_plain_table() {
         rowid_alias: Some(0),
         autoincrement: false,
         unique_keys: Vec::new(),
+        unique_conflicts: Vec::new(),
+        rowid_conflict: None,
         checks: Vec::new(),
         read_limits: Vec::new(),
         write_limits: Vec::new(),
@@ -144,10 +147,38 @@ fn the_rowid_alias() {
         alias("CREATE TABLE t(a INT, PRIMARY KEY(a))"),
         (None, Vec::new())
     );
+    // The clause of the rowid key is kept, and the table stays writable.
     assert_eq!(
         alias("CREATE TABLE t(a INTEGER PRIMARY KEY ON CONFLICT REPLACE AUTOINCREMENT)"),
-        (Some(0), vec!["an ON CONFLICT clause".to_string()])
+        (Some(0), Vec::new())
     );
+    let table = create("CREATE TABLE t(a INTEGER PRIMARY KEY ON CONFLICT REPLACE AUTOINCREMENT)");
+    assert_eq!(table.rowid_conflict, Some(ConflictAction::Replace));
+}
+
+#[test]
+fn a_conflict_clause_of_a_key_is_kept_for_the_key() {
+    // Two keys with the same columns must not give two actions.
+    let error =
+        parse("CREATE TABLE t(a INT UNIQUE ON CONFLICT IGNORE, UNIQUE (a) ON CONFLICT FAIL)")
+            .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "conflicting ON CONFLICT clauses specified"
+    );
+    // A key that repeats the columns of an earlier key keeps the first action when the second has none.
+    let table = create("CREATE TABLE t(a INT UNIQUE, UNIQUE (a) ON CONFLICT IGNORE)");
+    assert_eq!(table.unique_keys, [vec![0]]);
+    assert_eq!(table.unique_conflicts, [Some(ConflictAction::Ignore)]);
+    // A NOT NULL clause is kept, and a CHECK after a table has its clause read and ignored.
+    let table =
+        create("CREATE TABLE t(a NOT NULL ON CONFLICT IGNORE, CHECK (a > 0) ON CONFLICT FAIL)");
+    assert_eq!(
+        table.columns[0].not_null_conflict,
+        Some(ConflictAction::Ignore)
+    );
+    assert_eq!(table.checks.len(), 1);
+    assert!(table.write_limits.is_empty());
 }
 
 #[test]
@@ -272,7 +303,7 @@ fn constraints_that_limit_the_table() {
             f INT AS (a),
             UNIQUE (a, b) ON CONFLICT ROLLBACK,
             CHECK (a > 0),
-            PRIMARY KEY (a) ON CONFLICT ABORT
+            PRIMARY KEY (a) ON CONFLICT IGNORE
         ) WITHOUT ROWID, STRICT",
     );
     assert_eq!(table.columns.len(), 6);
@@ -290,17 +321,17 @@ fn constraints_that_limit_the_table() {
         ]
     );
     assert_eq!(table.checks.len(), 2);
-    assert_eq!(
-        table.write_limits,
-        [
-            "an ON CONFLICT clause",
-            "an ON CONFLICT clause",
-            "an ON CONFLICT clause",
-            "an ON CONFLICT clause",
-            "an ON CONFLICT clause"
-        ]
-    );
+    // The clauses are stored, so none of them limits a write.
+    assert!(table.write_limits.is_empty());
     assert_eq!(table.unique_keys, [vec![0], vec![0, 1]]);
+    assert_eq!(
+        table.unique_conflicts,
+        [Some(ConflictAction::Ignore), Some(ConflictAction::Rollback)]
+    );
+    assert_eq!(
+        table.columns[2].not_null_conflict,
+        Some(ConflictAction::Abort)
+    );
     assert!(table.sql.ends_with(") WITHOUT ROWID, STRICT"));
     assert_eq!(
         create("CREATE TABLE t(a) strict").read_limits,
