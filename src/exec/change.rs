@@ -8,6 +8,8 @@ use super::insert::{
     check_constraints, conflicts, delete_conflicting, fail, stored_row, unique_error,
 };
 use super::keys::{delete_keys, insert_keys};
+use super::returning::returning_rows;
+use super::select::QueryResult;
 use super::table::Table;
 use crate::btree::{delete_row, insert_row, TableCursor};
 use crate::error::{Error, Result};
@@ -50,27 +52,35 @@ fn matching(
 }
 
 /// Run a `DELETE`.
-pub(crate) fn run_delete(pager: &mut Pager, delete: &Delete) -> Result<()> {
-    if delete.returning.is_some() {
-        return Err(Error::Unsupported("DELETE ... RETURNING".to_string()));
-    }
+/// With `RETURNING`, the result has the old values of each deleted row.
+pub(crate) fn run_delete(pager: &mut Pager, delete: &Delete) -> Result<Option<QueryResult>> {
     let table = Table::find_for_change(&read_schema(pager)?, &delete.table)?;
     table.check_writable()?;
-    for (rowid, values) in matching(pager, &table, &delete.where_clause)? {
-        delete_keys(pager, &table, &values, rowid)?;
-        delete_row(pager, table.root_page, rowid)?;
+    // A bad `RETURNING` list fails before the first change.
+    if let Some(items) = &delete.returning {
+        returning_rows(&table, items, &[])?;
     }
-    Ok(())
+    let rows = matching(pager, &table, &delete.where_clause)?;
+    for (rowid, values) in &rows {
+        delete_keys(pager, &table, values, *rowid)?;
+        delete_row(pager, table.root_page, *rowid)?;
+    }
+    match &delete.returning {
+        Some(items) => Ok(Some(returning_rows(&table, items, &rows)?)),
+        None => Ok(None),
+    }
 }
 
 /// Run an `UPDATE`. Each expression of `SET` sees the row from before the
-/// statement.
-pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<()> {
-    if update.returning.is_some() {
-        return Err(Error::Unsupported("UPDATE ... RETURNING".to_string()));
-    }
+/// statement. With `RETURNING`, the result has the new values of each
+/// changed row.
+pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<Option<QueryResult>> {
     let table = Table::find_for_change(&read_schema(pager)?, &update.table)?;
     table.check_writable()?;
+    // A bad `RETURNING` list fails before the first change.
+    if let Some(items) = &update.returning {
+        returning_rows(&table, items, &[])?;
+    }
     // The target of each assignment: a column, or `None` for the rowid.
     let mut sets = Vec::new();
     for (name, expr) in &update.assignments {
@@ -82,6 +92,8 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<()> {
         };
         sets.push((target, bind(expr, std::slice::from_ref(&table))?));
     }
+    // The changed rows, with the new rowid in the alias column.
+    let mut written: Vec<(i64, Vec<Value>)> = Vec::new();
     for (rowid, snapshot) in matching(pager, &table, &update.where_clause)? {
         // With `OR REPLACE`, an earlier row of this statement may have deleted
         // this rowid, or moved another row into it. Like SQLite, use the row
@@ -184,6 +196,10 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<()> {
             delete_row(pager, table.root_page, rowid)?;
         }
         insert_keys(pager, &table, &index_row, new_rowid)?;
+        written.push((new_rowid, index_row));
     }
-    Ok(())
+    match &update.returning {
+        Some(items) => Ok(Some(returning_rows(&table, items, &written)?)),
+        None => Ok(None),
+    }
 }

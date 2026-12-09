@@ -235,14 +235,28 @@ impl Database {
                     let mut tables = Vec::new();
                     delete_tables(&delete, &mut tables);
                     let target = self.common_target(Some(own), &tables)?;
-                    self.change(target, |pager| run_delete(pager, &delete))?
+                    let mut returned = None;
+                    self.change(target, |pager| {
+                        returned = run_delete(pager, &delete)?;
+                        Ok(())
+                    })?;
+                    if let Some(result) = returned {
+                        each(result);
+                    }
                 }
                 Statement::Update(update) => {
                     let own = self.target(update.schema, &update.table)?;
                     let mut tables = Vec::new();
                     update_tables(&update, &mut tables);
                     let target = self.common_target(Some(own), &tables)?;
-                    self.change(target, |pager| run_update(pager, &update))?
+                    let mut returned = None;
+                    self.change(target, |pager| {
+                        returned = run_update(pager, &update)?;
+                        Ok(())
+                    })?;
+                    if let Some(result) = returned {
+                        each(result);
+                    }
                 }
                 Statement::Pragma { name, value } => each(self.pragma(&name, value.as_deref())?),
                 Statement::Vacuum => {
