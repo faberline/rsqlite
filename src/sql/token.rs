@@ -49,6 +49,36 @@ fn word_len(text: &str) -> usize {
     text.find(|c| !is_word_char(c)).unwrap_or(text.len())
 }
 
+/// True when `tokens` are the start of `CREATE [TEMP|TEMPORARY] TRIGGER ...`,
+/// the body has begun (`BEGIN`) and the last two tokens are not `;` `END`:
+/// then a `;` is part of the statement.
+fn trigger_body_open(tokens: &[Spanned]) -> bool {
+    let word = |at: usize, text: &str| {
+        matches!(tokens.get(at), Some(Spanned { token: Token::Word(w), .. })
+            if w.eq_ignore_ascii_case(text))
+    };
+    if !word(0, "CREATE") {
+        return false;
+    }
+    let trigger_at = if word(1, "TEMP") || word(1, "TEMPORARY") {
+        2
+    } else {
+        1
+    };
+    if !word(trigger_at, "TRIGGER") {
+        return false;
+    }
+    let begun = tokens
+        .iter()
+        .any(|t| matches!(&t.token, Token::Word(w) if w.eq_ignore_ascii_case("BEGIN")));
+    if !begun {
+        return false;
+    }
+    let len = tokens.len();
+    let closed = len >= 2 && word(len - 1, "END") && tokens[len - 2].token == Token::Symbol(";");
+    !closed
+}
+
 /// The content of a quoted token at the start of `rest`, and the length of
 /// the token. Two quote marks in the content mean one.
 fn quoted(rest: &str, quote: char) -> Result<(String, usize)> {
@@ -147,7 +177,9 @@ pub fn tokenize_statement(sql: &str, from: usize) -> Result<(Vec<Spanned>, usize
                 at += rest[2..].find("*/").map_or(rest.len(), |n| n + 4);
                 continue;
             }
-            b';' => return Ok((tokens, at + 1)),
+            b';' if !trigger_body_open(&tokens) => return Ok((tokens, at + 1)),
+            // A `;` inside the body of a trigger is a part of the statement.
+            b';' => (Token::Symbol(";"), 1),
             b'\'' => {
                 let (text, len) = quoted(rest, '\'')?;
                 (Token::Text(text), len)
@@ -315,6 +347,45 @@ mod tests {
         assert_eq!(second[0].token, word("c"));
         assert_eq!(next, sql.len());
         assert_eq!(tokenize_statement(sql, next).unwrap(), (Vec::new(), next));
+    }
+
+    #[test]
+    fn a_trigger_statement_keeps_its_semicolons() {
+        let sql = "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; SELECT 2; END; SELECT 3";
+        let (first, next) = tokenize_statement(sql, 0).unwrap();
+        assert_eq!(first.last().map(|t| &t.token), Some(&word("END")));
+        assert_eq!(&sql[next - 1..next], ";");
+        assert_eq!(sql[next..].trim_start(), "SELECT 3");
+    }
+
+    #[test]
+    fn a_temp_trigger_keeps_its_semicolons() {
+        for head in ["CREATE TEMP TRIGGER", "CREATE TEMPORARY TRIGGER"] {
+            let sql = format!("{head} g BEGIN SELECT 1; END; SELECT 2");
+            let (tokens, next) = tokenize_statement(&sql, 0).unwrap();
+            assert_eq!(tokens.last().map(|t| &t.token), Some(&word("END")));
+            assert_eq!(&sql[next..].trim_start(), &"SELECT 2");
+        }
+        // A view with `;` is not a trigger: the first `;` ends it.
+        let (_, next) = tokenize_statement("CREATE TEMP VIEW v AS SELECT 1; SELECT 2", 0).unwrap();
+        assert_eq!(next, 31);
+    }
+
+    #[test]
+    fn a_case_end_does_not_close_a_trigger() {
+        let sql = "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT CASE WHEN 1 THEN 2 END; END";
+        let (tokens, next) = tokenize_statement(sql, 0).unwrap();
+        assert_eq!(tokens.last().map(|t| &t.token), Some(&word("END")));
+        assert_eq!(next, sql.len());
+    }
+
+    #[test]
+    fn a_semicolon_before_begin_ends_the_statement() {
+        let sql = "CREATE TRIGGER g; SELECT 1";
+        let (tokens, next) = tokenize_statement(sql, 0).unwrap();
+        assert_eq!(tokens.len(), 3);
+        assert_eq!(next, 17);
+        assert_eq!(&sql[next..], " SELECT 1");
     }
 
     #[test]

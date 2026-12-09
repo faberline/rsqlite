@@ -14,6 +14,8 @@ pub enum Statement {
     DropTable(DropTable),
     CreateView(CreateView),
     DropView(DropView),
+    CreateTrigger(CreateTrigger),
+    DropTrigger(DropTrigger),
     AlterTable(AlterTable),
     Insert(Insert),
     Delete(Delete),
@@ -594,6 +596,53 @@ pub struct CreateView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DropView {
     /// The name of the view.
+    pub name: String,
+    /// The statement has `IF EXISTS`.
+    pub if_exists: bool,
+}
+
+/// When a trigger runs, relative to the change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriggerTime {
+    Before,
+    After,
+}
+
+/// The change that fires a trigger.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TriggerEvent {
+    Insert,
+    Delete,
+    /// `UPDATE`, with the columns of `OF`. Empty when the SQL names none.
+    Update(Vec<String>),
+}
+
+/// A `CREATE TRIGGER` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreateTrigger {
+    /// The name of the trigger.
+    pub name: String,
+    /// The statement has `IF NOT EXISTS`.
+    pub if_not_exists: bool,
+    /// When the trigger runs.
+    pub time: TriggerTime,
+    /// The change that fires the trigger.
+    pub event: TriggerEvent,
+    /// The table that the trigger is on.
+    pub table: String,
+    /// The `WHEN` condition, when the SQL gives one.
+    pub when: Option<Expr>,
+    /// The statements of the body: `INSERT`, `UPDATE`, `DELETE` and `SELECT`.
+    pub body: Vec<Statement>,
+    /// The statement as SQLite keeps it in the schema table: `CREATE TRIGGER `
+    /// and the text from the name to `END`, without `IF NOT EXISTS`.
+    pub sql: String,
+}
+
+/// A `DROP TRIGGER` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DropTrigger {
+    /// The name of the trigger.
     pub name: String,
     /// The statement has `IF EXISTS`.
     pub if_exists: bool,
