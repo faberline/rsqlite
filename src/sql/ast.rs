@@ -382,6 +382,21 @@ pub enum InsertSource {
     Select(Box<Select>),
 }
 
+/// What an `INSERT` does when a row conflicts with a constraint (`OR ...`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConflictAction {
+    /// Stop the statement with an error and undo its rows. The default.
+    Abort,
+    /// Delete the rows that conflict, then insert the new row.
+    Replace,
+    /// Stop with an error and keep the rows that the statement wrote before it.
+    Fail,
+    /// Skip the row that conflicts and go on with the next row.
+    Ignore,
+    /// Stop with an error and roll back the whole transaction.
+    Rollback,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Insert {
     /// The schema name of the table.
@@ -390,6 +405,8 @@ pub struct Insert {
     /// The column list. `None` when the SQL gives none.
     pub columns: Option<Vec<String>>,
     pub source: InsertSource,
+    /// The conflict action. `Abort` for a plain `INSERT`.
+    pub conflict: ConflictAction,
 }
 
 #[derive(Clone, Debug, PartialEq)]

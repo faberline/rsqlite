@@ -6,7 +6,7 @@
 > - On platforms other than unix, do not open the same database file from
 >   another program at the same time: there `rsqlite` does not take the file
 >   locks of SQLite. See [Known differences](#known-differences-from-sqlite-3541).
-> - Large parts of SQL are missing. The main gaps are `INSERT OR REPLACE`
+> - Large parts of SQL are missing. The main gaps are `UPDATE OR ...`
 >   and triggers.
 >   See [Not supported](#not-supported).
 
@@ -238,6 +238,13 @@ A statement text can have more than one statement, with `;` between them.
   first and then inserts them, so `INSERT INTO t SELECT * FROM t` copies the
   table once. A wrong number of columns gives the error of the reference
   version, and the statement changes nothing.
+- `INSERT OR REPLACE`, `IGNORE`, `ABORT`, `FAIL` and `ROLLBACK`, and `REPLACE INTO`.
+  `REPLACE` deletes the rows that conflict on the rowid or on a `UNIQUE` index,
+  then inserts the new row. `IGNORE` skips the row that conflicts. `ABORT`
+  (the default) undoes the statement. `FAIL` keeps the rows that the statement
+  wrote before the error. `ROLLBACK` rolls back the whole transaction. With
+  `REPLACE`, a `NOT NULL` column takes its default, and a failed `CHECK` is an
+  error. rsqlite has no triggers, so `REPLACE` never runs one.
 - `INTEGER PRIMARY KEY AUTOINCREMENT`, and the table `sqlite_sequence(name,seq)`
   that the first such table makes. A new rowid is `max(largest rowid, seq) + 1`.
   `seq` is kept for each AUTOINCREMENT table: a rowid that is larger than `seq`
@@ -316,7 +323,8 @@ for each line. The number is the issue that adds the feature.
 - `WITH` before `INSERT`, `UPDATE` or `DELETE`, `CREATE TABLE ... AS SELECT`,
   an aggregate of an outer query in a subquery, and an outer result column
   alias in a subquery ([#35](https://github.com/faberline/rsqlite/issues/35)).
-- No issue yet: `INSERT OR ...`, `REPLACE`, `UPDATE OR ...`, `SAVEPOINT`,
+- `UPDATE OR ...` ([#273](https://github.com/faberline/rsqlite/issues/273)).
+- No issue yet: `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `CREATE TRIGGER`,
   `CREATE VIRTUAL TABLE`, `NATURAL` joins,
   `JOIN ... USING`, `VACUUM INTO` and `VACUUM` with a schema name.

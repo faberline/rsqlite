@@ -27,9 +27,10 @@ mod tests_tables;
 pub(crate) use alter::rename_table_in_sql;
 pub use ast::{
     AddColumn, Affinity, AggregateFunc, AlterAction, AlterTable, BinaryOp, Check, ColumnDefault,
-    CommonTable, CompareOp, Compound, CreateIndex, CreateTable, CreateView, Delete, DropIndex,
-    DropTable, DropView, Expr, Insert, InsertSource, JoinKind, OrderTerm, PatternOp, Query,
-    ResultColumn, SchemaName, Select, SetOp, Statement, SubqueryTest, TableRef, Update, With,
+    CommonTable, CompareOp, Compound, ConflictAction, CreateIndex, CreateTable, CreateView, Delete,
+    DropIndex, DropTable, DropView, Expr, Insert, InsertSource, JoinKind, OrderTerm, PatternOp,
+    Query, ResultColumn, SchemaName, Select, SetOp, Statement, SubqueryTest, TableRef, Update,
+    With,
 };
 #[cfg(test)]
 pub use ast::{ColumnDef, FromClause, Join};

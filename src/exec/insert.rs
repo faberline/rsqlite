@@ -2,15 +2,16 @@
 
 use super::compare::{apply_affinity, truth};
 use super::expr::{bind, eval, Row, ROWID_NAMES};
-use super::keys::insert_keys;
+use super::index::unique_failed;
+use super::keys::{delete_keys, find_unique_conflicts, insert_keys};
 use super::select::run_select;
 use super::table::Table;
 use crate::btree::{delete_row, insert_row, max_rowid, TableCursor};
 use crate::error::{Error, Result};
 use crate::format::{decode_record, encode_record};
 use crate::schema::{read_schema, ObjectKind};
-use crate::sql::{Affinity, Insert, InsertSource};
-use crate::storage::Pager;
+use crate::sql::{Affinity, ConflictAction, Insert, InsertSource};
+use crate::storage::{OnError, Pager};
 use crate::value::Value;
 
 /// The place that one value of a row goes to.
@@ -127,18 +128,93 @@ pub(crate) fn run_insert(pager: &mut Pager, insert: &Insert) -> Result<()> {
         }
     };
     for row in rows {
-        insert_values(pager, &table, &targets, row)?;
+        insert_values(pager, &table, &targets, insert.conflict, row)?;
     }
     Ok(())
 }
 
-/// Write one row. `row` has one value for each target, in order.
+/// What `insert_values` did with a row.
+#[derive(Debug, PartialEq, Eq)]
+enum Written {
+    /// The row is in the table.
+    Row,
+    /// The row was skipped (`OR IGNORE`).
+    Skipped,
+}
+
+/// Record what the failing statement keeps for a constraint error with the
+/// conflict action `conflict`, and return the error. Only `FAIL` and
+/// `ROLLBACK` change what is kept; the other actions undo the statement.
+fn fail(pager: &mut Pager, conflict: ConflictAction, error: Error) -> Error {
+    match conflict {
+        ConflictAction::Fail => pager.set_on_error(OnError::Keep),
+        ConflictAction::Rollback => pager.set_on_error(OnError::Rollback),
+        _ => {}
+    }
+    error
+}
+
+/// Whether the table has the row `rowid`, and its values when it has.
+/// The values have the rowid in the place of the rowid alias column.
+fn stored_row(pager: &mut Pager, table: &Table, rowid: i64) -> Result<Option<Vec<Value>>> {
+    let encoding = pager.header().text_encoding;
+    let mut cursor = TableCursor::new(table.root_page);
+    while let Some((found, payload)) = cursor.next_row(pager)? {
+        if found == rowid {
+            let record = decode_record(&payload, encoding)?;
+            return table.row(rowid, record).map(Some);
+        }
+        if found > rowid {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+/// The rows that a new row of `rowid` and values `row` conflicts with: the
+/// row of the same rowid, when there is one (`None` for its columns), then
+/// the rows that share a value of a `UNIQUE` index (with the index columns).
+/// Each rowid is listed once.
+fn conflicts(
+    pager: &mut Pager,
+    table: &Table,
+    rowid: i64,
+    row: &[Value],
+) -> Result<Vec<(i64, Option<Vec<usize>>)>> {
+    let mut found = Vec::new();
+    if stored_row(pager, table, rowid)?.is_some() {
+        found.push((rowid, None));
+    }
+    for (other, columns) in find_unique_conflicts(pager, table, row, None)? {
+        if !found.iter().any(|(seen, _)| *seen == other) {
+            found.push((other, Some(columns)));
+        }
+    }
+    Ok(found)
+}
+
+/// Delete the rows `rowids` with their index keys, for `OR REPLACE`.
+/// `sqlite_sequence` keeps its value, as with a plain `DELETE`.
+fn delete_conflicting(pager: &mut Pager, table: &Table, rowids: &[i64]) -> Result<()> {
+    for rowid in rowids {
+        if let Some(values) = stored_row(pager, table, *rowid)? {
+            delete_keys(pager, table, &values, *rowid)?;
+            delete_row(pager, table.root_page, *rowid)?;
+        }
+    }
+    Ok(())
+}
+
+/// Write one row. `row` has one value for each target, in order. With the
+/// conflict action `conflict`, a conflicting row is replaced, skipped or
+/// reported as an error; the checks all run before the first write.
 fn insert_values(
     pager: &mut Pager,
     table: &Table,
     targets: &[Target],
+    conflict: ConflictAction,
     row: Vec<Value>,
-) -> Result<()> {
+) -> Result<Written> {
     let mut values: Vec<Option<Value>> = vec![None; table.columns.len()];
     let mut rowid = None;
     for (target, value) in targets.iter().zip(row) {
@@ -150,14 +226,21 @@ fn insert_values(
     }
     let mut record = Vec::new();
     for (value, column) in values.into_iter().zip(&table.columns) {
-        let value = match value {
+        let mut value = match value {
             Some(value) => apply_affinity(value, column.affinity),
             None => column.default_value()?,
         };
         let is_alias = table.rowid_alias == Some(record.len());
         if value == Value::Null && column.not_null && !is_alias {
-            let message = format!("NOT NULL constraint failed: {}.{}", table.name, column.name);
-            return Err(Error::Sql(message));
+            match conflict {
+                ConflictAction::Ignore => return Ok(Written::Skipped),
+                ConflictAction::Replace => value = column.default_value()?,
+                _ => {}
+            }
+            if value == Value::Null {
+                let message = format!("NOT NULL constraint failed: {}.{}", table.name, column.name);
+                return Err(fail(pager, conflict, Error::Sql(message)));
+            }
         }
         record.push(value);
     }
@@ -192,17 +275,39 @@ fn insert_values(
     if let Some(alias) = table.rowid_alias {
         row[alias] = Value::Integer(rowid);
     }
-    check_constraints(table, rowid, &row)?;
-    if !insert_row(pager, table.root_page, rowid, &encode_record(&record))? {
-        return Err(unique_error(table));
+    if let Err(error) = check_constraints(table, rowid, &row) {
+        if conflict == ConflictAction::Ignore {
+            return Ok(Written::Skipped);
+        }
+        return Err(fail(pager, conflict, error));
     }
+    let found = conflicts(pager, table, rowid, &row)?;
+    if !found.is_empty() {
+        match conflict {
+            ConflictAction::Ignore => return Ok(Written::Skipped),
+            ConflictAction::Replace => {
+                let rowids: Vec<i64> = found.iter().map(|(rowid, _)| *rowid).collect();
+                delete_conflicting(pager, table, &rowids)?;
+            }
+            _ => {
+                let error = match &found[0] {
+                    (_, None) => unique_error(table),
+                    (_, Some(columns)) => unique_failed(table, columns),
+                };
+                return Err(fail(pager, conflict, error));
+            }
+        }
+    }
+    // The rowid is free now, so the write cannot find it in the table.
+    let written = insert_row(pager, table.root_page, rowid, &encode_record(&record))?;
+    debug_assert!(written, "the conflicts above checked the rowid");
     if !table.indexes.is_empty() {
         insert_keys(pager, table, &row, rowid)?;
     }
     if table.autoincrement && rowid > seq_before {
         set_sequence(pager, &table.name, rowid)?;
     }
-    Ok(())
+    Ok(Written::Row)
 }
 
 /// The root page of `sqlite_sequence`, and its rows: (rowid, values).

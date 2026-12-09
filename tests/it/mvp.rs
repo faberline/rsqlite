@@ -227,8 +227,6 @@ fn each_unsupported_statement_says_so() {
         "CREATE TABLE n(a UNIQUE ON CONFLICT IGNORE)",
         "CREATE TABLE n(a PRIMARY KEY DESC)",
         "CREATE TABLE n(a COLLATE NOCASE)",
-        "INSERT OR REPLACE INTO plain VALUES (1, 2, 3)",
-        "REPLACE INTO plain VALUES (1, 2, 3)",
         "UPDATE OR IGNORE plain SET a = 1",
         "SAVEPOINT s",
         "PRAGMA journal_mode = MEMORY",
@@ -293,17 +291,12 @@ fn not_supported_list_matches_the_code() {
     assert!(!agents.contains("Not there yet"));
     let twins = Twins::new("mvp-not-supported-list", SETUP);
     let section = not_supported_section(readme);
-    let features: [(&str, &str); 22] = [
+    let features: [(&str, &str); 20] = [
         ("WITHOUT ROWID", "CREATE TABLE n(a) WITHOUT ROWID"),
         ("STRICT", "CREATE TABLE n(a) STRICT"),
         ("COLLATE", "CREATE TABLE n(a COLLATE NOCASE)"),
         ("CREATE TABLE ... AS SELECT", "CREATE TABLE n AS SELECT 1"),
         ("`WITH` before", "WITH w AS (SELECT 1) DELETE FROM plain"),
-        (
-            "INSERT OR ...",
-            "INSERT OR REPLACE INTO plain VALUES (1, 2, 3)",
-        ),
-        ("REPLACE", "REPLACE INTO plain VALUES (1, 2, 3)"),
         ("UPDATE OR ...", "UPDATE OR IGNORE plain SET a = 1"),
         ("SAVEPOINT", "SAVEPOINT s"),
         ("ATTACH", "ATTACH 'x.db' AS x"),
