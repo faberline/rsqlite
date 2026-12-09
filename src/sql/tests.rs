@@ -614,6 +614,7 @@ fn insert_statements() {
             vec![int(-2), Expr::Literal(Value::Null)],
         ]),
         conflict: None,
+        returning: None,
     };
     assert_eq!(got, Statement::Insert(want));
     let got = one("insert into t values (1)");
@@ -623,6 +624,7 @@ fn insert_statements() {
         columns: None,
         source: InsertSource::Values(vec![vec![int(1)]]),
         conflict: None,
+        returning: None,
     };
     assert_eq!(got, Statement::Insert(want));
     let got = one("INSERT INTO t DEFAULT VALUES");
@@ -632,6 +634,7 @@ fn insert_statements() {
         columns: Some(Vec::new()),
         source: InsertSource::Values(vec![Vec::new()]),
         conflict: None,
+        returning: None,
     };
     assert_eq!(got, Statement::Insert(want));
 }
@@ -675,6 +678,7 @@ fn insert_select_statement() {
         columns: Some(vec!["a".into()]),
         source: InsertSource::Select(Box::new(sel)),
         conflict: None,
+        returning: None,
     };
     assert_eq!(got, Statement::Insert(want));
     let Statement::Insert(insert) = one("INSERT INTO t SELECT a FROM u ORDER BY a LIMIT 2") else {
@@ -696,7 +700,8 @@ fn delete_and_update_statements() {
         Statement::Delete(Delete {
             schema: SchemaName::Unspecified,
             table: "t".into(),
-            where_clause: condition()
+            where_clause: condition(),
+            returning: None,
         })
     );
     assert_eq!(
@@ -704,7 +709,8 @@ fn delete_and_update_statements() {
         Statement::Delete(Delete {
             schema: SchemaName::Unspecified,
             table: "t".into(),
-            where_clause: None
+            where_clause: None,
+            returning: None,
         })
     );
     assert_eq!(
@@ -715,6 +721,7 @@ fn delete_and_update_statements() {
             assignments: vec![("a".into(), int(1)), ("b".into(), col("a"))],
             where_clause: condition(),
             conflict: None,
+            returning: None,
         })
     );
 }
@@ -1701,4 +1708,54 @@ fn a_subquery_can_have_with_and_be_a_compound() {
     assert_eq!(with.tables[0].name, SUBQUERY_NAME);
     assert!(matches!(with.tables[0].query, Query::Compound(_)));
     assert_eq!(inner.from.unwrap().first.name, SUBQUERY_NAME);
+}
+
+#[test]
+fn returning_is_parsed() {
+    let Statement::Insert(insert) = one("INSERT INTO t VALUES (1) RETURNING a, b + 1 AS c, *")
+    else {
+        panic!()
+    };
+    let items = insert.returning.unwrap();
+    assert_eq!(items.len(), 3);
+    assert!(matches!(&items[0], ResultColumn::Expr { alias: None, .. }));
+    assert!(matches!(&items[1], ResultColumn::Expr { alias: Some(a), .. } if a == "c"));
+    assert_eq!(items[2], ResultColumn::Star);
+    for sql in [
+        "INSERT INTO t DEFAULT VALUES RETURNING a",
+        "INSERT INTO t SELECT 1 RETURNING a",
+    ] {
+        let Statement::Insert(insert) = one(sql) else {
+            panic!()
+        };
+        assert_eq!(insert.returning.unwrap().len(), 1, "{sql}");
+    }
+    let Statement::Update(update) = one("UPDATE t SET a = 1 RETURNING a") else {
+        panic!()
+    };
+    assert_eq!(update.returning.unwrap().len(), 1);
+    let Statement::Delete(delete) = one("DELETE FROM t RETURNING a") else {
+        panic!()
+    };
+    assert_eq!(delete.returning.unwrap().len(), 1);
+    let Statement::Insert(plain) = one("INSERT INTO t VALUES (1)") else {
+        panic!()
+    };
+    assert_eq!(plain.returning, None);
+}
+
+#[test]
+fn returning_parse_errors() {
+    assert!(parse("INSERT INTO t VALUES (1) RETURNING").is_err());
+    assert!(parse("INSERT INTO t VALUES (1) RETURNING a,").is_err());
+    let error = parse("INSERT INTO t VALUES (1) RETURNING t.*").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "RETURNING may not use \"TABLE.*\" wildcards"
+    );
+    assert!(parse("DELETE FROM t RETURNING \"t\".*").is_err());
+    let window = parse("INSERT INTO t VALUES (1) RETURNING row_number() OVER ()").unwrap_err();
+    assert_eq!(window.to_string(), "misuse of window function row_number()");
+    let nested = parse("INSERT INTO t VALUES (1) RETURNING sum(abs(a)) OVER ()").unwrap_err();
+    assert_eq!(nested.to_string(), "misuse of window function sum()");
 }

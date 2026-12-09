@@ -408,6 +408,8 @@ pub struct Insert {
     /// The `OR` clause of the statement. `None` when it has none: then the
     /// `ON CONFLICT` clause of the violated constraint decides.
     pub conflict: Option<ConflictAction>,
+    /// The `RETURNING` list. `None` when the SQL has none.
+    pub returning: Option<Vec<ResultColumn>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -416,6 +418,8 @@ pub struct Delete {
     pub schema: SchemaName,
     pub table: String,
     pub where_clause: Option<Expr>,
+    /// The `RETURNING` list. `None` when the SQL has none.
+    pub returning: Option<Vec<ResultColumn>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -428,6 +432,8 @@ pub struct Update {
     /// The `OR` clause of the statement. `None` when it has none: then the
     /// `ON CONFLICT` clause of the violated constraint decides.
     pub conflict: Option<ConflictAction>,
+    /// The `RETURNING` list. `None` when the SQL has none.
+    pub returning: Option<Vec<ResultColumn>>,
 }
 
 /// The type affinity of a column: the storage class that the column prefers.
