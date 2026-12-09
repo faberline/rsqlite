@@ -261,8 +261,11 @@ fn raise_parses_in_a_trigger() {
     assert_eq!(create.when, Some(raise(Ignore, None)));
     // A column named `raise` stays a column.
     let columns =
-        first_columns("CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT raise FROM t; END");
+        first_columns("CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT *, raise FROM t; END");
     assert!(matches!(&columns[..], [Expr::Column { name, .. }] if name == "raise"));
+    // The helper gives no column for a body that does not start with a `SELECT`.
+    let delete = "CREATE TRIGGER g BEFORE INSERT ON t BEGIN DELETE FROM t; END";
+    assert!(first_columns(delete).is_empty());
 }
 
 #[test]

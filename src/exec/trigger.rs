@@ -16,7 +16,6 @@ use crate::storage::Pager;
 use crate::value::Value;
 
 use super::change::{run_delete_in, run_update_in};
-use super::compare::truth;
 use super::compound::run_compound;
 use super::insert::{fail, run_insert_in};
 use super::pseudo::{Pseudo, PseudoRow};
@@ -38,7 +37,7 @@ pub(crate) fn raise_error(action: ConflictAction, message: String) -> Error {
 }
 
 /// The action of the last `RAISE`, which is then forgotten.
-fn take_raised() -> Option<ConflictAction> {
+pub(crate) fn take_raised() -> Option<ConflictAction> {
     RAISED.with(Cell::take)
 }
 
@@ -185,22 +184,18 @@ fn run_trigger(
     running: &[String],
 ) -> Result<()> {
     if let Some(when) = &trigger.when {
-        // A `SELECT` runs the condition, so it can have a subquery.
+        // `SELECT 1 WHERE <when>` runs the condition, so it can have a
+        // subquery, and its `AND` and `OR` stop as in SQLite.
         let select = Select {
             columns: vec![ResultColumn::Expr {
-                expr: pseudo.expr(when)?,
+                expr: Expr::Literal(Value::Integer(1)),
                 alias: None,
-                text: "when".to_string(),
+                text: "1".to_string(),
             }],
+            where_clause: Some(pseudo.expr(when)?),
             ..Select::default()
         };
-        let result = run_select(pager, &select)?;
-        let fires = result
-            .rows
-            .first()
-            .and_then(|row| row.first())
-            .is_some_and(|value| truth(value) == Some(true));
-        if !fires {
+        if run_select(pager, &select)?.rows.is_empty() {
             return Ok(());
         }
     }

@@ -338,3 +338,134 @@ fn a_body_statement_that_the_parser_never_gives_is_unsupported() {
         "unsupported: this statement in a trigger body"
     );
 }
+
+/// The values of the column `a` of `t`, in rowid order, as text.
+fn column_a(db: &mut Database) -> String {
+    let result = db.query("SELECT group_concat(a) FROM t").unwrap();
+    match &result.rows[0][0] {
+        Value::Text(text) => text.clone(),
+        _ => String::new(),
+    }
+}
+
+#[test]
+fn each_raise_action_runs_in_the_library() {
+    // The values that sqlite3 3.54.1 gives for the same statements.
+    let cases = [
+        ("SELECT RAISE(IGNORE) WHERE new.a = 2", "1,3", None),
+        ("SELECT RAISE(ABORT, NULL) WHERE new.a = 2", "", Some("")),
+        (
+            "SELECT RAISE(FAIL, x'4142') WHERE new.a = 2",
+            "1",
+            Some("AB"),
+        ),
+        (
+            "SELECT RAISE(ROLLBACK, 'x' || new.a) WHERE new.a = 2",
+            "",
+            Some("x2"),
+        ),
+        (
+            "SELECT RAISE(ABORT, 'n' || count(*)) FROM t",
+            "",
+            Some("n0"),
+        ),
+        (
+            "SELECT RAISE(ABORT, 'n' || count(*)) FROM t GROUP BY 1",
+            "",
+            Some("aggregate functions are not allowed in the GROUP BY clause"),
+        ),
+    ];
+    for (body, rows, error) in cases {
+        let mut db = database(&format!(
+            "CREATE TABLE t(a); CREATE TRIGGER g BEFORE INSERT ON t BEGIN {body}; END;"
+        ));
+        let outcome = db.query("INSERT INTO t VALUES (1), (2), (3)");
+        assert_eq!(
+            outcome.err().map(|e| e.to_string()),
+            error.map(String::from),
+            "{body}"
+        );
+        assert_eq!(column_a(&mut db), rows, "{body}");
+    }
+}
+
+#[test]
+fn raise_runs_only_where_sqlite_runs_it() {
+    // Each body skips the row 2 with `RAISE(IGNORE)` and only that row, as
+    // in sqlite3 3.54.1.
+    for (when, body) in [
+        ("", "SELECT 1 WHERE new.a = 2 AND RAISE(IGNORE)"),
+        ("", "SELECT 1 WHERE new.a <> 2 OR RAISE(IGNORE)"),
+        ("", "SELECT 1 WHERE NOT (new.a <> 2 OR RAISE(IGNORE))"),
+        (
+            "",
+            "SELECT CASE WHEN new.a = 2 AND RAISE(IGNORE) THEN 1 END",
+        ),
+        ("", "SELECT iif(new.a = 2, RAISE(IGNORE), 0)"),
+        ("", "SELECT coalesce(NULLIF(new.a, 2), RAISE(IGNORE))"),
+        ("", "SELECT ifnull(NULLIF(new.a, 2), RAISE(IGNORE))"),
+        ("", "SELECT (SELECT RAISE(IGNORE)) WHERE new.a = 2"),
+        (
+            "",
+            "SELECT 1 FROM t WHERE t.a = 7 AND new.a = 2 AND RAISE(IGNORE)",
+        ),
+        (
+            "",
+            "SELECT 1 WHERE EXISTS (SELECT RAISE(IGNORE)) AND new.a = 2 AND RAISE(IGNORE)",
+        ),
+        ("WHEN new.a = 2 AND RAISE(IGNORE)", "SELECT 1"),
+    ] {
+        let mut db = database(&format!(
+            "CREATE TABLE t(a); CREATE TRIGGER g BEFORE INSERT ON t {when} BEGIN {body}; END;"
+        ));
+        db.query("INSERT INTO t VALUES (1), (2), (3)").unwrap();
+        assert_eq!(column_a(&mut db), "1,3", "{when} {body}");
+    }
+}
+
+#[test]
+fn conditions_stop_as_in_sqlite() {
+    // `abs` of the least integer is an error: it shows which operands run.
+    let error = "abs(-9223372036854775808)";
+    let mut db = database("CREATE TABLE t(a); INSERT INTO t VALUES (1), (2), (3);");
+    let count =
+        |db: &mut Database, sql: &str| db.query(sql).map(|result| result.rows[0][0].clone());
+    for (sql, want) in [
+        (format!("SELECT count(*) WHERE 0 AND {error}"), 0),
+        (format!("SELECT count(*) WHERE 1 OR {error}"), 1),
+        (format!("SELECT count(*) WHERE NOT (1 OR {error})"), 0),
+        (format!("SELECT count(*) WHERE NOT (0 AND {error})"), 1),
+        (format!("SELECT count(*) WHERE NULL AND {error}"), 0),
+        (
+            format!("SELECT CASE WHEN 0 AND {error} THEN 1 ELSE 2 END"),
+            2,
+        ),
+        (format!("SELECT coalesce(NULL, 1, {error})"), 1),
+        (format!("SELECT ifnull(1, {error})"), 1),
+        (format!("SELECT iif(1, 2, {error})"), 2),
+        (format!("SELECT iif(0, {error}, 3)"), 3),
+        ("SELECT coalesce(NULL, NULL) IS NULL".to_string(), 1),
+        ("SELECT iif(0, 1, NULL, 2) IS NULL".to_string(), 1),
+        (
+            "SELECT count(*) FROM t WHERE a > 1 AND a < 3".to_string(),
+            1,
+        ),
+        ("SELECT count(*) FROM t WHERE a > 1 AND 0".to_string(), 0),
+    ] {
+        assert_eq!(count(&mut db, &sql), Ok(Value::Integer(want)), "{sql}");
+    }
+    // A term that reads no column runs once before the rows, also when
+    // no row is read, as in SQLite.
+    for sql in [
+        format!("SELECT count(*) WHERE NOT (NULL AND {error})"),
+        format!("SELECT count(*) FROM t WHERE a = 9 AND {error}"),
+        format!("SELECT count(*) FROM t AS x JOIN t AS y ON {error}"),
+        format!("DELETE FROM t WHERE a = 9 AND {error}"),
+    ] {
+        let got = db.query(&sql).unwrap_err().to_string();
+        assert_eq!(got, "integer overflow", "{sql}");
+    }
+    db.query(&format!("DELETE FROM t WHERE 0 AND {error}"))
+        .unwrap();
+    assert_eq!(column_a(&mut db), "1,2,3");
+}

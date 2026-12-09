@@ -11,6 +11,7 @@
 use super::expr::{has_column, outer_column, Outer};
 use super::select::{alias_expr, run_select_typed, QueryResult};
 use super::table::Table;
+use super::trigger::take_raised;
 use super::with::Context;
 use crate::error::{Error, Result};
 use crate::sql::{Affinity, Expr, ResultColumn, Select, SubqueryTest};
@@ -122,7 +123,22 @@ impl Resolver<'_> {
             used: &used,
             parent: self.outer,
         };
-        let (result, types) = run_select_typed(self.pager, inner, self.cx, Some(&frame))?;
+        let (result, types) = match run_select_typed(self.pager, inner, self.cx, Some(&frame)) {
+            // A `RAISE` in the subquery: SQLite runs a subquery only when
+            // its value is needed, so it runs again for each row that needs
+            // it.
+            Err(_) if take_raised().is_some() => {
+                let columns = vec![String::new(); inner.columns.len()];
+                let rows = Vec::new();
+                let result = QueryResult { columns, rows };
+                return Ok(Probe {
+                    result,
+                    affinity: None,
+                    correlated: true,
+                });
+            }
+            outcome => outcome?,
+        };
         Ok(Probe {
             affinity: types.first().and_then(|column| column.affinity),
             result,
@@ -176,6 +192,7 @@ impl Resolver<'_> {
                 self.scalar(inner, probe)
             }
             Expr::Exists(inner) => {
+                let inner = &exists_select(inner);
                 let probe = self.probe(inner)?;
                 match probe.correlated {
                     true => Expr::Inner {
@@ -341,6 +358,81 @@ struct Probe {
     affinity: Option<Affinity>,
     /// Whether the subquery read a column of the row of the query.
     correlated: bool,
+}
+
+/// The `SELECT` of `EXISTS`: only whether it gives a row counts, so, as in
+/// SQLite, a `RAISE` in its result columns does not run. When a result
+/// column has a `RAISE`, the columns become `1`. A query with `DISTINCT`, an
+/// aggregate or `GROUP BY` stays as it is: its rows depend on its columns.
+fn exists_select(select: &Select) -> Box<Select> {
+    let has = |is: fn(&Expr) -> bool| {
+        move |column: &ResultColumn| match column {
+            ResultColumn::Expr { expr, .. } => any_node(expr, is),
+            _ => false,
+        }
+    };
+    let aggregate = |expr: &Expr| matches!(expr, Expr::Aggregate { .. });
+    let raise = |expr: &Expr| matches!(expr, Expr::Raise { .. });
+    let keep = select.distinct
+        || !select.group_by.is_empty()
+        || select.having.is_some()
+        || select.columns.iter().any(has(aggregate))
+        || !select.columns.iter().any(has(raise));
+    if keep {
+        return Box::new(select.clone());
+    }
+    let one = ResultColumn::Expr {
+        expr: Expr::Literal(Value::Integer(1)),
+        alias: None,
+        text: "1".to_string(),
+    };
+    Box::new(Select {
+        columns: vec![one],
+        order_by: Vec::new(),
+        ..select.clone()
+    })
+}
+
+/// Whether `expr` or a part of it (not a part of a subquery) is `is`.
+fn any_node(expr: &Expr, is: fn(&Expr) -> bool) -> bool {
+    if is(expr) {
+        return true;
+    }
+    let one = |expr: &Expr| any_node(expr, is);
+    let boxed = |expr: &Option<Box<Expr>>| expr.as_deref().is_some_and(one);
+    match expr {
+        Expr::Literal(_)
+        | Expr::Column { .. }
+        | Expr::Subquery(_)
+        | Expr::Exists(_)
+        | Expr::Outer { .. }
+        | Expr::Inner { .. } => false,
+        Expr::Not(inner) | Expr::Negate(inner) | Expr::BitNot(inner) => one(inner),
+        Expr::Cast { value, .. } | Expr::InSelect { value, .. } => one(value),
+        Expr::Compare(_, left, right)
+        | Expr::And(left, right)
+        | Expr::Or(left, right)
+        | Expr::Binary(_, left, right) => one(left) || one(right),
+        Expr::Pattern {
+            value,
+            pattern,
+            escape,
+            ..
+        } => one(value) || one(pattern) || boxed(escape),
+        Expr::InList { value, list, .. } => one(value) || list.iter().any(one),
+        Expr::Case {
+            base,
+            branches,
+            otherwise,
+        } => {
+            boxed(base)
+                || branches.iter().any(|(when, then)| one(when) || one(then))
+                || boxed(otherwise)
+        }
+        Expr::Function { args, .. } => args.iter().any(one),
+        Expr::Aggregate { arg, separator, .. } => boxed(arg) || boxed(separator),
+        Expr::Raise { message, .. } => boxed(message),
+    }
 }
 
 /// A subquery as a value, or in `IN`, gives one column.
@@ -580,5 +672,105 @@ mod tests {
         let mut db = database("CREATE TABLE t(a); INSERT INTO t VALUES (5);");
         let rows = db.query("SELECT a + 1 FROM t").unwrap().rows;
         assert_eq!(rows, vec![vec![Value::Integer(6)]]);
+    }
+
+    /// The first body statement of the trigger `sql`, when that statement is
+    /// a `SELECT`; else `None`.
+    fn first_select(sql: &str) -> Option<crate::sql::Select> {
+        use crate::sql::{parse, Statement};
+        if let Statement::CreateTrigger(mut create) = parse(sql).unwrap().remove(0) {
+            if let Statement::Select(select) = create.body.remove(0) {
+                return Some(select);
+            }
+        }
+        None
+    }
+
+    /// The `SELECT` of the body of a trigger with the body `body`.
+    fn body_select(body: &str) -> crate::sql::Select {
+        let sql = format!("CREATE TRIGGER g BEFORE INSERT ON t BEGIN {body}; END");
+        first_select(&sql).unwrap()
+    }
+
+    #[test]
+    fn the_helpers_give_nothing_for_another_statement() {
+        assert!(first_select("SELECT 1").is_none());
+        assert!(
+            first_select("CREATE TRIGGER g BEFORE INSERT ON t BEGIN DELETE FROM t; END").is_none()
+        );
+        assert!(exprs(&body_select("SELECT * FROM t")).is_empty());
+    }
+
+    /// The expressions of the result columns of `select`.
+    fn exprs(select: &crate::sql::Select) -> Vec<crate::sql::Expr> {
+        use crate::sql::ResultColumn;
+        let expr = |column: &ResultColumn| match column {
+            ResultColumn::Expr { expr, .. } => Some(expr.clone()),
+            _ => None,
+        };
+        select.columns.iter().filter_map(expr).collect()
+    }
+
+    #[test]
+    fn any_node_finds_a_raise_in_each_kind_of_expression() {
+        use super::any_node;
+        use crate::sql::{Expr, Select, SubqueryTest};
+        let raise = |expr: &Expr| matches!(expr, Expr::Raise { .. });
+        let found = body_select(
+            "SELECT NOT RAISE(IGNORE), -RAISE(IGNORE), ~RAISE(IGNORE), \
+             CAST(RAISE(IGNORE) AS INT), RAISE(IGNORE) IN (SELECT 1), 1 = RAISE(IGNORE), \
+             0 AND RAISE(IGNORE), 0 OR RAISE(IGNORE), 1 + RAISE(IGNORE), \
+             'a' LIKE 'b' ESCAPE RAISE(IGNORE), 1 IN (2, RAISE(IGNORE)), \
+             CASE RAISE(IGNORE) WHEN 1 THEN 2 END, CASE WHEN 1 THEN RAISE(IGNORE) END, \
+             CASE WHEN 1 THEN 2 ELSE RAISE(IGNORE) END, abs(RAISE(IGNORE)), \
+             count(RAISE(IGNORE)), group_concat(1, RAISE(IGNORE)), RAISE(IGNORE)",
+        );
+        for expr in exprs(&found) {
+            assert!(any_node(&expr, raise), "{expr:?}");
+        }
+        let not_found = body_select(
+            "SELECT (SELECT RAISE(IGNORE)), EXISTS (SELECT RAISE(IGNORE)), a, 1, \
+             'a' LIKE 'b', CASE WHEN 1 THEN 2 END, count(*), group_concat(a) FROM t",
+        );
+        let mut exprs = exprs(&not_found);
+        exprs.push(Expr::Outer {
+            value: Value::Null,
+            affinity: crate::sql::Affinity::Blob,
+            name: None,
+        });
+        exprs.push(Expr::Inner {
+            test: SubqueryTest::Exists,
+            affinity: None,
+            select: Box::new(Select::default()),
+        });
+        for expr in exprs {
+            assert!(!any_node(&expr, raise), "{expr:?}");
+        }
+        let aggregate = |expr: &Expr| matches!(expr, Expr::Aggregate { .. });
+        let message = body_select("SELECT RAISE(ABORT, count(*))");
+        assert!(any_node(&super::tests::exprs(&message)[0], aggregate));
+    }
+
+    #[test]
+    fn the_columns_of_exists_become_1_only_for_a_raise() {
+        use super::exists_select;
+        for body in [
+            "SELECT DISTINCT RAISE(IGNORE)",
+            "SELECT RAISE(IGNORE) FROM t GROUP BY a",
+            "SELECT RAISE(IGNORE) FROM t HAVING 1",
+            "SELECT count(*), RAISE(IGNORE) FROM t",
+            "SELECT * FROM t",
+        ] {
+            let select = body_select(body);
+            assert_eq!(*exists_select(&select), select, "{body}");
+        }
+        let select = body_select("SELECT *, RAISE(IGNORE) FROM t ORDER BY a LIMIT 2");
+        let changed = exists_select(&select);
+        assert_eq!(
+            exprs(&changed),
+            vec![crate::sql::Expr::Literal(Value::Integer(1))]
+        );
+        assert!(changed.order_by.is_empty());
+        assert_eq!((changed.limit, changed.from), (select.limit, select.from));
     }
 }

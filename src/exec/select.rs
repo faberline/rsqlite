@@ -3,7 +3,8 @@
 //! then a grouping, a sort and a limit.
 
 use super::aggregate::Accumulator;
-use super::compare::{compare_values, truth};
+use super::compare::compare_values;
+use super::condition::{holds, Filter};
 use super::expr::{
     bind, bind_with, column_name, eval, AggregateSpec, Bound, Outer, Row, RunInner, Test,
 };
@@ -395,7 +396,7 @@ impl Combined<'_> {
     fn matches(&self, index: usize) -> Result<bool> {
         match &self.links[index].on {
             None => Ok(true),
-            Some(on) => Ok(truth(&eval(on, &self.row())?) == Some(true)),
+            Some(on) => holds(on, &self.row()),
         }
     }
 
@@ -552,8 +553,7 @@ impl Group {
             inner,
         };
         if let Some(having) = having {
-            let condition = eval(&substitute(having, &results, has_row), &row)?;
-            if truth(&condition) != Some(true) {
+            if !holds(&substitute(having, &results, has_row), &row)? {
                 return Ok(None);
             }
         }
@@ -761,7 +761,11 @@ fn select_body(
     // As in SQLite, an `ON` cannot name a source to its right when the join
     // is an outer join, or when a right join is in the `FROM`.
     let mut links = Vec::new();
-    let mut conditions = Vec::new();
+    // The `ON` of an inner join that names a source to its right, and the
+    // terms of the other `ON` of an inner join that read nothing of the
+    // rows. They join the filter after the `WHERE`, in the order of the
+    // joins, as in SQLite.
+    let mut on_terms = Vec::new();
     if let Some(from) = &select.from {
         links.push(Link::inner(None));
         let right = |kind| matches!(kind, JoinKind::Right | JoinKind::Full);
@@ -778,13 +782,18 @@ fn select_body(
             let on = bind(expr, tables)?;
             let left_of = bind(expr, &tables[..index + 2]);
             let link = match left_of {
+                Ok(bound) if join.kind == JoinKind::Inner && !has_right => {
+                    let filter = Filter::new([bound]);
+                    on_terms.extend(filter.constant);
+                    Link::inner(filter.each_row)
+                }
                 Ok(bound) => Link {
                     on: Some(bound),
                     keep_left: matches!(join.kind, JoinKind::Left | JoinKind::Full),
                     keep_right: right(join.kind),
                 },
                 Err(_) if join.kind == JoinKind::Inner && !has_right => {
-                    conditions.push(on);
+                    on_terms.push(on);
                     Link::inner(None)
                 }
                 Err(_) => {
@@ -797,12 +806,16 @@ fn select_body(
     }
     // `WHERE` and the `ON` of an inner join that names a source to its
     // right: all of them must hold.
-    if let Some(expr) = &select.where_clause {
-        conditions.push(bind(expr, tables)?);
+    let mut filter = Filter::new(
+        select
+            .where_clause
+            .as_ref()
+            .map(|expr| bind(expr, tables))
+            .transpose()?,
+    );
+    for term in on_terms {
+        filter.add(term);
     }
-    let filter = conditions
-        .into_iter()
-        .reduce(|left, right| Bound::And(Box::new(left), Box::new(right)));
     let mut keys = Vec::new();
     for (position, term) in select.order_by.iter().enumerate() {
         keys.push(sort_key(
@@ -841,6 +854,8 @@ fn select_body(
         return Err(Error::Sql(message.into()));
     }
 
+    // The terms that read nothing of the rows run once, before the rows.
+    let passes = filter.constant_holds()?;
     // One table with no join: an equality on an indexed column reads only its rows.
     let sources: Vec<Rows> = match tables {
         [table] => match view_sources[0].take() {
@@ -885,12 +900,7 @@ fn select_body(
     let mut kept: Vec<(Vec<Value>, Vec<Value>)> = Vec::new();
     let mut groups: Vec<(Vec<Value>, Group)> = Vec::new();
     let mut keep = |row: &Row| -> Result<()> {
-        if filter
-            .as_ref()
-            .map(|f| eval(f, row))
-            .transpose()?
-            .is_some_and(|v| truth(&v) != Some(true))
-        {
+        if !passes || !filter.row_holds(row)? {
             return Ok(());
         }
         if grouped {

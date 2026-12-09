@@ -302,3 +302,402 @@ fn a_table_with_raise_is_writable() {
     assert!(error.contains("kept"), "{error}");
     twins.compare(&["t"]);
 }
+
+/// Each case is the setup (run by the reference program on the two files),
+/// a statement that the two programs run, and the tables to compare after
+/// it. The statement fails in the two programs or in neither. The cases
+/// show which operands of `AND`, `OR`, `NOT`, `CASE`, `iif`, `coalesce` and
+/// `ifnull` run, and that a term without a column of the rows runs once
+/// before the rows, as in sqlite3 3.54.1.
+fn same_effect(tag: &str, cases: &[(&str, &str, &[&str])]) {
+    for (index, (setup, sql, tables)) in cases.iter().enumerate() {
+        let twins = Twins::new(&format!("raise-{tag}-{index}"), setup);
+        twins.step(sql);
+        twins.compare(tables);
+    }
+}
+
+#[test]
+fn conditions_in_a_body() {
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            r#"CREATE TABLE p(id); INSERT INTO p VALUES(1); CREATE TABLE c(pid); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT coalesce((SELECT id FROM p WHERE id=new.pid), RAISE(ABORT,'no parent')); END;"#,
+            r#"INSERT INTO c VALUES(1)"#,
+            &["p", "c"],
+        ),
+        (
+            r#"CREATE TABLE p(id); INSERT INTO p VALUES(1); CREATE TABLE c(pid); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT coalesce((SELECT id FROM p WHERE id=new.pid), RAISE(ABORT,'no parent')); END;"#,
+            r#"INSERT INTO c VALUES(2)"#,
+            &["p", "c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT ifnull(new.x, RAISE(ABORT,'n')); END;"#,
+            r#"INSERT INTO c VALUES(1)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT iif(new.x > 0, 1, RAISE(ABORT,'neg')); END;"#,
+            r#"INSERT INTO c VALUES(1)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(a); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE new.a=2 AND RAISE(IGNORE); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE new.x > 0 OR RAISE(ABORT,'o'); END;"#,
+            r#"INSERT INTO c VALUES(1)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(a); INSERT INTO c VALUES(1),(2); CREATE TRIGGER g BEFORE DELETE ON c BEGIN SELECT (SELECT RAISE(IGNORE)) WHERE old.a=1; END;"#,
+            r#"DELETE FROM c"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT new.x < 0 AND RAISE(ABORT,'a'); END;"#,
+            r#"INSERT INTO c VALUES(1)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c WHEN new.x=2 AND RAISE(IGNORE) BEGIN SELECT 1; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c WHEN new.x<>2 OR RAISE(IGNORE) BEGIN SELECT 1; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT CASE WHEN new.x=2 AND RAISE(IGNORE) THEN 1 END; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT iif(new.x=2 AND RAISE(IGNORE), 1, 0); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE NOT (new.x<>2 OR RAISE(IGNORE)); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE NULL AND RAISE(IGNORE); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE (new.x=2 OR NULL) AND RAISE(IGNORE); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE NOT (NULL AND RAISE(IGNORE)); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT coalesce(NULL, new.x, RAISE(ABORT,'c')); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT iif(new.x=2, RAISE(IGNORE), 0); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT nullif(new.x, RAISE(ABORT,'n')); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 FROM (SELECT 1) a JOIN (SELECT 2) b ON new.x=2 AND RAISE(IGNORE); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE log(v); CREATE TRIGGER g BEFORE INSERT ON c BEGIN UPDATE log SET v=1 WHERE new.x=2 AND RAISE(IGNORE); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "log"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE log(v); CREATE TRIGGER g BEFORE INSERT ON c BEGIN DELETE FROM log WHERE new.x=2 AND RAISE(IGNORE); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "log"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 FROM e WHERE e.v=1 AND RAISE(IGNORE); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 FROM e WHERE RAISE(IGNORE) AND new.x=2; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 FROM e WHERE (new.x=2 AND RAISE(IGNORE)) OR e.v; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES(5); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 FROM e WHERE e.v=1 AND new.x=2 AND RAISE(IGNORE); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); CREATE TABLE f(w); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 FROM e JOIN f ON new.x=2 AND RAISE(IGNORE); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e", "f"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); CREATE TABLE f(w); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 FROM e LEFT JOIN f ON new.x=2 AND RAISE(IGNORE); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e", "f"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES(1); CREATE TABLE f(w); INSERT INTO f VALUES(1); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 FROM e LEFT JOIN f ON new.x=2 AND RAISE(IGNORE); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e", "f"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES(1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 FROM e WHERE e.v = (SELECT RAISE(IGNORE) WHERE new.x=2); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES(1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT (SELECT RAISE(ABORT, 'm' || e.v) FROM e AS i WHERE i.v = e.v + 5) FROM e WHERE 0; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES(1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT (SELECT RAISE(ABORT, 'm' || e.v)) FROM e WHERE e.v = new.x; END;"#,
+            r#"INSERT INTO c VALUES(3),(2)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES(1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 FROM e WHERE EXISTS (SELECT RAISE(IGNORE) WHERE new.x=2) OR 1; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES(1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE new.x IN (SELECT RAISE(IGNORE) WHERE new.x=2); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT (SELECT 1, RAISE(IGNORE)); END;"#,
+            r#"INSERT INTO c VALUES(1)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c WHEN count(*) BEGIN SELECT 1; END;"#,
+            r#"INSERT INTO c VALUES(1)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c WHEN (SELECT RAISE(IGNORE) WHERE new.x = 2) IS NULL BEGIN SELECT 1; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES(1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT count(*) FROM e GROUP BY v HAVING v=new.x AND RAISE(IGNORE); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES(1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT CASE WHEN e.v=new.x THEN RAISE(IGNORE) END FROM e; END;"#,
+            r#"INSERT INTO c VALUES(1),(5),(3)"#,
+            &["c", "e"],
+        ),
+    ];
+    same_effect("c1", cases);
+}
+
+#[test]
+fn more_conditions_in_a_body() {
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES(1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 FROM e WHERE EXISTS (SELECT RAISE(IGNORE) WHERE new.x=2); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TABLE e(v); INSERT INTO e VALUES(1),(2); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 FROM e WHERE e.v OR RAISE(IGNORE); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c", "e"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT EXISTS (SELECT RAISE(IGNORE) WHERE new.x=2); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT EXISTS (SELECT RAISE(IGNORE)); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+    ];
+    same_effect("c2", cases);
+}
+
+#[test]
+fn subqueries_exists_and_folding() {
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT RAISE(IGNORE) AND new.x=5; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE RAISE(IGNORE) OR new.x; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE RAISE(IGNORE) AND 1; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE RAISE(IGNORE) AND 'a'; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE RAISE(IGNORE) AND (1-1); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE RAISE(IGNORE) AND false; END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+        (
+            r#"CREATE TABLE c(x); CREATE TRIGGER g BEFORE INSERT ON c BEGIN SELECT 1 WHERE 1 OR RAISE(IGNORE); END;"#,
+            r#"INSERT INTO c VALUES(1),(2),(3)"#,
+            &["c"],
+        ),
+    ];
+    same_effect("c3", cases);
+}
+
+#[test]
+fn terms_without_a_column_run_before_the_rows() {
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            r#"CREATE TABLE e(v); CREATE TABLE r(n);"#,
+            r#"INSERT INTO r SELECT count(*) FROM e WHERE e.v=1 AND abs(-9223372036854775808)"#,
+            &["e", "r"],
+        ),
+        (
+            r#"CREATE TABLE e(v); INSERT INTO e VALUES(2); CREATE TABLE r(n);"#,
+            r#"INSERT INTO r SELECT count(*) FROM e WHERE e.v=1 AND abs(-9223372036854775808)"#,
+            &["e", "r"],
+        ),
+        (
+            r#"CREATE TABLE e(v); CREATE TABLE f(w); CREATE TABLE r(n);"#,
+            r#"INSERT INTO r SELECT count(*) FROM e JOIN f ON abs(-9223372036854775808) WHERE zeroblob(1000000000000)"#,
+            &["e", "f", "r"],
+        ),
+        (
+            r#"CREATE TABLE e(v); CREATE TABLE f(w); CREATE TABLE r(n);"#,
+            r#"INSERT INTO r SELECT count(*) FROM e JOIN f ON f.w AND abs(-9223372036854775808)"#,
+            &["e", "f", "r"],
+        ),
+        (
+            r#"CREATE TABLE e(v); CREATE TABLE f(w); CREATE TABLE r(n);"#,
+            r#"INSERT INTO r SELECT count(*) FROM e LEFT JOIN f ON abs(-9223372036854775808)"#,
+            &["e", "f", "r"],
+        ),
+        (
+            r#"CREATE TABLE e(v); INSERT INTO e VALUES(1); CREATE TABLE f(w); CREATE TABLE r(n);"#,
+            r#"INSERT INTO r SELECT count(*) FROM e LEFT JOIN f ON abs(-9223372036854775808)"#,
+            &["e", "f", "r"],
+        ),
+        (
+            r#"CREATE TABLE e(v);"#,
+            r#"DELETE FROM e WHERE v=1 AND abs(-9223372036854775808)"#,
+            &["e"],
+        ),
+        (
+            r#"CREATE TABLE e(v);"#,
+            r#"UPDATE e SET v=2 WHERE v=1 AND abs(-9223372036854775808)"#,
+            &["e"],
+        ),
+        (
+            r#"CREATE TABLE e(v); INSERT INTO e VALUES(1),(2); CREATE TABLE r(n);"#,
+            r#"INSERT INTO r SELECT count(*) FROM e WHERE 0"#,
+            &["e", "r"],
+        ),
+        (
+            r#"CREATE TABLE e(v); INSERT INTO e VALUES(1),(2); CREATE TABLE r(n);"#,
+            r#"INSERT INTO r SELECT v FROM e WHERE v IN (SELECT v FROM e AS i WHERE e.v = 2 AND 1)"#,
+            &["e", "r"],
+        ),
+        (
+            r#"CREATE TABLE e(v); INSERT INTO e VALUES(1),(2); CREATE TABLE r(n);"#,
+            r#"INSERT INTO r SELECT (SELECT count(*) FROM e AS i WHERE o.v = 2) FROM e AS o"#,
+            &["e", "r"],
+        ),
+        (
+            r#"CREATE TABLE e(v); INSERT INTO e VALUES(1),(2); CREATE TABLE r(n);"#,
+            r#"INSERT INTO r SELECT v FROM e WHERE EXISTS (SELECT nosuch FROM e)"#,
+            &["e", "r"],
+        ),
+        (
+            r#"CREATE TABLE e(v PRIMARY KEY); INSERT INTO e VALUES(1),(2); CREATE TABLE r(n);"#,
+            r#"INSERT INTO r SELECT v FROM e WHERE v=1 AND abs(-9223372036854775808)"#,
+            &["e", "r"],
+        ),
+    ];
+    same_effect("c4", cases);
+}
+
+#[test]
+fn coalesce_join_and_the_message() {
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            r#"CREATE TABLE t(a); CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT coalesce(NULLIF(new.a, 2), RAISE(IGNORE)); END;"#,
+            r#"INSERT INTO t VALUES (1), (2), (3)"#,
+            &["t"],
+        ),
+        (
+            r#"CREATE TABLE t(a); CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT ifnull(NULLIF(new.a, 2), RAISE(IGNORE)); END;"#,
+            r#"INSERT INTO t VALUES (1), (2), (3)"#,
+            &["t"],
+        ),
+        (
+            r#"CREATE TABLE t(a); CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT 1 FROM t WHERE t.a = 7 AND new.a = 2 AND RAISE(IGNORE); END;"#,
+            r#"INSERT INTO t VALUES (1), (2), (3)"#,
+            &["t"],
+        ),
+        (
+            r#"CREATE TABLE t(a); CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT 1 WHERE EXISTS (SELECT RAISE(IGNORE)) AND new.a = 2 AND RAISE(IGNORE); END;"#,
+            r#"INSERT INTO t VALUES (1), (2), (3)"#,
+            &["t"],
+        ),
+        (
+            r#"CREATE TABLE t(a); CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT RAISE(FAIL, x'4142') WHERE new.a = 2; END;"#,
+            r#"INSERT INTO t VALUES (1), (2), (3)"#,
+            &["t"],
+        ),
+        (
+            r#"CREATE TABLE t(a); CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT RAISE(ABORT, 'n' || count(*)) FROM t; END;"#,
+            r#"INSERT INTO t VALUES (1), (2), (3)"#,
+            &["t"],
+        ),
+        (
+            r#"CREATE TABLE t(a); CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT RAISE(ABORT, 'n' || count(*)) FROM t GROUP BY 1; END;"#,
+            r#"INSERT INTO t VALUES (1), (2), (3)"#,
+            &["t"],
+        ),
+    ];
+    same_effect("c5", cases);
+}

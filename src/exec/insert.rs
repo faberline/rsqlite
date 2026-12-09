@@ -2,6 +2,7 @@
 
 use super::change::replace_row;
 use super::compare::{apply_affinity, truth};
+use super::condition::holds;
 use super::expr::Bound;
 use super::expr::{bind, eval, Row, ROWID_NAMES};
 use super::index::unique_failed;
@@ -526,7 +527,7 @@ fn update_row(
         inner: None,
     };
     if let Some(filter) = where_clause {
-        if truth(&eval(filter, &row)?) != Some(true) {
+        if !holds(filter, &row)? {
             return Ok(Written::Skipped);
         }
     }

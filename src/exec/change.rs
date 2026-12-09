@@ -1,7 +1,8 @@
 //! `DELETE` and `UPDATE`: a full scan of one table, then a change to each
 //! row that the `WHERE` keeps.
 
-use super::compare::{apply_affinity, truth};
+use super::compare::apply_affinity;
+use super::condition::Filter;
 use super::expr::{bind, eval, Row, ROWID_NAMES};
 use super::insert::{
     action_for, check_constraints, conflicts, fail, resolve_conflicts, stored_row,
@@ -26,10 +27,16 @@ fn matching(
     table: &Table,
     filter: &Option<Expr>,
 ) -> Result<Vec<(i64, Vec<Value>)>> {
-    let filter = match filter {
-        Some(expr) => Some(bind(expr, std::slice::from_ref(table))?),
-        None => None,
-    };
+    let filter = Filter::new(
+        filter
+            .as_ref()
+            .map(|expr| bind(expr, std::slice::from_ref(table)))
+            .transpose()?,
+    );
+    // The terms that read nothing of the rows run once, before the rows.
+    if !filter.constant_holds()? {
+        return Ok(Vec::new());
+    }
     let encoding = pager.header().text_encoding;
     let mut cursor = TableCursor::new(table.root_page);
     let mut rows = Vec::new();
@@ -40,11 +47,7 @@ fn matching(
             values: &values,
             inner: None,
         };
-        let keep = match &filter {
-            Some(f) => truth(&eval(f, &row)?) == Some(true),
-            None => true,
-        };
-        if keep {
+        if filter.row_holds(&row)? {
             rows.push((rowid, values));
         }
     }
