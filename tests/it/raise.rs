@@ -949,6 +949,9 @@ fn the_order_by_of_a_from_subquery_that_sqlite_keeps() {
         body(&format!(
             "INSERT INTO e SELECT * FROM (SELECT v FROM e ORDER BY {SKIP_2})"
         )),
+        body(&format!(
+            "SELECT 1 UNION ALL SELECT count(*) FROM (SELECT v FROM e ORDER BY {SKIP_2})"
+        )),
     ];
     let cases: Vec<(&str, &str, &[&str])> = setups
         .iter()
@@ -976,6 +979,16 @@ fn a_raise_in_the_order_by_of_a_flattened_from_subquery_is_refused() {
             .to_string(),
         format!("SELECT * FROM e AS f, (SELECT v FROM e ORDER BY {SKIP_2})"),
         format!("SELECT * FROM (SELECT * FROM (SELECT v FROM e ORDER BY {SKIP_2}))"),
+        // SQLite drops the whole term, also a subquery in it.
+        format!("SELECT * FROM (SELECT v FROM e ORDER BY (SELECT {SKIP_2}))"),
+        format!(
+            "SELECT 1 WHERE EXISTS (SELECT * FROM (SELECT v FROM e ORDER BY (SELECT {SKIP_2})))"
+        ),
+        format!("SELECT * FROM (SELECT v FROM e ORDER BY 1 IN (SELECT {SKIP_2}))"),
+        // Nobody reads the rows of a compound `SELECT` either.
+        format!("SELECT 1 UNION ALL SELECT * FROM (SELECT v FROM e ORDER BY {SKIP_2})"),
+        format!("SELECT 0 UNION SELECT * FROM (SELECT v FROM e ORDER BY {SKIP_2})"),
+        format!("SELECT * FROM (SELECT v FROM e ORDER BY {SKIP_2}) EXCEPT SELECT 5"),
     ];
     let sql = "INSERT INTO c VALUES(1),(2),(3)";
     let want = "unsupported: RAISE in the ORDER BY of a subquery in FROM whose rows nobody reads";

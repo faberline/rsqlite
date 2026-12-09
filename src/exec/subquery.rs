@@ -14,7 +14,7 @@ use super::table::Table;
 use super::trigger::take_raised;
 use super::with::Context;
 use crate::error::{Error, Result};
-use crate::sql::{Affinity, Expr, ResultColumn, Select, SubqueryTest};
+use crate::sql::{Affinity, Expr, Query, ResultColumn, Select, SubqueryTest};
 use crate::storage::Pager;
 use crate::value::Value;
 use std::cell::Cell;
@@ -400,22 +400,69 @@ pub(super) fn refuse_unread_raise(select: &Select) -> Result<()> {
         return Ok(());
     };
     let tables = std::iter::once(&from.first).chain(from.joins.iter().map(|join| &join.table));
-    let raise = |expr: &Expr| matches!(expr, Expr::Raise { .. });
     for inner in tables.filter_map(|table| table.subquery.as_deref()) {
         if inner.distinct || inner.offset != 0 || grouped(inner) {
             continue;
         }
-        if inner
-            .order_by
-            .iter()
-            .any(|term| any_node(&term.expr, &raise))
-        {
+        // SQLite drops the whole term, so a `RAISE` in a subquery of the
+        // term never runs either.
+        if inner.order_by.iter().any(|term| raises(&term.expr)) {
             let what = "RAISE in the ORDER BY of a subquery in FROM whose rows nobody reads";
             return Err(Error::Unsupported(what.to_string()));
         }
         refuse_unread_raise(inner)?;
     }
     Ok(())
+}
+
+/// Whether `expr` has a `RAISE`, also inside a subquery of it.
+fn raises(expr: &Expr) -> bool {
+    any_node(expr, &|expr| match expr {
+        Expr::Raise { .. } => true,
+        Expr::Subquery(select)
+        | Expr::Exists(select)
+        | Expr::InSelect { select, .. }
+        | Expr::Inner { select, .. } => select_raises(select),
+        _ => false,
+    })
+}
+
+/// Whether a part of `select` has a `RAISE`, also inside a subquery.
+fn select_raises(select: &Select) -> bool {
+    let columns = select.columns.iter().filter_map(|column| match column {
+        ResultColumn::Expr { expr, .. } => Some(expr),
+        ResultColumn::Star => None,
+    });
+    let joins = select.from.iter().flat_map(|from| from.joins.iter());
+    let tables = select.from.iter().flat_map(|from| {
+        std::iter::once(&from.first).chain(from.joins.iter().map(|join| &join.table))
+    });
+    let common = select.with.iter().flat_map(|with| with.tables.iter());
+    common.map(|table| &table.query).any(query_raises)
+        || tables
+            .filter_map(|table| table.subquery.as_deref())
+            .any(select_raises)
+        || columns
+            .chain(joins.filter_map(|join| join.on.as_ref()))
+            .chain(&select.where_clause)
+            .chain(&select.group_by)
+            .chain(&select.having)
+            .chain(select.order_by.iter().map(|term| &term.expr))
+            .any(raises)
+}
+
+/// Whether a part of `query` has a `RAISE`, also inside a subquery.
+fn query_raises(query: &Query) -> bool {
+    match query {
+        Query::Select(select) => select_raises(select),
+        Query::Compound(compound) => {
+            let parts = std::iter::once(&compound.first);
+            parts
+                .chain(compound.rest.iter().map(|(_, select)| select))
+                .any(select_raises)
+                || compound.order_by.iter().any(|term| raises(&term.expr))
+        }
+    }
 }
 
 /// Whether `select` has `GROUP BY`, `HAVING` or an aggregate in a result
@@ -872,6 +919,16 @@ mod tests {
             format!("SELECT DISTINCT a FROM (SELECT a FROM t {raise})"),
             "SELECT * FROM t AS u, (SELECT a FROM t ORDER BY 1 + RAISE(IGNORE))".to_string(),
             format!("SELECT * FROM (SELECT * FROM (SELECT a FROM t {raise}))"),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (SELECT RAISE(IGNORE)))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY EXISTS (SELECT 1 WHERE RAISE(IGNORE)))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY a IN (SELECT a FROM t GROUP BY RAISE(IGNORE)))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (SELECT 1 FROM t HAVING RAISE(IGNORE)))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (SELECT 1 FROM t ORDER BY RAISE(IGNORE)))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (SELECT 1 FROM t JOIN t AS u ON RAISE(IGNORE)))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (SELECT * FROM (SELECT RAISE(IGNORE))))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (WITH q AS (SELECT RAISE(IGNORE)) SELECT * FROM q))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (WITH q AS (SELECT 1 UNION SELECT RAISE(IGNORE)) SELECT * FROM q))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (WITH q AS (SELECT 1 UNION SELECT 2 ORDER BY RAISE(IGNORE)) SELECT * FROM q))".to_string(),
         ] {
             let error = refuse_unread_raise(&body_select(&body)).unwrap_err();
             let want =
@@ -887,8 +944,9 @@ mod tests {
             format!("SELECT * FROM (SELECT DISTINCT a FROM t {raise})"),
             format!("SELECT * FROM (SELECT a, count(*) FROM t GROUP BY a {raise})"),
             format!("SELECT * FROM (SELECT a FROM t {raise} LIMIT 1 OFFSET 1)"),
-            "SELECT * FROM (SELECT a FROM t ORDER BY (SELECT RAISE(IGNORE)))".to_string(),
             "SELECT * FROM t AS u, (SELECT a FROM t ORDER BY a)".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (SELECT * FROM t))".to_string(),
+            "SELECT * FROM (SELECT a FROM t ORDER BY (WITH q AS (SELECT 1 UNION SELECT 2 ORDER BY 1) SELECT * FROM q))".to_string(),
         ] {
             assert!(refuse_unread_raise(&body_select(&body)).is_ok(), "{body}");
         }

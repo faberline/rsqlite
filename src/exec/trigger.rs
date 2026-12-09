@@ -223,8 +223,13 @@ fn run_trigger(
                 super::subquery::refuse_unread_raise(&select)?;
                 run_select(pager, &select)?;
             }
+            // The same for each part of a compound `SELECT`.
             Statement::Compound(mut compound) => {
                 compound.order_by.clear();
+                super::subquery::refuse_unread_raise(&compound.first)?;
+                for (_, part) in &compound.rest {
+                    super::subquery::refuse_unread_raise(part)?;
+                }
                 run_compound(pager, &compound)?;
             }
             // The parser puts no other statement in a trigger body.

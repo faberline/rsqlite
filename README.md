@@ -436,9 +436,10 @@ These are the differences in the features that `rsqlite` has.
   false, such as `WHERE 0 AND RAISE(IGNORE)`.
 
 - **`RAISE` in the `ORDER BY` of a subquery in `FROM`.** In a `SELECT` of a
-  trigger body, and in the `SELECT` of `EXISTS`, nobody reads the rows.
-  SQLite flattens a subquery in their `FROM` and drops its `ORDER BY`, so a
-  `RAISE` there never runs. `rsqlite` does not flatten, so it refuses such a
+  trigger body, in each part of a compound `SELECT` of a trigger body, and in
+  the `SELECT` of `EXISTS`, nobody reads the rows. SQLite flattens a subquery
+  in their `FROM` and drops its `ORDER BY`, so a `RAISE` there never runs,
+  also a `RAISE` inside a subquery of an `ORDER BY` term. `rsqlite` does not flatten, so it refuses such a
   `RAISE` when the trigger runs: `unsupported: RAISE in the ORDER BY of a
   subquery in FROM whose rows nobody reads`. It runs the `ORDER BY` as SQLite
   does when the outer query has an aggregate, `GROUP BY` or `HAVING`, or when
