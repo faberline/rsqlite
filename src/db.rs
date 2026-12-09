@@ -5,9 +5,9 @@ use std::path::Path;
 use crate::error::{Error, Result};
 use crate::exec::{
     is_temp_schema_name, journal_mode_is_wal, number_to_text, read_journal_mode, run_alter_table,
-    run_compound, run_create_index, run_create_table, run_create_view, run_delete, run_drop_index,
-    run_drop_table, run_drop_view, run_insert, run_select, run_update, run_vacuum,
-    set_journal_mode, wal_checkpoint, QueryResult,
+    run_compound, run_create_index, run_create_table, run_create_trigger, run_create_view,
+    run_delete, run_drop_index, run_drop_table, run_drop_trigger, run_drop_view, run_insert,
+    run_select, run_update, run_vacuum, set_journal_mode, wal_checkpoint, QueryResult,
 };
 use crate::schema::{read_schema, ObjectKind};
 use crate::sql::{
@@ -211,6 +211,17 @@ impl Database {
                         )));
                     }
                     self.change(Target::Main, |pager| run_drop_view(pager, &drop))?
+                }
+                Statement::CreateTrigger(create) => {
+                    // A temp table comes first for a name without a schema;
+                    // rsqlite does not keep a trigger in the temp schema.
+                    if self.temp_has(&create.table, ObjectKind::Table)? {
+                        return Err(Error::Unsupported("a trigger on a temp table".into()));
+                    }
+                    self.change(Target::Main, |pager| run_create_trigger(pager, &create))?
+                }
+                Statement::DropTrigger(drop) => {
+                    self.change(Target::Main, |pager| run_drop_trigger(pager, &drop))?
                 }
                 Statement::AlterTable(alter) => {
                     let target = self.target(alter.schema, &alter.table)?;

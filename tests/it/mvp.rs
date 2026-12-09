@@ -234,7 +234,7 @@ fn each_unsupported_statement_says_so() {
         "EXPLAIN SELECT 1",
         "WITH w AS (SELECT 1) DELETE FROM plain",
         "SELECT name FROM users ORDER BY age NULLS LAST",
-        "CREATE TRIGGER g AFTER INSERT ON plain BEGIN SELECT 1; END",
+        "CREATE TEMP TRIGGER g AFTER INSERT ON plain BEGIN SELECT 1; END",
         "CREATE VIRTUAL TABLE n USING fts5(a)",
         "SELECT * FROM users NATURAL JOIN plain",
         "SELECT * FROM users JOIN plain USING (id)",
@@ -283,6 +283,8 @@ fn not_supported_list_matches_the_code() {
     assert!(!agents.contains("Not there yet"));
     let twins = Twins::new("mvp-not-supported-list", SETUP);
     let section = not_supported_section(readme);
+    assert!(twins.step("CREATE TABLE gt(a)"));
+    assert!(twins.step("CREATE TRIGGER g AFTER INSERT ON gt BEGIN SELECT 1; END"));
     let features: [(&str, &str); 19] = [
         ("WITHOUT ROWID", "CREATE TABLE n(a) WITHOUT ROWID"),
         ("STRICT", "CREATE TABLE n(a) STRICT"),
@@ -296,10 +298,7 @@ fn not_supported_list_matches_the_code() {
             "NULLS FIRST",
             "SELECT name FROM users ORDER BY age NULLS FIRST",
         ),
-        (
-            "CREATE TRIGGER",
-            "CREATE TRIGGER g AFTER INSERT ON plain BEGIN SELECT 1; END",
-        ),
+        ("A trigger does not fire", "INSERT INTO gt VALUES (1)"),
         (
             "CREATE VIRTUAL TABLE",
             "CREATE VIRTUAL TABLE n USING fts5(a)",

@@ -22,6 +22,7 @@ mod returning;
 mod select;
 mod subquery;
 mod table;
+mod trigger;
 mod vacuum;
 mod view;
 mod with;
@@ -39,6 +40,7 @@ pub(crate) use pragma::{journal_mode_is_wal, read_journal_mode, set_journal_mode
 pub(crate) use select::run_select;
 pub use select::QueryResult;
 pub(crate) use table::is_temp_schema_name;
+pub(crate) use trigger::{run_create_trigger, run_drop_trigger};
 pub(crate) use vacuum::run_vacuum;
 pub(crate) use view::{run_create_view, run_drop_view};
 
@@ -52,6 +54,8 @@ mod tests_index;
 mod tests_lookup;
 #[cfg(test)]
 mod tests_returning;
+#[cfg(test)]
+mod tests_trigger;
 #[cfg(test)]
 mod tests_view;
 #[cfg(test)]
