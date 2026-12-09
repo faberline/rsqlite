@@ -76,12 +76,18 @@ pub(crate) fn run_update(pager: &mut Pager, update: &Update) -> Result<()> {
         };
         sets.push((target, bind(expr, std::slice::from_ref(&table))?));
     }
-    for (rowid, old) in matching(pager, &table, &update.where_clause)? {
-        // An earlier row of this statement (`OR REPLACE`) may have deleted this one.
-        if update.conflict == ConflictAction::Replace && stored_row(pager, &table, rowid)?.is_none()
-        {
-            continue;
-        }
+    for (rowid, snapshot) in matching(pager, &table, &update.where_clause)? {
+        // With `OR REPLACE`, an earlier row of this statement may have deleted
+        // this rowid, or moved another row into it. Like SQLite, use the row
+        // that is there now, and skip the rowid when no row is there.
+        let old = if update.conflict == ConflictAction::Replace {
+            match stored_row(pager, &table, rowid)? {
+                Some(current) => current,
+                None => continue,
+            }
+        } else {
+            snapshot
+        };
         let row = Row {
             rowids: &[Some(rowid)],
             values: &old,
