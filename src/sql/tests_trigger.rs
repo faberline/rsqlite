@@ -41,9 +41,11 @@ BEGIN INSERT INTO log VALUES (new.a); UPDATE t SET a = 0; DELETE FROM t; SELECT 
 
 #[test]
 fn trigger_time_and_event_variants() {
-    let parsed = |sql: &str| match one(sql) {
-        Statement::CreateTrigger(create) => (create.time, create.event),
-        other => panic!("{sql}: {other:?}"),
+    let parsed = |sql: &str| {
+        let Statement::CreateTrigger(create) = one(sql) else {
+            panic!("{sql}");
+        };
+        (create.time, create.event)
     };
     assert_eq!(
         parsed("CREATE TRIGGER g INSERT ON t BEGIN SELECT 1; END"),
@@ -79,11 +81,14 @@ fn trigger_parse_errors() {
     for sql in unsupported {
         assert!(matches!(parse(sql), Err(Error::Unsupported(_))), "{sql}");
     }
-    let qualified = "CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO main.x VALUES (1); END";
-    assert!(
-        matches!(parse(qualified), Err(Error::Sql(_))),
-        "{qualified}"
-    );
+    for sql in [
+        "CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO main.x VALUES (1); END",
+        "CREATE TRIGGER g AFTER INSERT ON t BEGIN REPLACE INTO main.x VALUES (1); END",
+        "CREATE TRIGGER g AFTER INSERT ON t BEGIN UPDATE main.x SET a = 1; END",
+        "CREATE TRIGGER g AFTER INSERT ON t BEGIN DELETE FROM main.x; END",
+    ] {
+        assert!(matches!(parse(sql), Err(Error::Sql(_))), "{sql}");
+    }
 }
 
 #[test]

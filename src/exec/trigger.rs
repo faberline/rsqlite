@@ -47,7 +47,8 @@ pub(crate) fn run_create_trigger(pager: &mut Pager, create: &CreateTrigger) -> R
                 "cannot create {time} trigger on view: {table}"
             )));
         }
-        return Err(Error::Sql(format!("no such table: {table}")));
+        // The reference program names the table with its schema: `main.<name>`.
+        return Err(Error::Sql(format!("no such table: main.{table}")));
     };
     if entry
         .name

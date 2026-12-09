@@ -62,7 +62,14 @@ fn create_trigger_refuses_a_clash_and_a_missing_table() {
             &mut db,
             "CREATE TRIGGER x AFTER INSERT ON nope BEGIN SELECT 1; END"
         ),
-        "no such table: nope"
+        "no such table: main.nope"
+    );
+    assert_eq!(
+        sql_error(
+            &mut db,
+            "CREATE TRIGGER x AFTER INSERT ON v BEGIN SELECT 1; END"
+        ),
+        "cannot create AFTER trigger on view: v"
     );
     assert_eq!(
         sql_error(

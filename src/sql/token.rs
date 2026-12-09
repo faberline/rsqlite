@@ -52,10 +52,10 @@ fn trigger_body_open(tokens: &[Spanned]) -> bool {
     if !creates || !is_trigger || !tokens.iter().any(|t| is(t, "BEGIN")) {
         return false;
     }
-    let closed = match tokens {
-        [.., semi, end] => is(end, "END") && semi.token == Token::Symbol(";"),
-        _ => false,
-    };
+    let closed = matches!(
+        tokens,
+        [.., semi, end] if is(end, "END") && semi.token == Token::Symbol(";")
+    );
     !closed
 }
 
