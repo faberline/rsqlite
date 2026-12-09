@@ -511,7 +511,60 @@ impl Parser<'_> {
             let message = "RETURNING may not use \"TABLE.*\" wildcards";
             return Err(Error::Sql(message.to_string()));
         }
+        // Before the expression: the parser rejects an unknown function
+        // name such as `row_number` first.
+        if let Some(name) = self.window_call_name() {
+            return Err(Error::Sql(format!("misuse of window function {name}()")));
+        }
         self.result_column()
+    }
+
+    /// The name of the first `f(...) OVER (` in this item. The scan stops at
+    /// a `,` or `;` outside brackets, which ends the item.
+    fn window_call_name(&self) -> Option<String> {
+        let mut depth = 0usize;
+        for index in self.at..self.tokens.len() {
+            match &self.tokens[index].token {
+                Token::Symbol("(") => depth += 1,
+                Token::Symbol(")") => depth = depth.saturating_sub(1),
+                Token::Symbol("," | ";") if depth == 0 => return None,
+                Token::Word(word) if index > self.at && word.eq_ignore_ascii_case("OVER") => {
+                    let opens = self.tokens.get(index + 1).map(|t| &t.token);
+                    if opens == Some(&Token::Symbol("(")) {
+                        return self.call_name(index - 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The name of the call whose closing `)` is the token `close`: walks
+    /// back over the nested brackets to the `(` and reads the word before it.
+    fn call_name(&self, close: usize) -> Option<String> {
+        if self.tokens.get(close)?.token != Token::Symbol(")") {
+            return None;
+        }
+        let mut depth = 0usize;
+        let mut index = close;
+        loop {
+            match self.tokens.get(index)?.token {
+                Token::Symbol(")") => depth += 1,
+                Token::Symbol("(") => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            index = index.checked_sub(1)?;
+        }
+        match &self.tokens.get(index.checked_sub(1)?)?.token {
+            Token::Word(name) | Token::Quoted(name) => Some(name.clone()),
+            _ => None,
+        }
     }
 
     pub(super) fn update(&mut self) -> Result<Update> {

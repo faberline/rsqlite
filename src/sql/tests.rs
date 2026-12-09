@@ -1754,4 +1754,8 @@ fn returning_parse_errors() {
         "RETURNING may not use \"TABLE.*\" wildcards"
     );
     assert!(parse("DELETE FROM t RETURNING \"t\".*").is_err());
+    let window = parse("INSERT INTO t VALUES (1) RETURNING row_number() OVER ()").unwrap_err();
+    assert_eq!(window.to_string(), "misuse of window function row_number()");
+    let nested = parse("INSERT INTO t VALUES (1) RETURNING sum(abs(a)) OVER ()").unwrap_err();
+    assert_eq!(nested.to_string(), "misuse of window function sum()");
 }

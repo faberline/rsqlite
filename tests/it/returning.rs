@@ -146,6 +146,7 @@ fn returning_errors_match_the_reference() {
         "INSERT INTO t(a) VALUES (90) RETURNING t.*",
         "INSERT INTO t(a) VALUES (90) RETURNING count(*)",
         "INSERT INTO t(a) VALUES (90) RETURNING sum(a)",
+        "INSERT INTO t(a) VALUES (90) RETURNING row_number() OVER ()",
         "INSERT INTO t(a) VALUES (90) RETURNING nope",
     ] {
         same_error(&twins.ours, sql);
@@ -195,10 +196,17 @@ fn update_and_delete_returning_are_unsupported() {
 
 #[test]
 fn integrity_check_after_returning() {
-    let setup = "CREATE TABLE src(n TEXT); CREATE TABLE big(id INTEGER PRIMARY KEY, n TEXT); \
-        INSERT INTO src VALUES ('a'), ('b'), ('c');";
-    let twins = Twins::new("returning-integrity", setup);
+    // 100 rows of about 60 bytes, so that the rows of `big` span more than one page.
+    let rows: Vec<String> = (0..100)
+        .map(|i| format!("('row {i} {}')", "x".repeat(50)))
+        .collect();
+    let setup = format!(
+        "CREATE TABLE src(n TEXT); CREATE TABLE big(id INTEGER PRIMARY KEY, n TEXT); \
+        INSERT INTO src VALUES {};",
+        rows.join(", ")
+    );
+    let twins = Twins::new("returning-integrity", &setup);
     let sql = "INSERT INTO big(n) SELECT n FROM src RETURNING id";
-    assert_eq!(same_rows(&twins, sql).len(), 3);
+    assert_eq!(same_rows(&twins, sql).len(), 100);
     twins.compare(&["big", "src"]);
 }
