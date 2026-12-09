@@ -271,3 +271,74 @@ fn a_view_over_a_join_runs_its_trigger() {
     );
     twins.compare(&["t", "u", "log"]);
 }
+
+#[test]
+fn a_body_write_to_its_own_view_does_nothing() {
+    // The running trigger counts as a matching trigger, but it does not
+    // fire again: the nested write changes nothing and the body goes on.
+    let cases = [
+        (
+            "CREATE TRIGGER g INSTEAD OF INSERT ON v BEGIN \
+             INSERT INTO log VALUES ('i', new.a, NULL); \
+             INSERT INTO v VALUES (new.a + 1, new.b, new.d); \
+             INSERT INTO log VALUES ('after', new.a, NULL); END",
+            "INSERT INTO v VALUES (1, 2, 3)",
+        ),
+        (
+            "CREATE TRIGGER g INSTEAD OF UPDATE ON v BEGIN UPDATE v SET b = 'z'; \
+             INSERT INTO log VALUES ('u', old.a, NULL); END",
+            "UPDATE v SET b = 'q' WHERE a = 1",
+        ),
+        (
+            "CREATE TRIGGER g INSTEAD OF DELETE ON v BEGIN DELETE FROM v; \
+             INSERT INTO log VALUES ('d', old.a, NULL); END",
+            "DELETE FROM v WHERE a = 1",
+        ),
+        (
+            "CREATE TRIGGER g INSTEAD OF INSERT ON v BEGIN \
+             INSERT INTO v SELECT a, b, d FROM v; INSERT INTO log VALUES ('s', new.a, NULL); END",
+            "INSERT INTO v VALUES (1, 2, 3)",
+        ),
+    ];
+    for (index, (trigger, sql)) in cases.iter().enumerate() {
+        let twins = Twins::new(&format!("instead-self-{index}"), SETUP);
+        accept(&twins, &[trigger, sql]);
+        twins.compare(&["t", "log"]);
+    }
+
+    // The nested write still checks its statement, as in SQLite.
+    let errors = [
+        (
+            "CREATE TRIGGER g INSTEAD OF INSERT ON v BEGIN INSERT INTO v VALUES (1); END",
+            "INSERT INTO v VALUES (1, 2, 3)",
+        ),
+        (
+            "CREATE TRIGGER g INSTEAD OF INSERT ON v BEGIN INSERT INTO v(zz) VALUES (1); END",
+            "INSERT INTO v VALUES (1, 2, 3)",
+        ),
+        (
+            "CREATE TRIGGER g INSTEAD OF INSERT ON v BEGIN \
+             INSERT INTO v VALUES (1, 2, 3) ON CONFLICT DO NOTHING; END",
+            "INSERT INTO v VALUES (1, 2, 3)",
+        ),
+        (
+            "CREATE TRIGGER g INSTEAD OF UPDATE ON v BEGIN UPDATE v SET zz = 1; END",
+            "UPDATE v SET a = 1",
+        ),
+        (
+            "CREATE TRIGGER g INSTEAD OF DELETE ON v BEGIN DELETE FROM v WHERE zz; END",
+            "DELETE FROM v WHERE a = 1",
+        ),
+        // A write to the view for an event with no trigger at all.
+        (
+            "CREATE TRIGGER g INSTEAD OF INSERT ON v BEGIN UPDATE v SET a = 1; END",
+            "INSERT INTO v VALUES (1, 2, 3)",
+        ),
+    ];
+    for (index, (trigger, sql)) in errors.iter().enumerate() {
+        let twins = Twins::new(&format!("instead-self-error-{index}"), SETUP);
+        accept(&twins, &[trigger]);
+        refuse(&twins, &[sql]);
+        twins.compare(&["t", "log"]);
+    }
+}

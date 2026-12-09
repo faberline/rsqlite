@@ -144,7 +144,11 @@ pub(super) fn delete_view(
     Ok(None)
 }
 
-/// The triggers of `view` for `change`, or the error of SQLite when it has none.
+/// The triggers of `view` for `change` that fire, or the error of SQLite when
+/// the view has no matching trigger. As in SQLite, a matching trigger that
+/// runs already counts for that check, but it does not fire again: a body
+/// statement that writes its own view passes the checks of the statement and
+/// then changes nothing.
 fn instead_triggers(
     entries: &[SchemaEntry],
     view: &SchemaEntry,
@@ -153,12 +157,16 @@ fn instead_triggers(
     running: &[String],
 ) -> Result<Vec<RowTrigger>> {
     let time = TriggerTime::Instead;
-    let triggers = row_triggers(entries, &view.name, time, change, set, running)?;
-    if triggers.is_empty() {
+    let matching = row_triggers(entries, &view.name, time, change, set, &[])?;
+    if matching.is_empty() {
         let message = format!("cannot modify {} because it is a view", view.name);
         return Err(Error::Sql(message));
     }
-    Ok(triggers)
+    let running = |name: &str| running.iter().any(|r| r.eq_ignore_ascii_case(name));
+    Ok(matching
+        .into_iter()
+        .filter(|trigger| !running(&trigger.name))
+        .collect())
 }
 
 /// The view as a table, and its rows.

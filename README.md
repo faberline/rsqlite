@@ -314,7 +314,9 @@ A statement text can have more than one statement, with `;` between them.
   does not name is NULL); `UPDATE` and `DELETE` take the rows of the view that
   `WHERE` keeps, and `UPDATE` gives `NEW` the `SET` values with the affinity of
   the view column. A view has no rowid: `NEW.rowid` is an error.
-  `INSERT ... ON CONFLICT` on a view gives `cannot UPSERT a view`.
+  `INSERT ... ON CONFLICT` on a view gives `cannot UPSERT a view`. A body
+  statement that writes its own view does not fire the running trigger again:
+  it changes nothing.
 - `RAISE(IGNORE)` and `RAISE(ROLLBACK, <message>)`, `RAISE(ABORT, <message>)`
   and `RAISE(FAIL, <message>)` in the `WHEN` and the body of a trigger. The
   message is an expression, as text (NULL gives an empty message).
