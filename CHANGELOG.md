@@ -18,6 +18,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and runs both programs: when the reference program calls the changed file
   `ok`, rsqlite gives the same rows.
 
+- Property tests for the table and the index B-trees. `tests/it/property.rs`
+  runs random statements (with transactions, `VACUUM`, `UNIQUE` and several
+  page sizes) in rsqlite and in the reference program, and compares both with
+  a model; the reference program reads the file of rsqlite and checks it.
+  `src/btree/tests_property.rs` changes the B-trees in memory and checks that
+  each page is used one time. `RSQLITE_PROPERTY_CASES=<n>` runs n cases from a
+  new start seed, and `RSQLITE_PROPERTY_SEED=<seed>` runs one case again.
+
 ### Fixed
 
 - A free page count of 4294967295 in the header made the first `DROP TABLE` or

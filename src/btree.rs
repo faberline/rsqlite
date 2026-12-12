@@ -19,6 +19,8 @@ mod tests_index;
 #[cfg(test)]
 mod tests_insert;
 #[cfg(test)]
+mod tests_property;
+#[cfg(test)]
 mod tests_reference;
 
 pub use cursor::TableCursor;

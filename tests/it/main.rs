@@ -38,8 +38,10 @@ mod pragma_journal;
 mod predicate;
 #[cfg(unix)]
 mod programs;
+mod property;
 mod public_api;
 mod raise;
+mod random;
 mod reference;
 mod returning;
 mod schema_name;

@@ -19,3 +19,9 @@ CI runs the same commands (see `.github/workflows/ci.yml`). CI also runs the
 fuzz targets of `fuzz/` for a fixed time (see "Develop" in the README). The
 test `tests/it/corrupt.rs` changes the seed files of the target `open` and
 compares rsqlite with the reference program.
+
+The property tests `tests/it/property.rs` and `src/btree/tests_property.rs`
+make random statements and random B-tree changes from a seed. `cargo test`
+runs a fixed list of seeds. `RSQLITE_PROPERTY_CASES=<n>` runs n cases from a
+new start seed, and `RSQLITE_PROPERTY_SEED=<seed>` runs one case again (the
+report of a failure names the seed). See "Develop" in the README.

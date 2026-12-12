@@ -556,7 +556,8 @@ These are the differences in the features that `rsqlite` has.
   an index that rsqlite cannot rebuild (a descending column, `COLLATE` or an
   expression), for a `WITHOUT ROWID` table and for a virtual table. The file
   has no free pages, but the order of its pages can differ from the reference
-  version.
+  version. A table with no `INTEGER PRIMARY KEY` keeps its rowids; the
+  reference version gives the rows new rowids (1, 2, 3 and so on).
 - **`LIMIT` and `OFFSET`.** One constant or one bound parameter works. A whole
   number works, also as a real or a text (`LIMIT 2.0`, `LIMIT '2'`). Another
   value gives "datatype mismatch", as in the reference. An expression, for
@@ -711,6 +712,32 @@ program of the reference version.
 
 A fault writes its input to `fuzz/artifacts/`. Correct the fault and add the
 input to a test.
+
+Two property tests change tables and indexes at random and check the result:
+
+- `tests/it/property.rs` makes cases from a seed: a page size (512, 1024,
+  4096 or 65536), a schema of one or two tables with up to three indexes and
+  `UNIQUE` constraints, and 20 to 200 statements (`INSERT`, also
+  `OR REPLACE` and `OR IGNORE`, `UPDATE`, `DELETE`, transactions, `VACUUM`,
+  `CREATE INDEX` and `DROP INDEX`). The statements run in rsqlite and in the
+  reference program, and a model in the test follows them. Each 10 statements
+  the rows, the index lookups and `PRAGMA integrity_check` of the reference
+  program on the file of rsqlite must be right. A failure prints the seed, the
+  page size and a shorter list of the statements as SQL.
+- `src/btree/tests_property.rs` does random inserts and deletes on a table
+  B-tree and on an index B-tree in memory, and checks that each page is used
+  one time.
+
+`cargo test` runs a fixed list of seeds. Two variables change this:
+
+```bash
+# 2000 cases from a new start seed (the test prints the start seed)
+RSQLITE_PROPERTY_CASES=2000 cargo test --test it random_statements -- --nocapture
+# run the one case of a seed again (from the report of a failure)
+RSQLITE_PROPERTY_SEED=42 cargo test --test it random_statements
+```
+
+`RSQLITE_PROPERTY_SEED` also runs the one seed in `src/btree/tests_property.rs`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 Report a vulnerability as described in [SECURITY.md](SECURITY.md).
