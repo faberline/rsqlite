@@ -9,9 +9,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - A fuzz target for the SQL parser (`fuzz/`, cargo-fuzz). CI runs it for 60
   seconds on each change.
+- A fuzz target for the file reader (`fuzz/fuzz_targets/open.rs`). It opens
+  the bytes of a database file, reads the schema, each table and each index,
+  and changes the file in memory. The seed files are in `fuzz/corpus/open/`
+  (`fuzz/seeds.sh` makes them with the reference program). CI runs it for 60
+  seconds on each change. The job `fuzz` runs both targets.
+- A test (`tests/it/corrupt.rs`) that changes the seed files in a fixed way
+  and runs both programs: when the reference program calls the changed file
+  `ok`, rsqlite gives the same rows.
 
 ### Fixed
 
+- A free page count of 4294967295 in the header made the first `DROP TABLE` or
+  `DELETE` that frees a page overflow the count and panic. Now a count that is
+  larger than the file is `Error::Corrupt`.
+- A header with a page count of 1.9 million in a file of 6 KB made the first
+  change write a file of 1.9 GB. Now a change to a file that has fewer pages
+  than the header says gives `Error::Corrupt`. A read still works.
+- A header with a text encoding of 4, 5, 8 or 0x80000001 gave an error. The
+  reference program uses the low two bits of the field, so the file is UTF-8
+  (or UTF-16 for 2 and 3). rsqlite does the same now.
+- A table or index where two cells have the same child page gave the rows of
+  that page again and again (a tree of four levels gave 80 million rows and
+  needed 30 GB). A scan that enters more pages than the file has is now
+  `Error::Corrupt`.
+- An `INSERT` into a table whose leaf page has rowids out of order stopped at
+  an assertion (a panic) or dropped the row without a word, because the search
+  for a conflict and the insert did not find the same row. Now the insert
+  gives `Error::Corrupt`. The same holds for the other places that add a row
+  to a table: `CREATE`, `ALTER TABLE`, `VACUUM` and `sqlite_sequence`.
+- A `CREATE` statement on a damaged schema table with the largest rowid
+  overflowed. Now it gives `Error::Corrupt`.
 - `x IS TRUE`, `x IS NOT TRUE`, `x IS FALSE` and `x IS NOT FALSE` with a
   real, text or blob value compared the value with 1 or 0. Now the word gives
   the truth of the value, and the result is never NULL. `2 IS +TRUE` and

@@ -699,7 +699,14 @@ CI has the date of the one it uses. CI runs each target for 60 seconds.
 ```bash
 cargo install --locked cargo-fuzz --version 0.13.2
 cargo +nightly fuzz run parse -- -max_total_time=60 -dict=fuzz/dict/sql.dict
+cargo +nightly fuzz run open -- -max_total_time=60 -max_len=65536
 ```
+
+The target `parse` gives random text to the SQL parser. The target `open`
+gives random bytes as a database file to the reader: it reads the schema, each
+table and each index, and it changes the file in memory (the writer, the free
+list and `VACUUM`). The seed files of `open` are in `fuzz/corpus/open/`.
+`sh fuzz/seeds.sh` makes them again with the reference program.
 
 A fault writes its input to `fuzz/artifacts/`. Correct the fault and add the
 input to a test.

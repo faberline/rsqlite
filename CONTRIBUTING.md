@@ -16,4 +16,6 @@ cargo test --workspace --locked
 ```
 
 CI runs the same commands (see `.github/workflows/ci.yml`). CI also runs the
-fuzz targets of `fuzz/` for a fixed time (see "Develop" in the README).
+fuzz targets of `fuzz/` for a fixed time (see "Develop" in the README). The
+test `tests/it/corrupt.rs` changes the seed files of the target `open` and
+compares rsqlite with the reference program.

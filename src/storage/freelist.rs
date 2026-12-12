@@ -67,6 +67,15 @@ impl Pager {
             let message = format!("page {number} cannot be a free page");
             return Err(Error::Corrupt(message));
         }
+        // The count in the header is more than the pages of the file when
+        // the header is damaged. Page 1 is never free.
+        if u64::from(self.header.freelist_pages) + 2 > u64::from(self.page_count) {
+            let message = format!(
+                "the header counts {} free pages in a file of {} pages",
+                self.header.freelist_pages, self.page_count
+            );
+            return Err(Error::Corrupt(message));
+        }
         let trunk = self.header.first_freelist_trunk;
         self.header.freelist_pages += 1;
         if trunk != 0 {

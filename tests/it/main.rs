@@ -13,6 +13,7 @@ mod change;
 mod check_default;
 mod cli;
 mod compound;
+mod corrupt;
 mod delete_merge;
 mod depth;
 mod differential;

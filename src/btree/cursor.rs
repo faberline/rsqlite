@@ -18,6 +18,8 @@ struct Frame {
 pub struct TableCursor {
     root: u32,
     started: bool,
+    /// The pages that the cursor entered since the start or the last seek.
+    visited: u64,
     stack: Vec<Frame>,
 }
 
@@ -57,6 +59,7 @@ impl TableCursor {
         TableCursor {
             root,
             started: false,
+            visited: 0,
             stack: Vec::new(),
         }
     }
@@ -65,6 +68,16 @@ impl TableCursor {
         if self.stack.len() >= MAX_DEPTH {
             return Err(Error::Corrupt(format!(
                 "the B-tree with root page {} is deeper than {MAX_DEPTH} pages: a cycle of pages",
+                self.root
+            )));
+        }
+        // A scan enters each page of a valid tree once, so a scan that
+        // enters more pages than the file has follows pages that are shared
+        // by two cells: it would read the same rows again and again.
+        self.visited += 1;
+        if self.visited > u64::from(pager.page_count()) {
+            return Err(Error::Corrupt(format!(
+                "the B-tree with root page {} has more pages than the file: a cycle of pages or pages that two cells share",
                 self.root
             )));
         }
@@ -79,6 +92,7 @@ impl TableCursor {
     pub fn seek(&mut self, pager: &mut Pager, rowid: i64) -> Result<()> {
         self.started = true;
         self.stack.clear();
+        self.visited = 0;
         let mut number = self.root;
         loop {
             self.push(pager, number)?;
@@ -315,6 +329,45 @@ mod tests {
         ]);
         let err = rows(&mut pager, 2).unwrap_err();
         assert!(err.to_string().contains("a cycle of pages"), "{err}");
+    }
+
+    #[test]
+    fn a_tree_of_more_than_20_levels_is_corrupt() {
+        // Pages 2 to 22 are interior pages that lead to page 23. Each page
+        // is entered once, so the page count does not stop the scan: the
+        // depth limit does.
+        let mut pages = Vec::new();
+        for number in 2..=22u32 {
+            pages.push(encode(interior(&[(number + 1, 5)], number + 1), number));
+        }
+        pages.push(encode(leaf(&[1]), 23));
+        let mut pager = pager(pages);
+        let err = rows(&mut pager, 2).unwrap_err();
+        assert!(err.to_string().contains("deeper than 20"), "{err}");
+    }
+
+    #[test]
+    fn pages_that_two_cells_share_are_corrupt() {
+        // Fault of the fuzz target `open`: a tree where each interior cell
+        // has the same child page gave each row again and again, and a tree
+        // of four levels gave 80 million rows. A scan of a valid tree enters
+        // each page once, and the file has 3 pages.
+        let mut pager = pager(vec![
+            encode(interior(&[(3, 2), (3, 4)], 3), 2),
+            encode(leaf(&[1, 2]), 3),
+        ]);
+        let err = rows(&mut pager, 2).unwrap_err();
+        assert!(
+            err.to_string().contains("pages that two cells share"),
+            "{err}"
+        );
+        // A valid tree with one more page is read to the end.
+        let mut pager = self::pager(vec![
+            encode(interior(&[(3, 2)], 4), 2),
+            encode(leaf(&[1, 2]), 3),
+            encode(leaf(&[3, 4]), 4),
+        ]);
+        assert_eq!(rows(&mut pager, 2).unwrap(), vec![1, 2, 3, 4]);
     }
 
     #[test]

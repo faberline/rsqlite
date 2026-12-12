@@ -408,6 +408,7 @@ impl Pager {
             .lock()
             .and_then(|()| self.load())
             .and_then(|()| self.guard_wal())
+            .and_then(|()| self.check_not_cut())
             .and_then(|()| self.check_writable());
         match result {
             Ok(()) => self.saved = Some((self.header.clone(), self.page_count)),
@@ -419,6 +420,25 @@ impl Pager {
     /// True when the database is in WAL mode and its WAL file is open.
     fn wal_mode(&self) -> bool {
         self.wal.is_some() && (self.header.write_version, self.header.read_version) == (2, 2)
+    }
+
+    /// A change needs a file that has all the pages of the header. A cut
+    /// file gets no change: the commit would fill the gap with zero pages,
+    /// and a header with a large count would make a very large file.
+    fn check_not_cut(&mut self) -> Result<()> {
+        let size = self.storage.size()?;
+        if size == 0 || self.wal_index.db_size() > 0 {
+            return Ok(());
+        }
+        let in_file = size.div_ceil(u64::from(self.header.page_size));
+        if u64::from(self.page_count) > in_file {
+            let message = format!(
+                "the header has {} pages and the file has {in_file}",
+                self.page_count
+            );
+            return Err(Error::Corrupt(message));
+        }
+        Ok(())
     }
 
     fn check_writable(&mut self) -> Result<()> {

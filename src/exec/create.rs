@@ -2,7 +2,7 @@
 
 use super::expr::bind;
 use super::table::{columns_of, Table};
-use crate::btree::{insert_row, max_rowid, IndexPage, TablePage};
+use crate::btree::{insert_new_row, next_rowid, IndexPage, TablePage};
 use crate::error::{Error, Result};
 use crate::format::encode_record;
 use crate::schema::{read_schema, ObjectKind, SCHEMA_ROOT_PAGE};
@@ -89,8 +89,8 @@ pub(crate) fn run_create_table(pager: &mut Pager, create: &CreateTable) -> Resul
         Value::Integer(i64::from(root)),
         text(&create.sql),
     ];
-    let rowid = max_rowid(pager, SCHEMA_ROOT_PAGE)?.map_or(1, |max| max + 1);
-    insert_row(pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row))?;
+    let rowid = next_rowid(pager, SCHEMA_ROOT_PAGE)?;
+    insert_new_row(pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row))?;
     // Each `UNIQUE` and `PRIMARY KEY` makes an automatic index: an empty
     // index tree and a schema row without SQL text.
     for (number, _) in create.unique_keys.iter().enumerate() {
@@ -105,8 +105,8 @@ pub(crate) fn run_create_table(pager: &mut Pager, create: &CreateTable) -> Resul
             Value::Integer(i64::from(index_root)),
             Value::Null,
         ];
-        let rowid = max_rowid(pager, SCHEMA_ROOT_PAGE)?.map_or(1, |max| max + 1);
-        insert_row(pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row))?;
+        let rowid = next_rowid(pager, SCHEMA_ROOT_PAGE)?;
+        insert_new_row(pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row))?;
     }
     // The first AUTOINCREMENT table of the database makes `sqlite_sequence`.
     let has_sequence = entries
@@ -132,7 +132,7 @@ fn make_sequence_table(pager: &mut Pager) -> Result<()> {
         Value::Integer(i64::from(root)),
         text("CREATE TABLE sqlite_sequence(name,seq)"),
     ];
-    let rowid = max_rowid(pager, SCHEMA_ROOT_PAGE)?.map_or(1, |max| max + 1);
-    insert_row(pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row))?;
+    let rowid = next_rowid(pager, SCHEMA_ROOT_PAGE)?;
+    insert_new_row(pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row))?;
     Ok(())
 }

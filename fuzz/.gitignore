@@ -5,3 +5,4 @@
 /coverage/
 /corpus/*/*
 !/corpus/*/*.sql
+!/corpus/open/*.db
