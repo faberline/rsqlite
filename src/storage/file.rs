@@ -3,6 +3,8 @@
 
 use super::level::Level;
 use super::lock::Locked;
+#[cfg(unix)]
+use super::real_path::folder_of;
 use crate::error::{Error, Result};
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
@@ -96,6 +98,9 @@ impl Handle {
 #[derive(Debug)]
 pub struct FileStorage {
     path: PathBuf,
+    /// The path that the caller gave, for the messages about the database
+    /// file. `None` when it is `path`.
+    shown: Option<PathBuf>,
     file: Option<Handle>,
     /// A journal: the size 0 removes the file.
     remove_when_empty: bool,
@@ -123,13 +128,22 @@ pub(crate) struct Trace {
     pub(crate) label: String,
     /// The result of the sync of the folder, in place of the system call.
     pub(crate) folder: Rc<std::cell::Cell<Option<ErrorKind>>>,
+    /// The files that the storages opened: the label and the path.
+    pub(crate) opened: Rc<RefCell<Vec<(String, PathBuf)>>>,
 }
 
 impl FileStorage {
     /// The database file at `path`.
     pub fn open(path: &Path) -> Result<FileStorage> {
+        FileStorage::open_shown(path, None)
+    }
+
+    /// The database file at `path`. A message about it names `shown`, when
+    /// there is one: the path that the caller gave.
+    pub(super) fn open_shown(path: &Path, shown: Option<&Path>) -> Result<FileStorage> {
         let mut storage = FileStorage {
             path: path.to_path_buf(),
+            shown: shown.map(Path::to_path_buf),
             file: None,
             remove_when_empty: false,
             database: true,
@@ -145,6 +159,7 @@ impl FileStorage {
     pub fn journal(path: &Path) -> FileStorage {
         FileStorage {
             path: path.to_path_buf(),
+            shown: None,
             file: None,
             remove_when_empty: true,
             database: false,
@@ -158,6 +173,7 @@ impl FileStorage {
     pub(crate) fn side(path: &Path) -> FileStorage {
         FileStorage {
             path: path.to_path_buf(),
+            shown: None,
             file: None,
             remove_when_empty: false,
             database: false,
@@ -202,7 +218,7 @@ impl FileStorage {
                     other => other,
                 }
             };
-            let name = self.path.display();
+            let name = self.shown.as_ref().unwrap_or(&self.path).display();
             let opened = match open(false) {
                 Err(e) if create && e.kind() == ErrorKind::NotFound => {
                     self.name_unsafe = true;
@@ -215,6 +231,11 @@ impl FileStorage {
                 Err(e) if e.kind() == ErrorKind::NotFound && !create => return Ok(None),
                 Err(e) => return Err(Error::Io(format!("cannot open {name}: {e}"))),
             };
+            #[cfg(test)]
+            if let Some(trace) = &self.trace {
+                let opened = (trace.label.clone(), self.path.clone());
+                trace.opened.borrow_mut().push(opened);
+            }
             self.file = Some(if self.database {
                 Handle::Database(Locked::join(file)?)
             } else {
@@ -246,18 +267,20 @@ impl FileStorage {
     /// A folder that cannot be opened (no right to read it) and a file system
     /// without the sync of a folder give no error, as in the reference
     /// program. Another error does. There is no sync of a folder outside unix.
+    #[cfg(unix)]
     fn sync_folder(&self) -> Result<()> {
-        #[cfg(unix)]
-        for folder in folders_of(&self.path) {
-            #[cfg(test)]
-            self.note(&format!("sync folder {}", folder.display()));
-            #[cfg(test)]
-            if let Some(kind) = self.trace.as_ref().and_then(|trace| trace.folder.get()) {
-                folder_result(Err(kind.into()), &self.path)?;
-                continue;
-            }
-            folder_result(sync_one_folder(&folder), &self.path)?;
+        let folder = folder_of(&self.path);
+        #[cfg(test)]
+        self.note(&format!("sync folder {}", folder.display()));
+        #[cfg(test)]
+        if let Some(kind) = self.trace.as_ref().and_then(|trace| trace.folder.get()) {
+            return folder_result(Err(kind.into()), &self.path);
         }
+        folder_result(sync_one_folder(folder), &self.path)
+    }
+
+    #[cfg(not(unix))]
+    fn sync_folder(&self) -> Result<()> {
         Ok(())
     }
 
@@ -276,7 +299,7 @@ impl FileStorage {
 /// opens the file again, because SQLite can remove it and make a new one.
 #[derive(Debug)]
 pub(crate) struct Shm {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     held: Option<Locked>,
 }
 
@@ -320,32 +343,6 @@ impl Shm {
     pub(crate) fn clear(&mut self) -> Result<()> {
         let held = self.held.as_ref();
         Ok(held.map_or(Ok(()), |locked| locked.file().set_len(0))?)
-    }
-}
-
-/// The folder that holds `path`: its parent, or the current folder when the
-/// path has no parent part. A link is not followed: the name of a new file is
-/// in the folder of the path as it was given.
-#[cfg(unix)]
-pub(super) fn folder_of(path: &Path) -> &Path {
-    match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    }
-}
-
-/// The folders to sync for the new file at `path`: the folder of the path as
-/// it was given, and, when a link in the path leads to a file in another
-/// folder (a database file that is a link to a file that did not exist), the
-/// folder of that file, because the new name is there.
-#[cfg(unix)]
-pub(super) fn folders_of(path: &Path) -> Vec<PathBuf> {
-    let given = folder_of(path).to_path_buf();
-    let real = std::fs::canonicalize(path).ok();
-    let real = real.as_deref().map(folder_of).map(Path::to_path_buf);
-    match (real, std::fs::canonicalize(&given)) {
-        (Some(real), Ok(known)) if real != known => vec![given, real],
-        _ => vec![given],
     }
 }
 

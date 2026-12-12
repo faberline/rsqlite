@@ -59,6 +59,25 @@ State: draft. The crate has the `Database` API (`src/db.rs`) with the file reade
   database changes. Outside unix there is no sync of a folder. The tests
   cannot cut the power: they check the order of the calls, not what a disk
   keeps.
+- The files of a database are beside its real file. `Pager::open` follows the
+  links of the path one time, before it opens a file, and makes the journal,
+  the WAL and the `-shm` path from the real path; it is absolute. A program
+  that opens the real path and a program that opens a link then use the same
+  journal, WAL and locks, and a hot journal is put back by each of them
+  (the tests `src/storage/tests_link.rs` and `tests/it/link.rs` check the
+  places against the reference program, the hot journal, the locks between the
+  link and the real path, and a change of the current folder). Risks that
+  stay: (1) a journal or a WAL file that an older version left beside a link is
+  not looked at, so a hot journal there is not put back (the README and the
+  changelog say what to do before the update); (2) a link that someone changes
+  after the open does not move the files (the real path is found one time),
+  and a database file that is moved or replaced while it is open is not
+  handled; (3) whoever controls a link in the path controls where the side
+  files go, as in the reference program; (4) two hard links of one database
+  have two journals, as in the reference program; (5) the real path is found
+  with `std::fs::canonicalize` and `read_link`, and between this look and the
+  open of a file another program can change a link: the files then use the
+  path that was found.
 - A journal names a master journal only when its end has the form that the
   reference program makes for the name: at most 512 bytes, only ASCII
   characters and no byte 0, ending in `-mj`, 6 hexadecimal digits, `9` and 2

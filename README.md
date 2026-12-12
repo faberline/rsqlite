@@ -59,6 +59,8 @@ What exists:
   folder give no error (as in the reference version); other errors of this
   sync fail the commit before the database changes. Other platforms have no
   sync of a folder. Tests stop a commit at each step and examine the file.
+  When the path of the database is a link, the journal is beside the real
+  file (see "Known differences").
 - `PRAGMA journal_mode`. It reads the mode. `= wal` and `= delete` switch a
   database file between the rollback journal and WAL mode. Leaving WAL mode is
   refused while the `-wal` file has frames; `PRAGMA wal_checkpoint` empties it.
@@ -549,6 +551,31 @@ These are the differences in the features that `rsqlite` has.
   does when the outer query has an aggregate, `GROUP BY` or `HAVING`, or when
   the subquery has `DISTINCT`, an aggregate, `GROUP BY`, `HAVING` or `OFFSET`.
 
+- **Files of a database that is a link.** The `-journal`, `-wal` and `-shm`
+  files are made beside the real file, as in the reference version. `rsqlite`
+  finds the real path one time, when it opens the database: it follows the
+  links of the path (for a link to a file that does not exist, it follows the
+  links itself and uses the real folder of the target). The real path is
+  absolute, so a change of the current folder does not move the files. A hard
+  link is a file: its files are beside the name that the caller gave, so two
+  programs that use one database through two hard links do not share a journal
+  (the reference version has the same problem). The limits:
+  - A journal, a WAL file or a `-shm` file that an older version of `rsqlite`
+    left beside a link is not looked at, as in the reference version. Before
+    the update, open the database through the link with the older version (it
+    puts back a hot journal), and in WAL mode run `PRAGMA
+    wal_checkpoint(TRUNCATE)` through the link. `PRAGMA journal_mode = delete`
+    does not work in the older version while the WAL has frames.
+  - A loop of links, a chain that is longer than the limit of the system (32
+    on macOS) and a link to a file in a folder that does not exist are errors,
+    and no file is made. The reference version allows a chain of 200 links.
+  - A path with `..` after a folder that does not exist (`none/../real/a.db`)
+    is an error at the first write. The reference version opens it.
+  - A message about the database file names the path that the caller gave. A
+    message about a side file names its real path.
+  - A database file that another program moves or replaces while `rsqlite`
+    has it open: the files stay at the real path from the open.
+  - The tests for links run on unix only.
 - **Locks.** On unix, `rsqlite` takes the byte-range locks of the reference
   version (`fcntl`): SHARED for a reader, RESERVED for a writer, and
   EXCLUSIVE while a commit changes the file. So `rsqlite` and the reference

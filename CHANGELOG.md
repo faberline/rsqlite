@@ -46,6 +46,41 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- When the path of a database is a link, the `-journal`, `-wal` and `-shm`
+  files were made beside the link. The reference program makes them beside
+  the real file, so a program that opened the real path did not see a hot
+  journal or the frames of the WAL: it could read a half-written database or
+  miss rows that were committed. `Pager::open` now finds the real path one
+  time, before it opens a file (`src/storage/real_path.rs`), and makes the four
+  paths from it. The real path is absolute, so a change of the current folder
+  does not move the files. This holds for a link with an absolute or a
+  relative target, a link to a link, a file in a linked folder, a path with `.`
+  or `..`, and a link to a file that does not exist (the new file and its side
+  files are made beside the target). A loop of links, a chain that is longer
+  than the system allows (32 on macOS) and a link to a file in a folder that
+  does not exist are errors, and no file is made. A hard link keeps its own
+  name, as in the reference program. The sync of the folder of a new file
+  (issue 321) now syncs the folder of the real file only.
+  A message about the database file names the path that the caller gave; a
+  message about a side file names its real path. Tests run both programs on
+  13 kinds of path and compare the place of the journal, and on 4 kinds the
+  place of the `-wal` and `-shm` files; they also run both programs on one
+  database through the link and the real path, in journal and in WAL mode.
+  **Before you update:** a journal, a WAL file or a `-shm` file that an older
+  version left beside a link is not looked at any more (the reference program
+  does the same). A hot journal beside a link is then not put back, and the
+  committed frames of a WAL beside a link are not read. For each such database,
+  open it through the link with the older version first: the open puts back a
+  hot journal, and in WAL mode `PRAGMA wal_checkpoint(TRUNCATE)` through the
+  link moves the frames into the database file. `PRAGMA journal_mode = delete`
+  does not work for this: the older version gives the error "unsupported:
+  leave WAL mode with frames in the WAL".
+  Known differences: the limit of links is the limit of the system (the
+  reference program allows 200); the path `none/../real/a.db`, where `none`
+  does not exist, is an error at the first write (the reference program opens
+  it); two hard links of one database do not share a journal, as in the
+  reference program.
+
 - A loss of power in a commit could lose the new journal file, while the
   database was already changed in part: the old pages were then gone.
   `Storage::sync` now also makes the name of a new file safe. A journal, a
@@ -55,8 +90,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   folder once; in WAL mode only the first commit of a connection does. A
   folder that cannot be opened and a file system with no sync of a folder give
   no error; any other error of this sync fails the commit before the database
-  changes. A database file that is a link to a file that does not exist gets
-  the sync of the folder of the target too. On one macOS machine 1,000
+  changes. On one macOS machine 1,000
   commits of one row took about 20 s before and after in journal mode, and
   about 8 s in WAL mode (4 alternating runs; see the pull request).
 - A journal took any bytes at its end as the name of a master journal. Now
