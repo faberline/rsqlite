@@ -3,7 +3,12 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-13
+
+Safety: damaged files, crashes, a loss of power and very deep statements.
+Fuzz targets and property tests look for faults, and the faults that they
+found are corrected. **Before you update** a database that you open through a
+symbolic link, read the first entry of "Fixed".
 
 ### Added
 
