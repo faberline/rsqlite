@@ -283,12 +283,7 @@ fn not_supported_list_matches_the_code() {
     assert!(!agents.contains("Not there yet"));
     let twins = Twins::new("mvp-not-supported-list", SETUP);
     let section = not_supported_section(readme);
-    // `UPDATE` triggers with `ON CONFLICT ... DO UPDATE` (#299).
-    let update_trigger = "CREATE TABLE gu(a UNIQUE); \
-        CREATE TRIGGER gv AFTER UPDATE ON gu BEGIN SELECT 1; END;";
-    reference::exec(&twins.ours, update_trigger).unwrap();
-    reference::exec(&twins.theirs, update_trigger).unwrap();
-    let features: [(&str, &str); 19] = [
+    let features: [(&str, &str); 18] = [
         ("WITHOUT ROWID", "CREATE TABLE n(a) WITHOUT ROWID"),
         ("STRICT", "CREATE TABLE n(a) STRICT"),
         ("COLLATE", "CREATE TABLE n(a COLLATE NOCASE)"),
@@ -321,10 +316,6 @@ fn not_supported_list_matches_the_code() {
         (
             "a partial index",
             "CREATE INDEX i ON plain(a) WHERE b IS NOT NULL",
-        ),
-        (
-            "ON CONFLICT ... DO UPDATE",
-            "INSERT INTO gu VALUES (1) ON CONFLICT DO UPDATE SET a = 2",
         ),
     ];
     let mut wrong = Vec::new();

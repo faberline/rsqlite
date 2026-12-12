@@ -725,16 +725,16 @@ fn do_update_triggers() {
         "INSERT INTO t VALUES(2,10,5,5),(3,30,6,6) ON CONFLICT(a) DO UPDATE SET b=excluded.b"
     ));
     twins.compare(&["t", "log"]);
-    assert!(twins.step("CREATE TRIGGER uc AFTER UPDATE OF c ON t BEGIN SELECT 1; END"));
-    // `UPDATE OF c` does not fire for `SET b`.
+    assert!(twins
+        .step("CREATE TRIGGER uc AFTER UPDATE OF c ON t BEGIN INSERT INTO log VALUES('uc'); END"));
+    // `UPDATE OF c` does not fire for `SET b`. See `upsert_trigger` for the
+    // UPDATE triggers.
     assert!(twins.step("INSERT INTO t VALUES(4,10,5,5) ON CONFLICT(a) DO UPDATE SET b=1"));
-    let sql = "INSERT INTO t VALUES(4,10,5,5) ON CONFLICT(a) DO UPDATE SET c=1";
-    let message = crate::write::run(&twins.ours, sql).unwrap_err().to_string();
-    assert!(message.starts_with("unsupported"), "{message}");
-    assert!(twins.step("CREATE TRIGGER bu BEFORE UPDATE ON t BEGIN SELECT 1; END"));
-    let sql = "INSERT INTO t VALUES(4,10,5,5) ON CONFLICT(a) DO UPDATE SET b=1";
-    let message = crate::write::run(&twins.ours, sql).unwrap_err().to_string();
-    assert!(message.starts_with("unsupported"), "{message}");
+    assert!(twins.step("INSERT INTO t VALUES(4,10,5,5) ON CONFLICT(a) DO UPDATE SET c=1"));
+    assert!(
+        twins.step("CREATE TRIGGER bu BEFORE UPDATE ON t BEGIN INSERT INTO log VALUES('bu'); END")
+    );
+    assert!(twins.step("INSERT INTO t VALUES(4,10,5,5) ON CONFLICT(a) DO UPDATE SET b=1"));
     twins.compare(&["t", "log"]);
 }
 
