@@ -475,9 +475,32 @@ These are the differences in the features that `rsqlite` has.
   build. A view of a file that SQLite wrote, with an expression over these
   limits, gives the same errors. A table with such a `CHECK`, default value or
   trigger can be read, and a change to it gives an error. The limits are for
-  one statement: a chain of 1000 and more views, common table expressions or
-  triggers, where each one uses the one before it, can stop the program with a
-  stack overflow.
+  one statement. A view and a trigger is a text of its own, so the executor
+  counts the levels as it runs.
+  More than 100 queries one inside the other (a view, a common table
+  expression, a subquery in `FROM` and a subquery in an expression, in any
+  mix) give the error "VIEWs and/or subqueries nested too deep". SQLite has
+  the same error at 999 levels. A chain of 100 views is fine, and a chain of
+  101 views gives the error. A view that reads another one in a subquery
+  of an expression is two levels. The heights of the expressions on the way
+  down add up, also from one view to the next: the sum can be 500, the
+  height of one expression, and a larger sum gives "Expression tree is too
+  large (maximum depth 500)". SQLite adds the heights too, to 1000. The
+  limit of triggers is 100 triggers one inside the other, and a trigger that
+  starts a 101st gives the error "triggers nested too deep". SQLite has the
+  same error at 1000. A statement over a limit changes no data: the
+  statement is undone, and the rest of a transaction stays. Each query and
+  each trigger counts on its own, so a trigger at level 100 can read a chain
+  of 100 views. The values keep the worst mix (all the levels of triggers,
+  then all the levels of queries with the full sum of the heights) below a
+  stack of 2 MiB in a release build and 8 MiB in a debug build. A view that
+  joins itself many times, for example a view that reads the view before it
+  twice, can take very long: the run time is a power of the number of
+  reads, but the stack is safe. A chain of views, common table expressions
+  or triggers of any length gives the error and not a stack overflow.
+  A join has no limit for the number of sources, and it uses no stack for
+  them (a join of 5000 sources works). SQLite refuses a join of more than 64
+  tables, and `rsqlite` accepts it.
 
 - **The time of the write to `sqlite_sequence`.** `rsqlite` writes the `seq`
   of an `AUTOINCREMENT` table for each row. SQLite keeps it in memory and

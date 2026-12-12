@@ -508,3 +508,36 @@ fn an_order_by_that_nobody_reads_does_not_run() {
         assert_eq!(sql_error(&mut db, "INSERT INTO t VALUES (1)"), message);
     }
 }
+
+#[test]
+fn a_chain_of_triggers_has_a_limit() {
+    use super::depth::MAX_TRIGGER_LEVELS;
+    let thread = std::thread::Builder::new().stack_size(8 << 20);
+    thread
+        .spawn(|| {
+            let mut db = database("CREATE TABLE sink(a);");
+            for i in 0..MAX_TRIGGER_LEVELS + 2 {
+                db.query(&format!("CREATE TABLE t{i}(a)")).unwrap();
+            }
+            for i in 0..MAX_TRIGGER_LEVELS + 1 {
+                let body = format!("INSERT INTO t{} VALUES(new.a)", i + 1);
+                let sql = format!("CREATE TRIGGER g{i} AFTER INSERT ON t{i} BEGIN {body}; END");
+                db.query(&sql).unwrap();
+            }
+            // The last table of the chain has no trigger: the chain
+            // `t1` to `t100` has the most triggers that run.
+            db.query("INSERT INTO t1 VALUES(1)").unwrap();
+            let rows = db.query(&format!("SELECT a FROM t{}", MAX_TRIGGER_LEVELS + 1));
+            assert_eq!(rows.unwrap().rows.len(), 1);
+            // One more trigger: the error, and no row anywhere.
+            let error = sql_error(&mut db, "INSERT INTO t0 VALUES(2)");
+            assert_eq!(error, "triggers nested too deep");
+            let count = db.query("SELECT count(*) FROM t0").unwrap();
+            assert_eq!(count.rows, [[Value::Integer(0)]]);
+            let count = db.query("SELECT count(*) FROM t1").unwrap();
+            assert_eq!(count.rows, [[Value::Integer(1)]]);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

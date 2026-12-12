@@ -16,8 +16,12 @@ State: draft. The crate has the `Database` API (`src/db.rs`) with the file reade
   limit.
 - The SQL parser has a limit for the depth of a statement (see "The limits of
   depth" in the README), so a deep statement gives an error and not a stack
-  overflow. A long chain of views, common table expressions or triggers has no
-  limit yet: it can stop the program with a stack overflow.
+  overflow. The executor counts the levels of queries (views, common table
+  expressions and subqueries), the sum of the heights of the expressions on
+  the way down, and the levels of triggers, and it checks each count before
+  it goes one level deeper. A chain of views, common table expressions or
+  triggers of any length gives an error and not a stack overflow, and a
+  statement over a limit changes no data.
   A statement at the limits needs a stack of 2 MiB in a release
   build and 8 MiB in a debug build: a debug build on a thread with a smaller
   stack can stop with a stack overflow below the limits.
@@ -28,7 +32,10 @@ State: draft. The crate has the `Database` API (`src/db.rs`) with the file reade
   test `tests/it/corrupt.rs` checks that a changed file that the reference
   program calls `ok` gives the same rows.
   The target does not read a view and does not change a file that has a view
-  or a trigger: the SQL of a view in a changed file can run without end.
+  or a trigger: the SQL of a view in a changed file can run without end. A
+  view that reads the view before it many times takes a time that is a power
+  of the length of the chain. The stack is safe now: the executor limits the
+  levels, so such a file gives an error or a long run, and not an overflow.
 - A crash or a loss of power in the middle of a commit leaves the database as
   it was before the transaction or as it is after it, and the next open puts
   the old pages back from the journal. A hot journal is also untrusted input:

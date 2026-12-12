@@ -241,205 +241,333 @@ pub(crate) fn bind_condition(
 /// Bind the names in `expr`. An aggregate call is added to `aggregates`, and
 /// the bound expression reads its result. With `None` an aggregate call is an
 /// error: the clause does not allow one.
+///
+/// A deep expression has one frame of this function for each level. So each
+/// arm that has more than a call is a function of its own, and the frame of
+/// this function stays small (see `depth`).
 pub(crate) fn bind_with(
     expr: &Expr,
     tables: &[Table],
     aggregates: &mut Option<Vec<AggregateSpec>>,
 ) -> Result<Bound> {
-    Ok(match expr {
-        Expr::Literal(value) => Bound::Literal(value.clone()),
+    match expr {
+        Expr::Literal(value) => Ok(Bound::Literal(value.clone())),
         Expr::Outer {
             value,
             affinity,
             name,
-        } => Bound::Outer(value.clone(), *affinity, name.clone()),
+        } => Ok(Bound::Outer(value.clone(), *affinity, name.clone())),
         Expr::Inner {
             test,
-            affinity: column,
+            affinity,
             select,
-        } => {
-            let test = match test {
-                SubqueryTest::Scalar => Test::Scalar(*column),
-                SubqueryTest::Exists => Test::Exists,
-                SubqueryTest::In {
-                    negated,
-                    value,
-                    list,
-                } => {
-                    let value = bind_with(value, tables, aggregates)?;
-                    let convert = conversion(affinity(&value, tables), *column);
-                    Test::In(convert, *negated, Box::new(value), list.clone())
-                }
-            };
-            Bound::Subquery(test, select.clone())
-        }
+        } => bind_inner(test, *affinity, select, tables, aggregates),
         // A `SELECT` replaces its subqueries before it binds, so only the
         // statements without that step reach this arm.
         Expr::Subquery(_) | Expr::Exists(_) | Expr::InSelect { .. } => {
-            return Err(Error::Unsupported("a subquery in this place".to_string()))
+            Err(Error::Unsupported("a subquery in this place".to_string()))
         }
-        Expr::Raise { action, message } => Bound::Raise(
-            *action,
-            match message {
-                Some(message) => Some(Box::new(bind_with(message, tables, aggregates)?)),
-                None => None,
-            },
-        ),
-        Expr::Function { name, args } => Bound::Function(
-            name.to_ascii_lowercase(),
-            args.iter()
-                .map(|arg| bind_with(arg, tables, aggregates))
-                .collect::<Result<Vec<_>>>()?,
-        ),
+        Expr::Raise { action, message } => bind_raise(*action, message, tables, aggregates),
+        Expr::Function { name, args } => bind_function(name, args, tables, aggregates),
         Expr::Column {
             table: qualifier,
             name,
-        } => resolve(qualifier, name, tables)?,
-        Expr::Not(inner) => Bound::Not(Box::new(bind_with(inner, tables, aggregates)?)),
-        Expr::Compare(op, left, right) => {
-            let (left, right) = bind_pair(left, right, tables, aggregates)?;
-            let convert = conversion(affinity(&left, tables), affinity(&right, tables));
-            Bound::Compare(*op, convert, left, right)
-        }
-        Expr::And(left, right) => {
-            let (left, right) = bind_pair(left, right, tables, aggregates)?;
-            fold(true, left, right)
-        }
-        Expr::Or(left, right) => {
-            let (left, right) = bind_pair(left, right, tables, aggregates)?;
-            fold(false, left, right)
-        }
-        Expr::Binary(op, left, right) => {
-            let (left, right) = bind_pair(left, right, tables, aggregates)?;
-            Bound::Binary(*op, left, right)
-        }
-        Expr::Negate(inner) => Bound::Negate(Box::new(bind_with(inner, tables, aggregates)?)),
-        Expr::BitNot(inner) => Bound::BitNot(Box::new(bind_with(inner, tables, aggregates)?)),
-        Expr::Plus(inner) => Bound::Plus(Box::new(bind_with(inner, tables, aggregates)?)),
-        Expr::Cast { value, affinity } => {
-            Bound::Cast(*affinity, Box::new(bind_with(value, tables, aggregates)?))
-        }
+        } => resolve(qualifier, name, tables),
+        Expr::Not(inner) => bind_unary(inner, tables, aggregates, Bound::Not),
+        Expr::Negate(inner) => bind_unary(inner, tables, aggregates, Bound::Negate),
+        Expr::BitNot(inner) => bind_unary(inner, tables, aggregates, Bound::BitNot),
+        Expr::Plus(inner) => bind_unary(inner, tables, aggregates, Bound::Plus),
+        Expr::Compare(op, left, right) => bind_compare(*op, left, right, tables, aggregates),
+        Expr::And(left, right) => bind_fold(true, left, right, tables, aggregates),
+        Expr::Or(left, right) => bind_fold(false, left, right, tables, aggregates),
+        Expr::Binary(op, left, right) => bind_binary(*op, left, right, tables, aggregates),
+        Expr::Cast { value, affinity } => bind_unary_with(value, tables, aggregates, |inner| {
+            Bound::Cast(*affinity, inner)
+        }),
         Expr::Pattern {
             op,
             negated,
             value,
             pattern,
             escape,
-        } => {
-            let (value, pattern) = bind_pair(value, pattern, tables, aggregates)?;
-            let escape = match escape.as_deref().map(constant) {
-                None => Escape::None,
-                Some(Some(literal)) => escape_of(literal)?,
-                Some(None) => {
-                    return Err(Error::Unsupported(
-                        "an ESCAPE that is not a constant".into(),
-                    ))
-                }
-            };
-            Bound::Pattern {
-                op: *op,
-                negated: *negated,
-                escape,
-                value,
-                pattern,
-            }
-        }
+        } => bind_pattern(*op, *negated, value, pattern, escape, tables, aggregates),
         Expr::Between {
             negated,
             value,
             low,
             high,
-        } => {
-            let value = bind_with(value, tables, aggregates)?;
-            let (low, high) = bind_pair(low, high, tables, aggregates)?;
-            let own = affinity(&value, tables);
-            Bound::Between {
-                negated: *negated,
-                value: Box::new(value),
-                low: (conversion(own, affinity(&low, tables)), low),
-                high: (conversion(own, affinity(&high, tables)), high),
-            }
-        }
+        } => bind_between(*negated, value, low, high, tables, aggregates),
         Expr::IsTruth {
             negated,
             value,
             truth,
-        } => Bound::IsTruth {
+        } => bind_unary_with(value, tables, aggregates, |inner| Bound::IsTruth {
             negated: *negated,
-            value: Box::new(bind_with(value, tables, aggregates)?),
+            value: inner,
             truth: *truth,
-        },
+        }),
         Expr::InList {
             negated,
             value,
             list,
-        } => {
-            let value = bind_with(value, tables, aggregates)?;
-            let convert = conversion(affinity(&value, tables), None);
-            let items = list
-                .iter()
-                .map(|item| bind_with(item, tables, aggregates))
-                .collect::<Result<Vec<Bound>>>()?;
-            Bound::InList(convert, *negated, Box::new(value), items)
-        }
+        } => bind_in_list(*negated, value, list, tables, aggregates),
         Expr::Case {
             base,
             branches,
             otherwise,
-        } => {
-            let base = base
-                .as_deref()
-                .map(|base| bind_with(base, tables, aggregates))
-                .transpose()?;
-            let base_affinity = base.as_ref().and_then(|base| affinity(base, tables));
-            let mut bound_branches = Vec::new();
-            for (when, then) in branches {
-                let when = bind_with(when, tables, aggregates)?;
-                // Without a base there is no comparison, so no conversion.
-                let convert = match base {
-                    Some(_) => conversion(base_affinity, affinity(&when, tables)),
-                    None => Conversion::None,
-                };
-                bound_branches.push((convert, when, bind_with(then, tables, aggregates)?));
-            }
-            let otherwise = otherwise
-                .as_deref()
-                .map(|otherwise| bind_with(otherwise, tables, aggregates))
-                .transpose()?;
-            Bound::Case {
-                base: base.map(Box::new),
-                branches: bound_branches,
-                otherwise: otherwise.map(Box::new),
-            }
-        }
+        } => bind_case(base, branches, otherwise, tables, aggregates),
         Expr::Aggregate {
             func,
             arg,
             distinct,
             separator,
+        } => bind_aggregate(*func, arg, *distinct, separator, tables, aggregates),
+    }
+}
+
+/// A node with one child: `make` gives the bound node of the bound child.
+#[inline(never)]
+fn bind_unary(
+    inner: &Expr,
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+    make: fn(Box<Bound>) -> Bound,
+) -> Result<Bound> {
+    Ok(make(Box::new(bind_with(inner, tables, aggregates)?)))
+}
+
+/// [`bind_unary`] for a node that has more than the child.
+#[inline(never)]
+fn bind_unary_with(
+    inner: &Expr,
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+    make: impl FnOnce(Box<Bound>) -> Bound,
+) -> Result<Bound> {
+    Ok(make(Box::new(bind_with(inner, tables, aggregates)?)))
+}
+
+#[inline(never)]
+fn bind_inner(
+    test: &SubqueryTest,
+    column: Option<Affinity>,
+    select: &Select,
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<Bound> {
+    let test = match test {
+        SubqueryTest::Scalar => Test::Scalar(column),
+        SubqueryTest::Exists => Test::Exists,
+        SubqueryTest::In {
+            negated,
+            value,
+            list,
         } => {
-            let Some(specs) = aggregates.as_mut() else {
-                let name = func.name();
-                return Err(Error::Sql(format!("misuse of aggregate function {name}()")));
-            };
-            // The argument of an aggregate has no aggregate in it.
-            let arg = arg
-                .as_deref()
-                .map(|arg| bind_with(arg, tables, &mut None))
-                .transpose()?;
-            let separator = separator
-                .as_deref()
-                .map(|sep| bind_with(sep, tables, &mut None))
-                .transpose()?;
-            specs.push(AggregateSpec {
-                func: *func,
-                arg,
-                distinct: *distinct,
-                separator,
-            });
-            Bound::Aggregate(specs.len() - 1)
+            let value = bind_with(value, tables, aggregates)?;
+            let convert = conversion(affinity(&value, tables), column);
+            Test::In(convert, *negated, Box::new(value), list.clone())
         }
+    };
+    Ok(Bound::Subquery(test, Box::new(select.clone())))
+}
+
+#[inline(never)]
+fn bind_raise(
+    action: ConflictAction,
+    message: &Option<Box<Expr>>,
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<Bound> {
+    Ok(Bound::Raise(
+        action,
+        match message {
+            Some(message) => Some(Box::new(bind_with(message, tables, aggregates)?)),
+            None => None,
+        },
+    ))
+}
+
+#[inline(never)]
+fn bind_function(
+    name: &str,
+    args: &[Expr],
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<Bound> {
+    Ok(Bound::Function(
+        name.to_ascii_lowercase(),
+        args.iter()
+            .map(|arg| bind_with(arg, tables, aggregates))
+            .collect::<Result<Vec<_>>>()?,
+    ))
+}
+
+#[inline(never)]
+fn bind_compare(
+    op: CompareOp,
+    left: &Expr,
+    right: &Expr,
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<Bound> {
+    let (left, right) = bind_pair(left, right, tables, aggregates)?;
+    let convert = conversion(affinity(&left, tables), affinity(&right, tables));
+    Ok(Bound::Compare(op, convert, left, right))
+}
+
+#[inline(never)]
+fn bind_fold(
+    and: bool,
+    left: &Expr,
+    right: &Expr,
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<Bound> {
+    let (left, right) = bind_pair(left, right, tables, aggregates)?;
+    Ok(fold(and, left, right))
+}
+
+#[inline(never)]
+fn bind_binary(
+    op: BinaryOp,
+    left: &Expr,
+    right: &Expr,
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<Bound> {
+    let (left, right) = bind_pair(left, right, tables, aggregates)?;
+    Ok(Bound::Binary(op, left, right))
+}
+
+#[inline(never)]
+fn bind_pattern(
+    op: PatternOp,
+    negated: bool,
+    value: &Expr,
+    pattern: &Expr,
+    escape: &Option<Box<Expr>>,
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<Bound> {
+    let (value, pattern) = bind_pair(value, pattern, tables, aggregates)?;
+    let escape = match escape.as_deref().map(constant) {
+        None => Escape::None,
+        Some(Some(literal)) => escape_of(literal)?,
+        Some(None) => {
+            return Err(Error::Unsupported(
+                "an ESCAPE that is not a constant".into(),
+            ))
+        }
+    };
+    Ok(Bound::Pattern {
+        op,
+        negated,
+        escape,
+        value,
+        pattern,
     })
+}
+
+#[inline(never)]
+fn bind_between(
+    negated: bool,
+    value: &Expr,
+    low: &Expr,
+    high: &Expr,
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<Bound> {
+    let value = bind_with(value, tables, aggregates)?;
+    let (low, high) = bind_pair(low, high, tables, aggregates)?;
+    let own = affinity(&value, tables);
+    Ok(Bound::Between {
+        negated,
+        value: Box::new(value),
+        low: (conversion(own, affinity(&low, tables)), low),
+        high: (conversion(own, affinity(&high, tables)), high),
+    })
+}
+
+#[inline(never)]
+fn bind_in_list(
+    negated: bool,
+    value: &Expr,
+    list: &[Expr],
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<Bound> {
+    let value = bind_with(value, tables, aggregates)?;
+    let convert = conversion(affinity(&value, tables), None);
+    let items = list
+        .iter()
+        .map(|item| bind_with(item, tables, aggregates))
+        .collect::<Result<Vec<Bound>>>()?;
+    Ok(Bound::InList(convert, negated, Box::new(value), items))
+}
+
+#[inline(never)]
+fn bind_case(
+    base: &Option<Box<Expr>>,
+    branches: &[(Expr, Expr)],
+    otherwise: &Option<Box<Expr>>,
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<Bound> {
+    let base = base
+        .as_deref()
+        .map(|base| bind_with(base, tables, aggregates))
+        .transpose()?;
+    let base_affinity = base.as_ref().and_then(|base| affinity(base, tables));
+    let mut bound_branches = Vec::new();
+    for (when, then) in branches {
+        let when = bind_with(when, tables, aggregates)?;
+        // Without a base there is no comparison, so no conversion.
+        let convert = match base {
+            Some(_) => conversion(base_affinity, affinity(&when, tables)),
+            None => Conversion::None,
+        };
+        bound_branches.push((convert, when, bind_with(then, tables, aggregates)?));
+    }
+    let otherwise = otherwise
+        .as_deref()
+        .map(|otherwise| bind_with(otherwise, tables, aggregates))
+        .transpose()?;
+    Ok(Bound::Case {
+        base: base.map(Box::new),
+        branches: bound_branches,
+        otherwise: otherwise.map(Box::new),
+    })
+}
+
+#[inline(never)]
+fn bind_aggregate(
+    func: AggregateFunc,
+    arg: &Option<Box<Expr>>,
+    distinct: bool,
+    separator: &Option<Box<Expr>>,
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<Bound> {
+    let Some(specs) = aggregates.as_mut() else {
+        let name = func.name();
+        return Err(Error::Sql(format!("misuse of aggregate function {name}()")));
+    };
+    // The argument of an aggregate has no aggregate in it.
+    let arg = arg
+        .as_deref()
+        .map(|arg| bind_with(arg, tables, &mut None))
+        .transpose()?;
+    let separator = separator
+        .as_deref()
+        .map(|sep| bind_with(sep, tables, &mut None))
+        .transpose()?;
+    specs.push(AggregateSpec {
+        func,
+        arg,
+        distinct,
+        separator,
+    });
+    Ok(Bound::Aggregate(specs.len() - 1))
 }
 
 /// `left AND right` (`and`) or `left OR right`. A side that is an integer
@@ -561,44 +689,35 @@ pub(crate) fn column_name(bound: &Bound, tables: &[Table]) -> Option<String> {
 }
 
 /// The value of the expression for one row, or the error of a function.
+///
+/// A deep expression has one frame of this function for each level. So each
+/// arm that has more than a call is a function of its own, and the frame of
+/// this function stays small (see `depth`).
 pub(crate) fn eval(bound: &Bound, row: &Row) -> Result<Value> {
     match bound {
-        Bound::Literal(value) | Bound::Outer(value, _, _) => Ok(value.clone()),
+        Bound::Literal(value) | Bound::Outer(value, _, _) | Bound::Folded(value, _) => {
+            Ok(value.clone())
+        }
         Bound::Subquery(test, select) => eval_subquery(test, select, row),
         Bound::Column(index) => Ok(row.values[*index].clone()),
         Bound::Rowid(source) => Ok(row.rowids[*source].map_or(Value::Null, Value::Integer)),
-        Bound::Not(inner) => Ok(from_truth(truth(&eval(inner, row)?).map(|t| !t))),
-        Bound::Compare(op, convert, left, right) => {
-            Ok(compare(*op, eval(left, row)?, eval(right, row)?, *convert))
-        }
-        // Both sides are evaluated, as before: no short-circuit.
-        Bound::And(left, right) => Ok(from_truth(and(
-            truth(&eval(left, row)?),
-            truth(&eval(right, row)?),
-        ))),
-        Bound::Or(left, right) => Ok(from_truth(or(
-            truth(&eval(left, row)?),
-            truth(&eval(right, row)?),
-        ))),
-        Bound::Binary(op, left, right) => Ok(arith(*op, eval(left, row)?, eval(right, row)?)),
-        Bound::Negate(inner) => Ok(negate(eval(inner, row)?)),
-        Bound::Cast(affinity, inner) => Ok(cast(eval(inner, row)?, *affinity)),
-        Bound::BitNot(inner) => Ok(bit_not(eval(inner, row)?)),
         Bound::Plus(inner) => eval(inner, row),
-        Bound::Folded(value, _) => Ok(value.clone()),
+        Bound::Not(inner) => eval_not(inner, row),
+        Bound::Compare(op, convert, left, right) => eval_compare(*op, *convert, left, right, row),
+        // Both sides are evaluated, as before: no short-circuit.
+        Bound::And(left, right) => eval_and(left, right, row),
+        Bound::Or(left, right) => eval_or(left, right, row),
+        Bound::Binary(op, left, right) => eval_binary(*op, left, right, row),
+        Bound::Negate(inner) => eval_negate(inner, row),
+        Bound::Cast(affinity, inner) => eval_cast(*affinity, inner, row),
+        Bound::BitNot(inner) => eval_bit_not(inner, row),
         Bound::Pattern {
             op,
             negated,
             escape,
             value,
             pattern,
-        } => Ok(pattern_value(
-            *op,
-            *negated,
-            *escape,
-            &eval(value, row)?,
-            &eval(pattern, row)?,
-        )),
+        } => eval_pattern(*op, *negated, *escape, value, pattern, row),
         // The executor replaces each aggregate by its result before this.
         Bound::Aggregate(_) => Ok(Value::Null),
         Bound::Between {
@@ -606,25 +725,12 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Result<Value> {
             value,
             low,
             high,
-        } => {
-            let value = eval(value, row)?;
-            let least = against(CompareOp::Ge, &value, low, row)?;
-            let most = against(CompareOp::Le, &value, high, row)?;
-            let inside = and(least, most);
-            Ok(from_truth(if *negated {
-                inside.map(|t| !t)
-            } else {
-                inside
-            }))
-        }
+        } => eval_between(*negated, value, low, high, row),
         Bound::IsTruth {
             negated,
             value,
-            truth: wanted,
-        } => {
-            let is = truth(&eval(value, row)?) == Some(*wanted);
-            Ok(Value::Integer(i64::from(is != *negated)))
-        }
+            truth,
+        } => eval_is_truth(*negated, value, *truth, row),
         Bound::InList(convert, negated, value, items) => {
             eval_in(*convert, *negated, value, items, row)
         }
@@ -633,28 +739,129 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Result<Value> {
             branches,
             otherwise,
         } => eval_case(base.as_deref(), branches, otherwise.as_deref(), row),
-        Bound::Function(name, args) => {
-            if let Some(value) = eval_lazy(name, args, row)? {
-                return Ok(value);
-            }
-            let values = args
-                .iter()
-                .map(|arg| eval(arg, row))
-                .collect::<Result<Vec<_>>>()?;
-            function::call(name, values)
-        }
-        Bound::Raise(action, message) => {
-            // The message is text; a NULL message is empty.
-            let text = match message {
-                Some(message) => match cast(eval(message, row)?, Affinity::Text) {
-                    Value::Text(text) => text,
-                    _ => String::new(),
-                },
-                None => String::new(),
-            };
-            Err(raise_error(*action, text))
-        }
+        Bound::Function(name, args) => eval_function(name, args, row),
+        Bound::Raise(action, message) => eval_raise(*action, message.as_deref(), row),
     }
+}
+
+#[inline(never)]
+fn eval_not(inner: &Bound, row: &Row) -> Result<Value> {
+    Ok(from_truth(truth(&eval(inner, row)?).map(|t| !t)))
+}
+
+#[inline(never)]
+fn eval_compare(
+    op: CompareOp,
+    convert: Conversion,
+    left: &Bound,
+    right: &Bound,
+    row: &Row,
+) -> Result<Value> {
+    Ok(compare(op, eval(left, row)?, eval(right, row)?, convert))
+}
+
+#[inline(never)]
+fn eval_and(left: &Bound, right: &Bound, row: &Row) -> Result<Value> {
+    Ok(from_truth(and(
+        truth(&eval(left, row)?),
+        truth(&eval(right, row)?),
+    )))
+}
+
+#[inline(never)]
+fn eval_or(left: &Bound, right: &Bound, row: &Row) -> Result<Value> {
+    Ok(from_truth(or(
+        truth(&eval(left, row)?),
+        truth(&eval(right, row)?),
+    )))
+}
+
+#[inline(never)]
+fn eval_binary(op: BinaryOp, left: &Bound, right: &Bound, row: &Row) -> Result<Value> {
+    Ok(arith(op, eval(left, row)?, eval(right, row)?))
+}
+
+#[inline(never)]
+fn eval_negate(inner: &Bound, row: &Row) -> Result<Value> {
+    Ok(negate(eval(inner, row)?))
+}
+
+#[inline(never)]
+fn eval_cast(affinity: Affinity, inner: &Bound, row: &Row) -> Result<Value> {
+    Ok(cast(eval(inner, row)?, affinity))
+}
+
+#[inline(never)]
+fn eval_bit_not(inner: &Bound, row: &Row) -> Result<Value> {
+    Ok(bit_not(eval(inner, row)?))
+}
+
+#[inline(never)]
+fn eval_pattern(
+    op: PatternOp,
+    negated: bool,
+    escape: Escape,
+    value: &Bound,
+    pattern: &Bound,
+    row: &Row,
+) -> Result<Value> {
+    Ok(pattern_value(
+        op,
+        negated,
+        escape,
+        &eval(value, row)?,
+        &eval(pattern, row)?,
+    ))
+}
+
+#[inline(never)]
+fn eval_between(
+    negated: bool,
+    value: &Bound,
+    low: &(Conversion, Box<Bound>),
+    high: &(Conversion, Box<Bound>),
+    row: &Row,
+) -> Result<Value> {
+    let value = eval(value, row)?;
+    let least = against(CompareOp::Ge, &value, low, row)?;
+    let most = against(CompareOp::Le, &value, high, row)?;
+    let inside = and(least, most);
+    Ok(from_truth(if negated {
+        inside.map(|t| !t)
+    } else {
+        inside
+    }))
+}
+
+#[inline(never)]
+fn eval_is_truth(negated: bool, value: &Bound, wanted: bool, row: &Row) -> Result<Value> {
+    let is = truth(&eval(value, row)?) == Some(wanted);
+    Ok(Value::Integer(i64::from(is != negated)))
+}
+
+#[inline(never)]
+fn eval_function(name: &str, args: &[Bound], row: &Row) -> Result<Value> {
+    if let Some(value) = eval_lazy(name, args, row)? {
+        return Ok(value);
+    }
+    let values = args
+        .iter()
+        .map(|arg| eval(arg, row))
+        .collect::<Result<Vec<_>>>()?;
+    function::call(name, values)
+}
+
+#[inline(never)]
+fn eval_raise(action: ConflictAction, message: Option<&Bound>, row: &Row) -> Result<Value> {
+    // The message is text; a NULL message is empty.
+    let text = match message {
+        Some(message) => match cast(eval(message, row)?, Affinity::Text) {
+            Value::Text(text) => text,
+            _ => String::new(),
+        },
+        None => String::new(),
+    };
+    Err(raise_error(action, text))
 }
 
 /// Give what the test of a subquery gives for the row. A correlated

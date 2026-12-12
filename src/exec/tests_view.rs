@@ -127,3 +127,145 @@ fn a_view_without_a_column_list_takes_the_names_of_its_select() {
     );
     assert_eq!(db.query("SELECT x FROM v").unwrap().columns, ["x"]);
 }
+
+/// Run `test` on a thread with the stack of 8 MiB: a chain at the limit
+/// must fit in the stack of a program, also in a build with no
+/// optimization.
+fn on_the_stack_of_a_program(test: fn()) {
+    let thread = std::thread::Builder::new().stack_size(8 << 20);
+    thread.spawn(test).unwrap().join().unwrap();
+}
+
+#[test]
+fn a_chain_of_views_has_a_limit() {
+    use super::depth::MAX_LEVELS;
+    on_the_stack_of_a_program(|| {
+        let mut db = database("CREATE TABLE t(a); INSERT INTO t VALUES (1);");
+        db.query("CREATE VIEW v0 AS SELECT a FROM t").unwrap();
+        for i in 1..MAX_LEVELS + 2 {
+            let sql = format!("CREATE VIEW v{i} AS SELECT a FROM v{}", i - 1);
+            db.query(&sql).unwrap();
+        }
+        let rows = db.query(&format!("SELECT a FROM v{}", MAX_LEVELS - 1));
+        assert_eq!(rows.unwrap().rows, [[crate::Value::Integer(1)]]);
+        let error = sql_error(&mut db, &format!("SELECT a FROM v{MAX_LEVELS}"));
+        assert_eq!(error, "VIEWs and/or subqueries nested too deep");
+        // The error leaves nothing behind: the next query runs.
+        assert!(db.query("SELECT a FROM v1").is_ok());
+        // A subquery in an expression is a level, as a view is.
+        let sql = format!("SELECT (SELECT a FROM v{})", MAX_LEVELS - 1);
+        assert_eq!(sql_error(&mut db, &sql), error);
+    });
+}
+
+#[test]
+fn a_chain_of_views_with_tall_expressions_has_a_limit() {
+    on_the_stack_of_a_program(|| {
+        let mut db = database("CREATE TABLE t(a); INSERT INTO t VALUES (1);");
+        db.query("CREATE VIEW v0 AS SELECT a FROM t").unwrap();
+        let pad = " + 0".repeat(19);
+        for i in 1..27 {
+            let sql = format!(
+                "CREATE VIEW v{i} AS SELECT (SELECT a FROM v{}){pad} AS a",
+                i - 1
+            );
+            db.query(&sql).unwrap();
+        }
+        // 25 views with a way of 20 nodes to the subquery: the sum is 500.
+        assert!(db.query("SELECT a FROM v25").is_ok());
+        let error = sql_error(&mut db, "SELECT a FROM v26");
+        assert_eq!(error, "Expression tree is too large (maximum depth 500)");
+        assert!(db.query("SELECT a FROM v25").is_ok());
+        // The same with a subquery that reads a column of its query, which
+        // runs for each row.
+        db.query("CREATE VIEW c0 AS SELECT a FROM t").unwrap();
+        for i in 1..27 {
+            let sql = format!(
+                "CREATE VIEW c{i} AS SELECT (SELECT a FROM c{} WHERE c{}.a = t.a){pad} AS a FROM t",
+                i - 1,
+                i - 1
+            );
+            db.query(&sql).unwrap();
+        }
+        assert_eq!(sql_error(&mut db, "SELECT a FROM c26"), error);
+    });
+}
+
+#[test]
+fn a_join_of_many_sources_uses_no_stack() {
+    // A thread of 2 MiB: one frame for each source would not fit.
+    let thread = std::thread::Builder::new().stack_size(2 << 20);
+    thread
+        .spawn(|| {
+            let mut db = database("CREATE TABLE t(a); INSERT INTO t VALUES (1);");
+            let many = |kind: &str, on: &str| {
+                let join = format!(" {kind} t AS x{{}} {on}");
+                let mut from = "t AS x0".to_string();
+                for i in 1..3000 {
+                    from += &join.replace("{}", &i.to_string());
+                }
+                format!("SELECT count(*) FROM {from}")
+            };
+            let one = [[crate::Value::Integer(1)]];
+            assert_eq!(db.query(&many("JOIN", "ON 1")).unwrap().rows, one);
+            assert_eq!(db.query(&many("LEFT JOIN", "ON 1")).unwrap().rows, one);
+            assert_eq!(db.query(&many("RIGHT JOIN", "ON 1")).unwrap().rows, one);
+            assert_eq!(db.query(&many("FULL JOIN", "ON 1")).unwrap().rows, one);
+            // The last source has no match: the row of the left join has
+            // NULLs, and the row of the right join comes after the others.
+            let last = many("LEFT JOIN", "ON x0.a = 2");
+            assert_eq!(db.query(&last).unwrap().rows, one);
+            let all = db.query(&many(",", "")).unwrap();
+            assert_eq!(all.rows, one);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn a_join_gives_its_rows_in_the_order_of_the_sources() {
+    let mut db = database(
+        "CREATE TABLE a(x); INSERT INTO a VALUES (1), (2), (NULL);\
+         CREATE TABLE b(y); INSERT INTO b VALUES (2), (3);\
+         CREATE TABLE e(z);",
+    );
+    let rows = |db: &mut Database, sql: &str| {
+        let result = db.query(sql).unwrap();
+        let text = |value: &crate::Value| match value {
+            crate::Value::Integer(n) => n.to_string(),
+            _ => "N".to_string(),
+        };
+        let line = |row: &Vec<crate::Value>| row.iter().map(text).collect::<String>();
+        result.rows.iter().map(line).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(rows(&mut db, "SELECT x, y FROM a, b"), "12 13 22 23 N2 N3");
+    assert_eq!(
+        rows(&mut db, "SELECT x, y FROM a LEFT JOIN b ON x = y"),
+        "1N 22 NN"
+    );
+    assert_eq!(
+        rows(&mut db, "SELECT x, y FROM a RIGHT JOIN b ON x = y"),
+        "22 N3"
+    );
+    assert_eq!(
+        rows(&mut db, "SELECT x, y FROM a FULL JOIN b ON x = y"),
+        "1N 22 NN N3"
+    );
+    assert_eq!(rows(&mut db, "SELECT x, z FROM a, e"), "");
+    assert_eq!(
+        rows(&mut db, "SELECT x, z FROM a LEFT JOIN e ON 1"),
+        "1N 2N NN"
+    );
+    assert_eq!(
+        rows(
+            &mut db,
+            "SELECT x, z, y FROM a LEFT JOIN e ON 1 JOIN b ON y = 3"
+        ),
+        "1N3 2N3 NN3"
+    );
+    assert_eq!(
+        rows(&mut db, "SELECT z, y FROM e RIGHT JOIN b ON 1"),
+        "N2 N3"
+    );
+}

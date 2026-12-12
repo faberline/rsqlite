@@ -7,6 +7,7 @@
 //! result columns of its query. A compound that reads its own table is a
 //! recursive query (see `recursive`).
 
+use super::depth::{too_deep, too_tall, MAX_HEIGHT, MAX_LEVELS};
 use super::expr::{affinity, Bound, Outer, Test};
 use super::recursive::run_common_compound;
 use super::select::{numbered, run_select_typed, Rows};
@@ -30,6 +31,11 @@ pub(super) struct Context {
     /// The next select that runs is a recursive select: it cannot be an
     /// aggregate query.
     pub(super) recursive_select: bool,
+    /// The queries that run now, one inside the other (see `depth`).
+    levels: usize,
+    /// The sum of the heights of the expressions on the way down to the
+    /// query that runs now (see `depth`).
+    height: usize,
 }
 
 /// A common table whose query runs now.
@@ -48,6 +54,36 @@ struct Running {
 type Step = (Vec<String>, Vec<Option<Affinity>>, Rows);
 
 impl Context {
+    /// Run `body` as a query one level deeper. Gives the error of the
+    /// reference when the queries are too deep: the check comes before the
+    /// query goes in, and the count goes back after it, also after an error.
+    pub(super) fn level<T>(&mut self, body: impl FnOnce(&mut Context) -> Result<T>) -> Result<T> {
+        if self.levels > MAX_LEVELS {
+            return Err(too_deep());
+        }
+        self.levels += 1;
+        let outcome = body(self);
+        self.levels -= 1;
+        outcome
+    }
+
+    /// Run `body`, a query inside an expression, with `height` more in the
+    /// sum of the heights of the expressions. The count goes back after
+    /// `body`, also after an error.
+    pub(super) fn tall<T>(
+        &mut self,
+        height: usize,
+        body: impl FnOnce(&mut Context) -> Result<T>,
+    ) -> Result<T> {
+        if self.height + height > MAX_HEIGHT {
+            return Err(too_tall());
+        }
+        self.height += height;
+        let outcome = body(self);
+        self.height -= height;
+        outcome
+    }
+
     /// Run `body` with the tables of `with` in scope.
     pub(super) fn scoped<T>(
         &mut self,
