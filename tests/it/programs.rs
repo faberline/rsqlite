@@ -282,6 +282,10 @@ fn sqlite3_opens_the_file_of_a_killed_rsqlite() {
     };
     assert_eq!(last, new);
     assert!(last >= committed, "{last} after {committed} commits");
-    assert!(!dir.file("a.db-journal").exists());
+    // The kill can leave a journal with no bytes: rsqlite made the file and
+    // wrote nothing, or the commit was complete. sqlite3 does not remove such
+    // a file when it reads. A journal with content must be gone.
+    let left = std::fs::metadata(dir.file("a.db-journal")).map_or(0, |m| m.len());
+    assert_eq!(left, 0, "the journal was not put back");
     integrity_ok(&db);
 }

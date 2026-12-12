@@ -740,7 +740,40 @@ RSQLITE_PROPERTY_CASES=2000 cargo test --test it random_statements -- --nocaptur
 RSQLITE_PROPERTY_SEED=42 cargo test --test it random_statements
 ```
 
-`RSQLITE_PROPERTY_SEED` also runs the one seed in `src/btree/tests_property.rs`.
+`RSQLITE_PROPERTY_SEED` also runs the one seed in `src/btree/tests_property.rs`
+and in `src/storage/tests_crash.rs`.
+
+A third property test, `src/storage/tests_crash.rs`, checks the rollback
+journal. A case is made from a seed: a page size (512, 1024 or 4096), one or
+two tables with up to two indexes and some rows (the reference program makes
+the file; some cases start with a file of no bytes), and one transaction of 1
+to 8 statements, or `VACUUM`. Some cases add, free or cut many pages. The
+test runs the commit on a pager with two storages of its own (the database and
+the journal) and stops it at each step: a write, a change of the size or a
+sync (at most 60 steps for a case; the steps around each sync and around the
+removal of the journal are always in). A stop gives three images of the two
+files: all writes, the writes up to the last sync, and the writes up to the
+last sync with some of the later ones (the last one can be cut in the middle
+of a page). rsqlite opens each image. It must read the rows from before the
+transaction, and the file must be the old file byte for byte. It may read the
+rows from after the transaction only when the database was synced and the
+journal is gone. The reference program opens a copy of some images and must
+read the same rows, and `PRAGMA integrity_check` must give `ok`. The test also
+checks `ROLLBACK`, a statement with a `UNIQUE` conflict in the middle of many
+rows, a hot journal that the reference program leaves (it runs the
+transaction with a cache of 2 pages), and journals that are damaged (the
+header, the number of records, a checksum, a cut, bytes added): rsqlite and
+the reference program must read the same rows. A failure (also a panic) prints
+the seed, the step, the image and the statements. The test cannot find a fault
+that needs a storage that keeps the writes in another order, or a fault in
+the sync of a directory.
+
+```bash
+# 500 cases from a new start seed (the test prints the start seed)
+RSQLITE_PROPERTY_CASES=500 cargo test --lib tests_crash -- --nocapture
+# run the one case of a seed again
+RSQLITE_PROPERTY_SEED=42 cargo test --lib tests_crash
+```
 
 `rsqlite` does not accept `PRAGMA page_size`. To run the SQL of a report by
 hand, put the part under `-- schema` in the file `schema.sql` and the

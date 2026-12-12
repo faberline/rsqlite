@@ -62,6 +62,17 @@ impl Database {
         })
     }
 
+    /// Run SQL on a pager that the test made, for example with a journal
+    /// of its own.
+    #[cfg(test)]
+    pub(crate) fn with_pager(pager: Pager) -> Database {
+        Database {
+            pager,
+            temp: None,
+            explicit: false,
+        }
+    }
+
     /// The number of page reads so far. A test uses the difference of two values to measure a query.
     pub fn pages_read(&self) -> u64 {
         self.pager.pages_read()

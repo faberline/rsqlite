@@ -29,6 +29,17 @@ State: draft. The crate has the `Database` API (`src/db.rs`) with the file reade
   program calls `ok` gives the same rows.
   The target does not read a view and does not change a file that has a view
   or a trigger: the SQL of a view in a changed file can run without end.
+- A crash or a loss of power in the middle of a commit leaves the database as
+  it was before the transaction or as it is after it, and the next open puts
+  the old pages back from the journal. A hot journal is also untrusted input:
+  a damaged journal (the header, the number of records, a checksum, a cut, or
+  bytes added) gives an error or the same rows as the reference program, and
+  not a panic. The test `src/storage/tests_crash.rs` stops the commit of
+  random transactions at each step and damages the journals. The removal of
+  the journal is not synced: when the power fails just after a commit returned
+  and before the removal reaches the disk, the commit can be lost, and the
+  next open gives the database from before it (SQLite does the same with its
+  default settings). The test accepts that.
 - The crate forbids `unsafe` code.
 - The product links no C code.
 

@@ -119,6 +119,11 @@ pub(crate) fn roll_back(
         if head[..8] != MAGIC || !is_size(sector, 32) || !is_size(page_size, 512) {
             break;
         }
+        // A header that is shorter than its sector is not a whole header.
+        // It does not change the database, also when it says "no pages".
+        if offset + u64::from(sector) > size {
+            break;
+        }
         let page_bytes = u64::from(page_size);
         if offset == 0 {
             db.set_size(u64::from(initial_pages) * page_bytes)?;
@@ -221,6 +226,22 @@ mod tests {
             let mut db = database(&changed);
             roll_back(&mut db, &mut journal, &|_| true).unwrap();
             assert_eq!(db.bytes(), database(&[1, 8, 9]).bytes(), "{damage}");
+        }
+    }
+
+    #[test]
+    fn a_journal_with_a_header_shorter_than_its_sector_changes_nothing() {
+        // The header says that the database had no page. Without the whole
+        // header, the journal must not cut the database to nothing.
+        for cut in [1, 60, 484] {
+            let mut journal = MemStorage::default();
+            write_journal(&mut journal, 5, 0, 512, &[]).unwrap();
+            let size = journal.size().unwrap();
+            journal.set_size(size - cut).unwrap();
+            let mut db = database(&[7, 8]);
+            roll_back(&mut db, &mut journal, &|_| true).unwrap();
+            assert_eq!(db.bytes(), database(&[7, 8]).bytes(), "{cut}");
+            assert!(journal.bytes().is_empty());
         }
     }
 

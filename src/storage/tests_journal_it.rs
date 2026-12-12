@@ -2,60 +2,12 @@
 //! a commit, and the list of free pages. The reference program checks each
 //! file that rsqlite writes.
 
-use super::file::{MemStorage, Storage};
+use super::file::MemStorage;
 use super::pager::Pager;
+use super::tests_faulty::Crash;
 use crate::error::{Error, Result};
 use crate::reference::{self, TempDir, Val};
-use std::cell::Cell;
 use std::path::Path;
-use std::rc::Rc;
-
-/// A storage that fails when the budget of changes is used up. `durable`
-/// holds the bytes as they were at the last sync: a loss of power can lose
-/// the later writes.
-struct Faulty {
-    inner: MemStorage,
-    durable: MemStorage,
-    budget: Rc<Cell<u32>>,
-}
-
-impl Faulty {
-    fn spend(&mut self) -> Result<()> {
-        match self.budget.get() {
-            0 => Err(Error::Io("the test stopped the storage".into())),
-            left => {
-                self.budget.set(left - 1);
-                Ok(())
-            }
-        }
-    }
-}
-
-impl Storage for Faulty {
-    fn size(&mut self) -> Result<u64> {
-        self.inner.size()
-    }
-
-    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
-        self.inner.read_at(offset, buf)
-    }
-
-    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
-        self.spend()?;
-        self.inner.write_at(offset, bytes)
-    }
-
-    fn set_size(&mut self, size: u64) -> Result<()> {
-        self.spend()?;
-        self.inner.set_size(size)
-    }
-
-    fn sync(&mut self) -> Result<()> {
-        self.spend()?;
-        self.durable.set_size(0)?;
-        self.durable.write_at(0, &self.inner.bytes())
-    }
-}
 
 fn text(value: &str) -> Val {
     Val::Text(value.into())
@@ -108,23 +60,14 @@ fn a_crash_at_each_step_of_a_commit_keeps_the_old_database() {
 
     let mut steps = 0;
     loop {
-        let budget = Rc::new(Cell::new(steps));
-        let parts: Vec<(MemStorage, MemStorage)> = [base.clone(), Vec::new()]
-            .into_iter()
-            .map(|bytes| (MemStorage::new(bytes.clone()), MemStorage::new(bytes)))
-            .collect();
-        let faulty = |index: usize| -> Box<dyn Storage> {
-            Box::new(Faulty {
-                inner: parts[index].0.clone(),
-                durable: parts[index].1.clone(),
-                budget: budget.clone(),
-            })
-        };
-        let mut pager = Pager::with_journal(faulty(0), faulty(1)).unwrap();
+        let crash = Crash::new(&base, &[], steps);
+        let (storage, journal) = crash.storages();
+        let mut pager = Pager::with_journal(storage, journal).unwrap();
         if change(&mut pager).is_ok() {
             // The commit is complete: the new database is correct.
-            assert!(parts[1].0.bytes().is_empty());
-            std::fs::write(&db, parts[0].0.bytes()).unwrap();
+            let (new_db, journal_bytes) = crash.all();
+            assert!(journal_bytes.is_empty());
+            std::fs::write(&db, new_db).unwrap();
             let new_state = reference_state(&db);
             assert_eq!(new_state[1], [Val::Int(3)]);
             assert_eq!(
@@ -136,10 +79,7 @@ fn a_crash_at_each_step_of_a_commit_keeps_the_old_database() {
         let err = pager.read_page(1).unwrap_err();
         assert!(matches!(err, Error::Io(_)), "{err}");
         // The crash can keep the writes after the last sync, or lose them.
-        let images = [
-            (parts[0].0.bytes(), parts[1].0.bytes()),
-            (parts[0].1.bytes(), parts[1].1.bytes()),
-        ];
+        let images = [crash.all(), crash.durable()];
         for (index, (db_bytes, journal_bytes)) in images.into_iter().enumerate() {
             // rsqlite puts the old pages back.
             let storage = MemStorage::new(db_bytes.clone());
