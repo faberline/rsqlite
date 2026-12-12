@@ -3,6 +3,20 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- A write into a large table was slow. Each new row read the table from its
+  first row to find out if the new rowid was there, and read each `UNIQUE`
+  index two times from its first entry. So two times the rows took four times
+  the work: one `INSERT` of 32,000 rows took 37 seconds. A write now finds the
+  rowid and the conflicts with a search in the tree, and the same `INSERT`
+  takes about one second. The conflicts, their order and their actions are the
+  same as before.
+- An `UPDATE` that keeps the rowid now changes the row in its page, when the
+  new row fits. Before, it removed the row and added it again.
+
 ## [0.5.0] - 2026-12-13
 
 Safety: damaged files, crashes, a loss of power and very deep statements.

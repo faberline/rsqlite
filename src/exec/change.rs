@@ -13,7 +13,7 @@ use super::returning::returning_rows;
 use super::select::QueryResult;
 use super::table::Table;
 use super::trigger::{check_triggers, fire_triggers, row_triggers, Change};
-use crate::btree::{delete_row, insert_new_row, TableCursor};
+use crate::btree::{delete_row, insert_new_row, replace_payload, TableCursor};
 use crate::error::{Error, Result};
 use crate::format::{decode_record, encode_record};
 use crate::schema::read_schema;
@@ -368,13 +368,18 @@ pub(super) fn replace_row(
     }
     let record = encode_record(&new);
     if new_rowid == rowid {
-        delete_row(pager, table.root_page, rowid)?;
-        insert_new_row(pager, table.root_page, rowid, &record)?;
+        // The row keeps its place: one read and one write of its page, when
+        // the new cell fits. Else the row goes out and comes in again.
+        if !replace_payload(pager, table.root_page, rowid, &record)? {
+            delete_row(pager, table.root_page, rowid)?;
+            insert_new_row(pager, table.root_page, rowid, &record)?;
+        }
     } else {
         // The conflict check above found no row of the new rowid.
         insert_new_row(pager, table.root_page, new_rowid, &record)?;
         delete_row(pager, table.root_page, rowid)?;
     }
-    insert_keys(pager, table, &index_row, new_rowid)?;
+    // `conflicts` found each conflict and `resolve_conflicts` removed it.
+    insert_keys(pager, table, &index_row, new_rowid, true)?;
     Ok(Some(index_row))
 }

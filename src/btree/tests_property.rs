@@ -15,6 +15,7 @@ use super::index_page::{IndexCell, IndexPage};
 use super::insert::insert_row;
 use super::page::{LeafCell, TablePage};
 use super::table_free::free_table_tree;
+use super::update::replace_payload;
 use super::TableCursor;
 use crate::format::{encode_record, Header};
 use crate::storage::{MemStorage, Pager};
@@ -536,6 +537,47 @@ fn run_table_case(seed: u64) {
 fn random_table_changes_keep_the_tree_and_the_pages_right() {
     for seed in seeds() {
         run_table_case(seed);
+    }
+}
+
+/// Random rows get a new payload in place, or (when the new cell does not
+/// fit in its leaf) go out and come in again, as `UPDATE` does.
+fn run_replace_case(seed: u64) {
+    let mut rng = Rng::new(seed);
+    let mut pager = pager(true);
+    let mut model: BTreeMap<i64, Vec<u8>> = BTreeMap::new();
+    for step in 0..STEPS {
+        let context = format!("replace seed {seed}, step {step}");
+        if step < 150 || model.is_empty() || rng.below(10) == 0 {
+            let rowid = rng.below(400) as i64 * 3 - 20;
+            let payload = vec![rowid as u8; table_size(&mut rng)];
+            if insert_row(&mut pager, 2, rowid, &payload).unwrap() {
+                model.insert(rowid, payload);
+            }
+        } else {
+            let rowids: Vec<i64> = model.keys().copied().collect();
+            let rowid = rowids[rng.below(rowids.len())];
+            let payload = vec![!(rowid as u8); table_size(&mut rng)];
+            if !replace_payload(&mut pager, 2, rowid, &payload).unwrap() {
+                assert!(delete_row(&mut pager, 2, rowid).unwrap(), "{context}");
+                assert!(insert_row(&mut pager, 2, rowid, &payload).unwrap());
+            }
+            model.insert(rowid, payload);
+            // A row that is not in the table is not changed.
+            assert!(!replace_payload(&mut pager, 2, -1000, &[1]).unwrap());
+        }
+        assert_table(&mut pager, &model, &context);
+        if step % 50 == 49 {
+            pager.commit().unwrap();
+            assert_table(&mut pager, &model, &context);
+        }
+    }
+}
+
+#[test]
+fn random_replaced_payloads_keep_the_tree_and_the_pages_right() {
+    for seed in seeds() {
+        run_replace_case(seed);
     }
 }
 

@@ -53,16 +53,19 @@ fn make_cell(pager: &mut Pager, key: &[Value]) -> Result<IndexCell> {
 }
 
 /// Where `key` goes among `cells`: before the first cell that is larger, or
-/// at the end. `None` when a cell has the same entry.
+/// at the end. `None` when a cell has the same entry. The cells are in order,
+/// so a binary search reads the entries of a few cells only.
 fn place(pager: &mut Pager, cells: &[IndexCell], key: &[Value]) -> Result<Option<usize>> {
-    for (index, cell) in cells.iter().enumerate() {
-        match compare_entries(&entry_values(pager, cell)?, key) {
-            Ordering::Less => {}
+    let (mut low, mut high) = (0, cells.len());
+    while low < high {
+        let middle = low + (high - low) / 2;
+        match compare_entries(&entry_values(pager, &cells[middle])?, key) {
+            Ordering::Less => low = middle + 1,
             Ordering::Equal => return Ok(None),
-            Ordering::Greater => return Ok(Some(index)),
+            Ordering::Greater => high = middle,
         }
     }
-    Ok(Some(cells.len()))
+    Ok(Some(low))
 }
 
 /// Cut the cells of a page that is too large. The left part has the cells

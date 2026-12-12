@@ -3,11 +3,10 @@
 
 use std::cmp::Ordering;
 
-use super::compare::compare_values;
 use super::index::unique_failed;
 use super::table::{Table, TableIndex};
-use crate::btree::{delete_index_key, insert_index_key, IndexCursor};
-use crate::error::Result;
+use crate::btree::{compare_index_keys, delete_index_key, insert_index_key, IndexCursor};
+use crate::error::{Error, Result};
 use crate::sql::ConflictAction;
 use crate::storage::Pager;
 use crate::value::Value;
@@ -19,30 +18,55 @@ fn index_key(index: &TableIndex, row: &[Value], rowid: i64) -> Vec<Value> {
     key
 }
 
+/// Search `index` for the entries whose indexed values equal `values`. The
+/// entries come in index order, as their rowids. The search reads one path of
+/// the tree and then the equal entries. The comparison is the one that sorts
+/// the index, so a probe is not converted. An equal entry with another number
+/// of values is a damaged index.
+fn equal_entries(pager: &mut Pager, root: u32, values: &[Value]) -> Result<Vec<i64>> {
+    let mut cursor = IndexCursor::new(root);
+    cursor.seek(pager, values, &[])?;
+    let mut rowids = Vec::new();
+    while let Some((stored, rowid)) = cursor.next_entry(pager)? {
+        if compare_index_keys(&stored, values, &[]) != Ordering::Equal {
+            break;
+        }
+        if stored.len() != values.len() {
+            return Err(Error::Corrupt(format!(
+                "the index with root page {root} has an entry of {} values, not {}",
+                stored.len(),
+                values.len()
+            )));
+        }
+        rowids.push(rowid);
+    }
+    Ok(rowids)
+}
+
 /// Add the keys of a row to each index. `row` has one value per column, with
-/// the rowid in the place of the rowid alias column.
+/// the rowid in the place of the rowid alias column. `checked` is true when
+/// the caller searched the `UNIQUE` indexes for a conflict already (see
+/// `find_unique_conflicts`) and removed or refused each one: then the keys
+/// are new. Else a `UNIQUE` index is searched here, and a conflict is an
+/// error.
 pub(super) fn insert_keys(
     pager: &mut Pager,
     table: &Table,
     row: &[Value],
     rowid: i64,
+    checked: bool,
 ) -> Result<()> {
     for index in &table.indexes {
         let key = index_key(index, row, rowid);
         let values = &key[..index.columns.len()];
         // A NULL is never equal to another value, so it never conflicts.
-        if index.unique && values.iter().all(|value| *value != Value::Null) {
-            let mut cursor = IndexCursor::new(index.root_page);
-            while let Some((stored, _)) = cursor.next_entry(pager)? {
-                let same = stored.len() == values.len()
-                    && stored
-                        .iter()
-                        .zip(values)
-                        .all(|(a, b)| compare_values(a, b) == Ordering::Equal);
-                if same {
-                    return Err(unique_failed(table, &index.columns));
-                }
-            }
+        let nulls = values.contains(&Value::Null);
+        if !checked
+            && index.unique
+            && !nulls
+            && !equal_entries(pager, index.root_page, values)?.is_empty()
+        {
+            return Err(unique_failed(table, &index.columns));
         }
         insert_index_key(pager, index.root_page, &key)?;
     }
@@ -73,14 +97,8 @@ pub(super) fn find_unique_conflicts(
         if !index.unique || values.contains(&Value::Null) {
             continue;
         }
-        let mut cursor = IndexCursor::new(index.root_page);
-        while let Some((stored, rowid)) = cursor.next_entry(pager)? {
-            let same = stored.len() == values.len()
-                && stored
-                    .iter()
-                    .zip(&values)
-                    .all(|(a, b)| compare_values(a, b) == Ordering::Equal);
-            if same && except != Some(rowid) {
+        for rowid in equal_entries(pager, index.root_page, &values)? {
+            if except != Some(rowid) {
                 found.push((rowid, index.columns.clone(), index.conflict));
             }
         }

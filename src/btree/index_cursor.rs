@@ -188,20 +188,25 @@ impl IndexCursor {
 }
 
 /// The index of the first cell whose key is not less than `probe`, or the
-/// number of cells when every key is less.
+/// number of cells when every key is less. The cells are in order, so a
+/// binary search reads the keys of a few cells only.
 fn first_not_less(
     pager: &mut Pager,
     cells: &[IndexCell],
     probe: &[Value],
     affinities: &[Affinity],
 ) -> Result<usize> {
-    for (i, cell) in cells.iter().enumerate() {
-        let (key, _) = read_entry(pager, cell)?;
-        if compare_index_keys(&key, probe, affinities) != Ordering::Less {
-            return Ok(i);
+    let (mut low, mut high) = (0, cells.len());
+    while low < high {
+        let middle = low + (high - low) / 2;
+        let (key, _) = read_entry(pager, &cells[middle])?;
+        if compare_index_keys(&key, probe, affinities) == Ordering::Less {
+            low = middle + 1;
+        } else {
+            high = middle;
         }
     }
-    Ok(cells.len())
+    Ok(low)
 }
 
 /// Compare a stored index key with a probe. The affinity of a column converts
