@@ -184,7 +184,7 @@ mod tests {
 
     #[test]
     fn each_kind_of_expression_is_constant_only_without_the_row() {
-        let outer = Bound::Outer(Value::Null, Affinity::Blob, None);
+        let outer = Bound::Outer(Value::Null, None, None);
         let pattern = |value: Box<Bound>| Bound::Pattern {
             op: PatternOp::Like,
             negated: false,

@@ -122,13 +122,14 @@ pub enum Expr {
     Subquery(Box<Select>),
     /// `EXISTS (SELECT ...)`. `NOT EXISTS` is `Not(Exists(..))`.
     Exists(Box<Select>),
-    /// A value with an affinity: the value of a column of an outer query
-    /// for its current row (`name` is the declared name of the column), or
-    /// the value of a subquery whose result column has an affinity. Only the
-    /// executor makes it: the parser never gives it.
+    /// The value of a column of an outer query for its current row (`name` is
+    /// the declared name of the column), or the value of a subquery whose
+    /// result column has an affinity. A column of a view or a subquery can
+    /// have no affinity. Only the executor makes it: the parser never gives
+    /// it.
     Outer {
         value: Value,
-        affinity: Affinity,
+        affinity: Option<Affinity>,
         name: Option<String>,
     },
     /// A subquery after the executor ran it once. `affinity` is the affinity

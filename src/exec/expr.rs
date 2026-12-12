@@ -11,6 +11,7 @@ use super::cast::cast;
 use super::compare::{and, compare, conversion, from_truth, or, truth, Conversion};
 use super::condition::holds;
 use super::function;
+use super::lookup::constant;
 use super::pattern::{escape_of, pattern_value, Escape};
 use super::select::QueryResult;
 use super::table::{Column, Table};
@@ -84,9 +85,9 @@ pub(crate) enum Bound {
     },
     /// `name(args)` of a scalar function. The name is in lower case.
     Function(String, Vec<Bound>),
-    /// A value with an affinity, and the name of the column it comes from:
+    /// A value, its affinity, and the name of the column it comes from:
     /// see `Expr::Outer`.
-    Outer(Value, Affinity, Option<String>),
+    Outer(Value, Option<Affinity>, Option<String>),
     /// A subquery that runs for each row: see `Expr::Inner`.
     Subquery(Test, Box<Select>),
     /// `RAISE` in a trigger: see `Expr::Raise`. Its value is an error.
@@ -159,7 +160,7 @@ pub(crate) fn outer_column(
                 let value = eval(&bound, &row)?;
                 return Ok(Some(Expr::Outer {
                     value,
-                    affinity: affinity(&bound, frame.tables).unwrap_or(Affinity::Blob),
+                    affinity: affinity(&bound, frame.tables),
                     name: column_name(&bound, frame.tables),
                 }));
             }
@@ -326,10 +327,10 @@ pub(crate) fn bind_with(
             escape,
         } => {
             let (value, pattern) = bind_pair(value, pattern, tables, aggregates)?;
-            let escape = match escape.as_deref() {
+            let escape = match escape.as_deref().map(constant) {
                 None => Escape::None,
-                Some(Expr::Literal(literal)) => escape_of(literal)?,
-                Some(_) => {
+                Some(Some(literal)) => escape_of(literal)?,
+                Some(None) => {
                     return Err(Error::Unsupported(
                         "an ESCAPE that is not a constant".into(),
                     ))
@@ -531,10 +532,13 @@ fn resolve(qualifier: &Option<String>, name: &str, tables: &[Table]) -> Result<B
 /// The affinity of an expression: a column has one, other expressions do not.
 pub(crate) fn affinity(bound: &Bound, tables: &[Table]) -> Option<Affinity> {
     match bound {
-        Bound::Column(index) => Some(column_at(tables, *index).affinity),
+        Bound::Column(index) => {
+            let column = column_at(tables, *index);
+            (!column.no_affinity).then_some(column.affinity)
+        }
         Bound::Rowid(_) => Some(Affinity::Integer),
-        Bound::Cast(affinity, _) | Bound::Outer(_, affinity, _) => Some(*affinity),
-        Bound::Subquery(Test::Scalar(affinity), _) => *affinity,
+        Bound::Cast(affinity, _) => Some(*affinity),
+        Bound::Outer(_, affinity, _) | Bound::Subquery(Test::Scalar(affinity), _) => *affinity,
         _ => None,
     }
 }

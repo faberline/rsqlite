@@ -84,12 +84,9 @@ fn terms_of<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
 
 /// The value of a literal. A value of a trigger row or of a subquery has a
 /// `+` before it: see `pseudo` and `subquery`.
-fn constant(expr: &Expr) -> Option<&Value> {
-    let inner = match expr {
-        Expr::Plus(inner) => inner.as_ref(),
-        other => other,
-    };
-    match inner {
+pub(super) fn constant(expr: &Expr) -> Option<&Value> {
+    match expr {
+        Expr::Plus(inner) => constant(inner),
         Expr::Literal(value) => Some(value),
         _ => None,
     }

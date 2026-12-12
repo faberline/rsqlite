@@ -139,7 +139,7 @@ impl Resolver<'_> {
             },
             (false, Some(affinity)) => Expr::Outer {
                 value: first_value(probe.result),
-                affinity,
+                affinity: Some(affinity),
                 name: None,
             },
             // A `+` keeps the value from being a number of the text, which
@@ -846,7 +846,7 @@ mod tests {
         let mut exprs = exprs(&not_found);
         exprs.push(Expr::Outer {
             value: Value::Null,
-            affinity: crate::sql::Affinity::Blob,
+            affinity: None,
             name: None,
         });
         exprs.push(Expr::Inner {

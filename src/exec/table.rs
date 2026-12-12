@@ -23,6 +23,10 @@ fn trigger_write_limit(sql: Option<&str>) -> Option<String> {
 pub(crate) struct Column {
     pub(crate) name: String,
     pub(crate) affinity: Affinity,
+    /// The column is a result column that has no affinity, of a view or a
+    /// subquery. A comparison is not the same as with the affinity `BLOB`:
+    /// a text column on the other side makes it a comparison of texts.
+    pub(crate) no_affinity: bool,
     /// The constant default value with the affinity of the column. `None`
     /// when the default is an expression.
     pub(crate) default: Option<Value>,
@@ -109,6 +113,7 @@ pub(crate) fn columns_of(create: &CreateTable) -> Vec<Column> {
             Column {
                 name: column.name.clone(),
                 affinity: column.affinity(),
+                no_affinity: false,
                 default,
                 default_expr,
                 not_null: column.not_null,
@@ -137,6 +142,7 @@ fn schema_table(name: &str) -> Table {
     let column = |name: &str, affinity| Column {
         name: name.to_string(),
         affinity,
+        no_affinity: false,
         default: Some(Value::Null),
         default_expr: None,
         not_null: false,
@@ -195,6 +201,7 @@ impl Table {
                 .map(|(column, affinity)| Column {
                     name: column.clone(),
                     affinity: affinity.unwrap_or(Affinity::Blob),
+                    no_affinity: affinity.is_none(),
                     default: Some(Value::Null),
                     default_expr: None,
                     not_null: false,

@@ -21,6 +21,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `+a = '1'` compares as the reference version does. `ORDER BY +1` is a
   position, `ORDER BY +name` is the result alias only when no column has the
   name, and the name of the result column of `+a` is `+a`.
+- A column of a view, a subquery in `FROM` or a common table expression with no
+  affinity (`SELECT a + 0 AS x`) did not compare as text with a text column.
 - `-9223372036854775808` behind brackets or `+` signs (`-(9223372036854775808)`,
   `-+9223372036854775808`) was a real. Now it is the smallest integer.
   `-0x8000000000000000` (also with brackets) gives the error "hex literal too

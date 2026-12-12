@@ -290,3 +290,45 @@ fn the_name_of_a_signed_column() {
         same_names(&db, sql);
     }
 }
+
+/// A result column with no affinity is not a column with the affinity BLOB:
+/// it compares as text with a text column.
+#[test]
+fn a_result_column_keeps_its_missing_affinity() {
+    let (_dir, db) = db("plus_result");
+    let mut queries = Vec::new();
+    for value in [
+        "a",
+        "+a",
+        "a + 0",
+        "a || ''",
+        "CAST(a AS TEXT)",
+        "(SELECT a)",
+    ] {
+        for from in ["ti", "tt", "tb"] {
+            for (with, part) in [
+                ("", format!("(SELECT {value} AS p FROM {from}) AS s")),
+                (
+                    &*format!("WITH s(p) AS (SELECT {value} FROM {from}) "),
+                    "s".to_string(),
+                ),
+            ] {
+                for other in ["ti", "tt", "tr", "tn", "tb"] {
+                    queries.push(format!(
+                        "{with}SELECT p, typeof(p), o.a FROM {part} JOIN {other} AS o \
+                         ON p = o.a ORDER BY 1, 2, 3"
+                    ));
+                    queries.push(format!(
+                        "{with}SELECT p FROM {part} WHERE p IN (SELECT a FROM {other}) ORDER BY 1"
+                    ));
+                    queries.push(format!(
+                        "{with}SELECT p, (SELECT count(*) FROM {other} AS o WHERE o.a = p), \
+                         (SELECT count(*) FROM {other} AS o WHERE o.a BETWEEN p AND p) \
+                         FROM {part} ORDER BY 1"
+                    ));
+                }
+            }
+        }
+    }
+    same_all(&db, &queries);
+}

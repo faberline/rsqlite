@@ -454,9 +454,7 @@ These are the differences in the features that `rsqlite` has.
   the reference version. A subquery that reads no column of the outer row
   runs before the fold, so an error in `(SELECT ...) AND 0` comes out in
   `rsqlite` only. `-0x8000000000000000 AND 0` gives the error "hex literal too
-  big" in `rsqlite`, and the reference version gives 0. A constant operand that is not an integer literal (`0.0`, `'0'`) before
-  `AND` in a `WHERE` with `IS TRUE` or `IS FALSE` runs the other operand in
-  `rsqlite`; the reference version does not run it.
+  big" in `rsqlite`, and the reference version gives 0.
 
 - **Errors in a trigger body.** An error in a trigger body other than a `NEW`
   or `OLD` name (for example a missing table) comes when the trigger fires.
