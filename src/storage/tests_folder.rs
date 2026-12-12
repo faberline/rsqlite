@@ -267,6 +267,29 @@ fn an_error_of_the_sync_of_the_folder_stops_the_commit_before_the_database_chang
 }
 
 #[test]
+fn an_error_of_the_real_sync_of_the_folder_is_an_error_and_the_next_sync_tries_again() {
+    // No result is forced here: the folder has another name for a moment, so
+    // the system call fails.
+    let dir = TempDir::new("folder-real-error");
+    let (folder, away) = (dir.file("folder"), dir.file("away"));
+    std::fs::create_dir(&folder).unwrap();
+    let trace = Trace::default();
+    let mut journal = FileStorage::journal(&folder.join("a.db-journal")).traced("journal", &trace);
+    journal.write_at(0, b"page").unwrap();
+    std::fs::rename(&folder, &away).unwrap();
+    let error = journal.sync().unwrap_err().to_string();
+    assert!(error.contains("cannot sync the folder of"), "{error}");
+    std::fs::rename(&away, &folder).unwrap();
+    // The name is still not safe, so this sync does the folder again, and
+    // the one after it does not.
+    journal.sync().unwrap();
+    journal.sync().unwrap();
+    let calls = calls_of(&trace, "journal");
+    let folders = calls.iter().filter(|call| call.starts_with("sync folder"));
+    assert_eq!(folders.count(), 2, "{calls:?}");
+}
+
+#[test]
 fn a_folder_that_cannot_be_synced_for_these_reasons_is_not_an_error() {
     // No right to open the folder, and no sync of a folder in the file system.
     for kind in [
