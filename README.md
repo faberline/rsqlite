@@ -443,6 +443,15 @@ These are the differences in the features that `rsqlite` has.
   SQLite gives it when the statement starts, also when the statement changes
   no row.
 
+- **The time of the write to `sqlite_sequence`.** `rsqlite` writes the `seq`
+  of an `AUTOINCREMENT` table for each row. SQLite keeps it in memory and
+  writes it when the statement ends without an error. The next rowid is the
+  same. The value in `sqlite_sequence` is different in these cases: after a
+  statement that fails with `FAIL` (`OR FAIL`, `ON CONFLICT FAIL`,
+  `RAISE(FAIL)`) after it wrote a row, and when a trigger of the statement
+  reads or changes the row of its own table in `sqlite_sequence`. In the
+  second case the next rowid can be different too.
+
 - **`RAISE` outside a trigger.** `rsqlite` refuses it when it parses the
   statement. SQLite first reports a missing table or column, accepts `RAISE`
   in a `CHECK` or a view until it runs, and drops it in a part that is always

@@ -250,8 +250,9 @@ struct Upserts<'a> {
 /// before the first row, for each clause of `clauses` that can take a row,
 /// also when it then takes none. A clause cannot take a row when no key is
 /// left for it: the rowid has a conflict only when the statement gives the
-/// rowid (`rowid_given`), and an earlier clause with the same key takes the
-/// rows of that key.
+/// rowid (`rowid_given`), and an earlier clause with the same target takes
+/// the rows of that target. A target names one index: a second `UNIQUE`
+/// index with the same columns goes to a clause without a target.
 fn update_triggers(
     entries: &[crate::schema::SchemaEntry],
     table: &Table,
@@ -268,19 +269,18 @@ fn update_triggers(
     if rowid_given {
         free.push(None);
     }
+    // The targets of the earlier clauses.
+    let mut named: Vec<&Option<Vec<usize>>> = Vec::new();
     let mut all = Vec::with_capacity(insert.upserts.len());
     for (upsert, clause) in insert.upserts.iter().zip(clauses) {
         let can_take = match &clause.key {
             UpsertKey::Any => !free.is_empty(),
-            // A target names one index: a second index with the same
-            // columns stays for a later clause without a target.
-            UpsertKey::Key(key) => match free.iter().position(|other| other == key) {
-                Some(index) => {
-                    free.remove(index);
-                    true
-                }
-                None => false,
-            },
+            UpsertKey::Key(key) if named.contains(&key) => false,
+            UpsertKey::Key(key) => {
+                named.push(key);
+                let index = free.iter().position(|other| other == key);
+                index.map(|index| free.remove(index)).is_some()
+            }
         };
         let (UpsertAction::Update { assignments, .. }, true) = (&upsert.action, can_take) else {
             all.push((Vec::new(), Vec::new()));

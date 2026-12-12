@@ -427,6 +427,38 @@ fn a_clause_that_cannot_take_a_row_is_not_checked() {
             "INSERT INTO t(b,c) SELECT 1,2 WHERE false ON CONFLICT(c,b) DO UPDATE SET c=1 ON CONFLICT DO UPDATE SET d=1",
             true,
         ),
+        // Each clause with the same target names the same index: the second
+        // one takes no row, and the other index stays.
+        (
+            "CREATE TABLE t(a INTEGER PRIMARY KEY, b UNIQUE, c, d); CREATE UNIQUE INDEX i2 ON t(b)",
+            "INSERT INTO t(b,c) VALUES(1,2) ON CONFLICT(b) DO NOTHING ON CONFLICT(b) DO UPDATE SET d=1",
+            false,
+        ),
+        (
+            "CREATE TABLE t(a INTEGER PRIMARY KEY, b UNIQUE, c, d); CREATE UNIQUE INDEX i2 ON t(b)",
+            "INSERT INTO t(b,c) VALUES(1,2) ON CONFLICT(b) DO NOTHING ON CONFLICT(b) DO NOTHING \
+             ON CONFLICT DO UPDATE SET d=1",
+            true,
+        ),
+        (
+            "CREATE TABLE t(a INTEGER PRIMARY KEY, b UNIQUE, c, d); CREATE UNIQUE INDEX i2 ON t(b); \
+             CREATE UNIQUE INDEX i3 ON t(b)",
+            "INSERT INTO t(b,c) VALUES(1,2) ON CONFLICT(b) DO NOTHING ON CONFLICT(b) DO NOTHING \
+             ON CONFLICT(b) DO UPDATE SET d=1",
+            false,
+        ),
+        (
+            "CREATE TABLE t(a INTEGER PRIMARY KEY, b UNIQUE, c, d); CREATE UNIQUE INDEX i2 ON t(b)",
+            "INSERT INTO t(a,b) VALUES(1,2) ON CONFLICT(a) DO NOTHING ON CONFLICT(b) DO NOTHING \
+             ON CONFLICT(b) DO NOTHING ON CONFLICT(a) DO NOTHING ON CONFLICT DO UPDATE SET d=1",
+            true,
+        ),
+        (
+            "CREATE TABLE t(a TEXT PRIMARY KEY, b UNIQUE, c, d); CREATE UNIQUE INDEX i2 ON t(a)",
+            "INSERT INTO t(a,b) VALUES('x',2) ON CONFLICT(a) DO NOTHING ON CONFLICT(b) DO NOTHING \
+             ON CONFLICT(a) DO NOTHING ON CONFLICT DO UPDATE SET d=1",
+            true,
+        ),
         // An earlier clause has the same key.
         (
             key_b,
