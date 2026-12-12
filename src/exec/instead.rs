@@ -3,7 +3,7 @@
 use super::change::set_target;
 use super::compare::apply_affinity;
 use super::condition::Filter;
-use super::expr::{bind, eval, Row};
+use super::expr::{bind, bind_condition, eval, Row};
 use super::insert::{source_rows, targets, Target};
 use super::select::{QueryResult, Rows};
 use super::table::Table;
@@ -180,7 +180,7 @@ fn kept_rows(table: &Table, rows: Rows, filter: &Option<Expr>) -> Result<Vec<Vec
     let filter = Filter::new(
         filter
             .as_ref()
-            .map(|expr| bind(expr, std::slice::from_ref(table)))
+            .map(|expr| bind_condition(expr, std::slice::from_ref(table), &mut None))
             .transpose()?,
     );
     // The terms that read nothing of the rows run once, before the rows.

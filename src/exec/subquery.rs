@@ -59,13 +59,13 @@ pub(super) fn resolve_subqueries(
     // A name in these clauses can be the alias of a result column.
     resolver.aliases = true;
     for term in &mut resolved.group_by {
-        resolver.term(term)?;
+        resolver.in_place(term)?;
     }
     if let Some(having) = &mut resolved.having {
         resolver.in_place(having)?;
     }
     for term in &mut resolved.order_by {
-        resolver.term(&mut term.expr)?;
+        resolver.in_place(&mut term.expr)?;
     }
     Ok(resolved)
 }
@@ -87,24 +87,6 @@ struct Resolver<'a> {
 impl Resolver<'_> {
     fn in_place(&mut self, expr: &mut Expr) -> Result<()> {
         *expr = self.expr(expr)?;
-        Ok(())
-    }
-
-    /// A top-level term of `GROUP BY` or `ORDER BY`. A bare integer there is
-    /// the position of a result column, but a subquery that gives an integer
-    /// is a value. So such a value is wrapped in a cast, which is not a
-    /// position.
-    fn term(&mut self, term: &mut Expr) -> Result<()> {
-        let was_subquery = matches!(term, Expr::Subquery(_));
-        *term = match self.expr(term)? {
-            Expr::Literal(value) if was_subquery && matches!(value, Value::Integer(_)) => {
-                Expr::Cast {
-                    value: Box::new(Expr::Literal(value)),
-                    affinity: Affinity::Integer,
-                }
-            }
-            other => other,
-        };
         Ok(())
     }
 
@@ -160,7 +142,9 @@ impl Resolver<'_> {
                 affinity,
                 name: None,
             },
-            (false, None) => Expr::Literal(first_value(probe.result)),
+            // A `+` keeps the value from being a number of the text, which
+            // `AND`, `OR` and a position in `ORDER BY` read.
+            (false, None) => Expr::Plus(Box::new(Expr::Literal(first_value(probe.result)))),
         }
     }
 
@@ -203,7 +187,8 @@ impl Resolver<'_> {
                     },
                     false => {
                         let found = !probe.result.rows.is_empty();
-                        Expr::Literal(Value::Integer(i64::from(found)))
+                        let found = Expr::Literal(Value::Integer(i64::from(found)));
+                        Expr::Plus(Box::new(found))
                     }
                 }
             }
@@ -240,6 +225,7 @@ impl Resolver<'_> {
             }
             Expr::Negate(inner) => Expr::Negate(self.boxed(inner)?),
             Expr::BitNot(inner) => Expr::BitNot(self.boxed(inner)?),
+            Expr::Plus(inner) => Expr::Plus(self.boxed(inner)?),
             Expr::Cast { value, affinity } => Expr::Cast {
                 value: self.boxed(value)?,
                 affinity: *affinity,
@@ -289,6 +275,15 @@ impl Resolver<'_> {
                 value: self.operand(value)?,
                 low: self.operand(low)?,
                 high: self.operand(high)?,
+            },
+            Expr::IsTruth {
+                negated,
+                value,
+                truth,
+            } => Expr::IsTruth {
+                negated: *negated,
+                value: self.boxed(value)?,
+                truth: *truth,
             },
             Expr::InList {
                 negated,
@@ -388,10 +383,11 @@ fn exists_select(select: &Select) -> Box<Select> {
     for term in &mut changed.order_by {
         // A bare integer is the position of a result column, and a bare
         // name can be the alias of one. Neither runs anything.
-        if !matches!(
-            term.expr,
-            Expr::Literal(Value::Integer(_)) | Expr::Column { .. }
-        ) {
+        let bare = match &term.expr {
+            Expr::Plus(inner) => inner,
+            other => other,
+        };
+        if !matches!(bare, Expr::Literal(Value::Integer(_)) | Expr::Column { .. }) {
             term.expr = never_run(term.expr.clone());
         }
     }
@@ -512,8 +508,12 @@ fn any_node(expr: &Expr, is: &dyn Fn(&Expr) -> bool) -> bool {
         | Expr::Exists(_)
         | Expr::Outer { .. }
         | Expr::Inner { .. } => false,
-        Expr::Not(inner) | Expr::Negate(inner) | Expr::BitNot(inner) => one(inner),
-        Expr::Cast { value, .. } | Expr::InSelect { value, .. } => one(value),
+        Expr::Not(inner) | Expr::Negate(inner) | Expr::BitNot(inner) | Expr::Plus(inner) => {
+            one(inner)
+        }
+        Expr::Cast { value, .. } | Expr::InSelect { value, .. } | Expr::IsTruth { value, .. } => {
+            one(value)
+        }
         Expr::Compare(_, left, right)
         | Expr::And(left, right)
         | Expr::Or(left, right)
@@ -829,6 +829,7 @@ mod tests {
              CAST(RAISE(IGNORE) AS INT), RAISE(IGNORE) IN (SELECT 1), 1 = RAISE(IGNORE), \
              0 AND RAISE(IGNORE), 0 OR RAISE(IGNORE), 1 + RAISE(IGNORE), \
              'a' LIKE 'b' ESCAPE RAISE(IGNORE), 1 IN (2, RAISE(IGNORE)), \
+             +CAST(RAISE(IGNORE) AS INT), RAISE(IGNORE) IS TRUE, \
              RAISE(IGNORE) BETWEEN 1 AND 2, 1 BETWEEN RAISE(IGNORE) AND 2, \
              1 BETWEEN 1 AND RAISE(IGNORE), \
              CASE RAISE(IGNORE) WHEN 1 THEN 2 END, CASE WHEN 1 THEN RAISE(IGNORE) END, \

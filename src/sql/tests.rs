@@ -284,13 +284,176 @@ fn a_sign_before_a_number() {
         Expr::Literal(Value::Real(9_223_372_036_854_775_808.0))
     );
     assert_eq!(expr("-a"), Expr::Negate(Box::new(col("a"))));
-    assert_eq!(expr("+a"), col("a"));
+    assert_eq!(expr("+a"), Expr::Plus(Box::new(col("a"))));
     assert_eq!(expr("+'a'"), Expr::Literal(Value::Text("a".into())));
     assert_eq!(
         expr("- -a"),
         Expr::Negate(Box::new(Expr::Negate(Box::new(col("a")))))
     );
     assert_eq!(syntax("SELECT -"), "incomplete input");
+}
+
+#[test]
+fn a_plus_sign_stays_before_an_expression_with_an_affinity() {
+    let plus = |inner: Expr| Expr::Plus(Box::new(inner));
+    assert_eq!(expr("+(a)"), plus(col("a")));
+    assert_eq!(expr("(+a)"), plus(col("a")));
+    assert_eq!(expr("+ +a"), plus(col("a")));
+    assert_eq!(expr("+(+(a))"), plus(col("a")));
+    assert_eq!(expr("-+a"), Expr::Negate(Box::new(plus(col("a")))));
+    assert!(
+        matches!(expr("+CAST(a AS TEXT)"), Expr::Plus(inner) if matches!(*inner, Expr::Cast { .. }))
+    );
+    assert!(
+        matches!(expr("+(SELECT 1)"), Expr::Plus(inner) if matches!(*inner, Expr::Subquery(_)))
+    );
+    // Another expression has no affinity, so the `+` has no effect.
+    assert_eq!(expr("+abs(a)"), expr("abs(a)"));
+    assert_eq!(expr("+(a + 1)"), expr("a + 1"));
+    assert_eq!(expr("+(a = 1)"), expr("a = 1"));
+}
+
+#[test]
+fn and_and_or_keep_a_sign_before_an_integer() {
+    let plus = |i: i64| Expr::Plus(Box::new(int(i)));
+    let and = |l: Expr, r: Expr| Expr::And(Box::new(l), Box::new(r));
+    let or = |l: Expr, r: Expr| Expr::Or(Box::new(l), Box::new(r));
+    // A plain number stays a plain number, in brackets too.
+    assert_eq!(expr("a AND 0"), and(col("a"), int(0)));
+    assert_eq!(expr("a AND (0)"), and(col("a"), int(0)));
+    assert_eq!(expr("0 OR a"), or(int(0), col("a")));
+    // A number that a sign made has the `+`, on each side and in brackets.
+    assert_eq!(expr("a AND +0"), and(col("a"), plus(0)));
+    assert_eq!(expr("a AND -0"), and(col("a"), plus(0)));
+    assert_eq!(expr("a AND (+0)"), and(col("a"), plus(0)));
+    assert_eq!(expr("+0 AND a"), and(plus(0), col("a")));
+    assert_eq!(expr("a OR -1"), or(col("a"), plus(-1)));
+    assert_eq!(expr("+1 OR a"), or(plus(1), col("a")));
+    assert_eq!(
+        expr("a AND +0 AND -0"),
+        and(and(col("a"), plus(0)), plus(0))
+    );
+    // The `+` is only in the operand of `AND` and `OR`.
+    assert_eq!(expr("+0"), int(0));
+    assert_eq!(expr("a = +0"), cmp(CompareOp::Eq, col("a"), int(0)));
+    assert_eq!(
+        expr("a AND +0 + 1"),
+        and(
+            col("a"),
+            Expr::Binary(BinaryOp::Add, Box::new(int(0)), Box::new(int(1)))
+        )
+    );
+}
+
+#[test]
+fn the_smallest_integer_behind_signs_and_brackets() {
+    let smallest = int(i64::MIN);
+    for text in [
+        "-9223372036854775808",
+        "-(9223372036854775808)",
+        "-(+9223372036854775808)",
+        "-+9223372036854775808",
+        "-((( 9223372036854775808 )))",
+        "-+(+(9223372036854775808))",
+        "+-9223372036854775808",
+        "-(+ +9223372036854775808)",
+    ] {
+        assert_eq!(expr(text), smallest, "{text}");
+    }
+    // Two minus signs make a real: the integer has no negative.
+    let real = Expr::Literal(Value::Real(9_223_372_036_854_775_808.0));
+    for text in [
+        "-(-9223372036854775808)",
+        "- -9223372036854775808",
+        "-+-9223372036854775808",
+    ] {
+        assert_eq!(expr(text), real, "{text}");
+    }
+    // A sign that is not a minus, and a number that is more than the number.
+    assert_eq!(expr("+9223372036854775808"), real);
+    assert_eq!(
+        expr("~-9223372036854775808"),
+        Expr::BitNot(Box::new(smallest))
+    );
+    assert_eq!(
+        expr("-(9223372036854775808 + 0)"),
+        Expr::Negate(Box::new(Expr::Binary(
+            BinaryOp::Add,
+            Box::new(real.clone()),
+            Box::new(int(0))
+        )))
+    );
+    assert!(parse("SELECT -(9223372036854775808").is_err());
+    assert!(parse("SELECT -(9223372036854775808 1)").is_err());
+}
+
+fn smallest_hex() -> Expr {
+    int(i64::MIN)
+}
+
+#[test]
+fn a_minus_before_the_smallest_hex_number_is_an_error() {
+    for text in [
+        "-0x8000000000000000",
+        "-(0x8000000000000000)",
+        "-+0x8000000000000000",
+        "+-0x8000000000000000",
+        "-(+0x8000000000000000)",
+        "- -0x8000000000000000",
+        "-(-0x8000000000000000)",
+        "-((0x8000000000000000))",
+    ] {
+        assert_eq!(
+            syntax(&format!("SELECT {text}")),
+            "hex literal too big: -0x8000000000000000",
+            "{text}"
+        );
+    }
+    assert_eq!(expr("0x8000000000000000"), int(i64::MIN));
+    assert_eq!(
+        expr("1 - 0x8000000000000000"),
+        Expr::Binary(BinaryOp::Sub, Box::new(int(1)), Box::new(smallest_hex()))
+    );
+    assert_eq!(expr("-0x7fffffffffffffff"), int(i64::MIN + 1));
+}
+
+#[test]
+fn is_true_and_is_false_need_the_bare_word() {
+    let truth = |negated: bool, truth: bool| Expr::IsTruth {
+        negated,
+        value: Box::new(col("a")),
+        truth,
+    };
+    assert_eq!(expr("a IS TRUE"), truth(false, true));
+    assert_eq!(expr("a IS NOT TRUE"), truth(true, true));
+    assert_eq!(expr("a IS FALSE"), truth(false, false));
+    assert_eq!(expr("a IS NOT false"), truth(true, false));
+    assert_eq!(expr("a IS (TRUE)"), truth(false, true));
+    assert_eq!(expr("a IS ((FALSE))"), truth(false, false));
+    // The word with anything else around it is a number.
+    let is_int = |i: i64| cmp(CompareOp::Is, col("a"), int(i));
+    assert_eq!(expr("a IS +TRUE"), is_int(1));
+    assert_eq!(
+        expr("a IS (TRUE AND 1)"),
+        cmp(CompareOp::Is, col("a"), expr("TRUE AND 1"))
+    );
+    assert!(parse("SELECT 1 IS (TRUE").is_err());
+    assert_eq!(
+        expr("a IS TRUE + 0"),
+        cmp(CompareOp::Is, col("a"), expr("TRUE + 0"))
+    );
+    assert_eq!(expr("a = TRUE"), cmp(CompareOp::Eq, col("a"), int(1)));
+    assert_eq!(expr("TRUE IS a"), cmp(CompareOp::Is, int(1), col("a")));
+    assert_eq!(expr("a IS 1"), is_int(1));
+    // A quoted word is a name.
+    assert_eq!(
+        expr("a IS \"TRUE\""),
+        cmp(CompareOp::Is, col("a"), col("TRUE"))
+    );
+    assert_eq!(
+        unsupported("SELECT 1 IS NOT DISTINCT FROM TRUE"),
+        "IS DISTINCT FROM"
+    );
 }
 
 #[test]

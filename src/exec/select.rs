@@ -6,7 +6,7 @@ use super::aggregate::Accumulator;
 use super::compare::compare_values;
 use super::condition::{holds, Filter};
 use super::expr::{
-    bind, bind_with, column_name, eval, AggregateSpec, Bound, Outer, Row, RunInner, Test,
+    bind_condition, bind_with, column_name, eval, AggregateSpec, Bound, Outer, Row, RunInner, Test,
 };
 use super::lookup::index_rows;
 use super::table::Table;
@@ -91,7 +91,22 @@ fn sort_key(
     count: usize,
     aggregates: &mut Option<Vec<AggregateSpec>>,
 ) -> Result<SortKey> {
-    match &term.expr {
+    // A `+` before a name changes no sort order. The name is an alias only
+    // when no column of the tables has it: a column wins over an alias here.
+    let expr = match &term.expr {
+        Expr::Plus(inner) => match &**inner {
+            Expr::Column { table: None, name }
+                if !tables
+                    .iter()
+                    .any(|table| table.column_index(name).is_some()) =>
+            {
+                &**inner
+            }
+            _ => &term.expr,
+        },
+        other => other,
+    };
+    match expr {
         // Only an integer whose digits fit in 32 bits is a position. A larger
         // integer is an ordinary constant.
         Expr::Literal(Value::Integer(k)) if k.unsigned_abs() <= i32::MAX as u64 => {
@@ -123,9 +138,18 @@ fn sort_key(
                     }
                 }
             }
-            Ok(SortKey::Expr(bind_with(&term.expr, tables, aggregates)?))
+            Ok(SortKey::Expr(bind_with(expr, tables, aggregates)?))
         }
-        expr => Ok(SortKey::Expr(bind_with(expr, tables, aggregates)?)),
+        expr => {
+            let before = aggregates.as_ref().map_or(0, Vec::len);
+            let bound = bind_with(expr, tables, aggregates)?;
+            // A term that `AND` or `OR` folded is a constant: its aggregates
+            // do not make the query an aggregate query.
+            if let (Bound::Folded(..), Some(specs)) = (&bound, aggregates) {
+                specs.truncate(before);
+            }
+            Ok(SortKey::Expr(bound))
+        }
     }
 }
 
@@ -163,6 +187,7 @@ fn expand_aliases(expr: &Expr, select: &Select, tables: &[Table]) -> Expr {
         Expr::Binary(op, left, right) => Expr::Binary(*op, expand(left), expand(right)),
         Expr::Negate(inner) => Expr::Negate(expand(inner)),
         Expr::BitNot(inner) => Expr::BitNot(expand(inner)),
+        Expr::Plus(inner) => Expr::Plus(expand(inner)),
         Expr::Cast { value, affinity } => Expr::Cast {
             value: expand(value),
             affinity: *affinity,
@@ -190,6 +215,15 @@ fn expand_aliases(expr: &Expr, select: &Select, tables: &[Table]) -> Expr {
             value: expand(value),
             low: expand(low),
             high: expand(high),
+        },
+        Expr::IsTruth {
+            negated,
+            value,
+            truth,
+        } => Expr::IsTruth {
+            negated: *negated,
+            value: expand(value),
+            truth: *truth,
         },
         Expr::InList {
             negated,
@@ -286,9 +320,11 @@ const AGGREGATE_IN_GROUP_BY: &str = "aggregate functions are not allowed in the 
 fn has_aggregate(bound: &Bound) -> bool {
     match bound {
         Bound::Aggregate(_) => true,
-        Bound::Not(inner) | Bound::Negate(inner) | Bound::BitNot(inner) | Bound::Cast(_, inner) => {
-            has_aggregate(inner)
-        }
+        Bound::Not(inner)
+        | Bound::Negate(inner)
+        | Bound::BitNot(inner)
+        | Bound::Plus(inner)
+        | Bound::Cast(_, inner) => has_aggregate(inner),
         Bound::Compare(_, _, left, right)
         | Bound::And(left, right)
         | Bound::Or(left, right)
@@ -297,6 +333,8 @@ fn has_aggregate(bound: &Bound) -> bool {
         Bound::Between {
             value, low, high, ..
         } => has_aggregate(value) || has_aggregate(&low.1) || has_aggregate(&high.1),
+        Bound::IsTruth { value, .. } => has_aggregate(value),
+        Bound::Folded(_, dropped) => has_aggregate(dropped),
         Bound::InList(_, _, value, items) => {
             has_aggregate(value) || items.iter().any(has_aggregate)
         }
@@ -602,6 +640,7 @@ fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
         Bound::Binary(op, left, right) => Bound::Binary(*op, sub(left), sub(right)),
         Bound::Negate(inner) => Bound::Negate(sub(inner)),
         Bound::BitNot(inner) => Bound::BitNot(sub(inner)),
+        Bound::Plus(inner) => Bound::Plus(sub(inner)),
         Bound::Cast(affinity, inner) => Bound::Cast(*affinity, sub(inner)),
         Bound::Pattern {
             op,
@@ -626,6 +665,15 @@ fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
             value: sub(value),
             low: (low.0, sub(&low.1)),
             high: (high.0, sub(&high.1)),
+        },
+        Bound::IsTruth {
+            negated,
+            value,
+            truth,
+        } => Bound::IsTruth {
+            negated: *negated,
+            value: sub(value),
+            truth: *truth,
         },
         Bound::InList(convert, negated, value, items) => Bound::InList(
             *convert,
@@ -669,6 +717,7 @@ fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
         | Bound::Column(_)
         | Bound::Rowid(_)
         | Bound::Outer(..)
+        | Bound::Folded(..)
         | Bound::Subquery(..) => bound.clone(),
     }
 }
@@ -804,8 +853,8 @@ fn select_body(
                 });
                 continue;
             };
-            let on = bind(expr, tables)?;
-            let left_of = bind(expr, &tables[..index + 2]);
+            let on = bind_condition(expr, tables, &mut None)?;
+            let left_of = bind_condition(expr, &tables[..index + 2], &mut None);
             let link = match left_of {
                 Ok(bound) if join.kind == JoinKind::Inner && !has_right => {
                     let filter = Filter::new([bound]);
@@ -835,7 +884,7 @@ fn select_body(
         select
             .where_clause
             .as_ref()
-            .map(|expr| bind(expr, tables))
+            .map(|expr| bind_condition(expr, tables, &mut None))
             .transpose()?,
     );
     for term in on_terms {
@@ -865,7 +914,7 @@ fn select_body(
         .as_ref()
         .map(|condition| {
             let expanded = expand_aliases(condition, select, tables);
-            bind_with(&expanded, tables, &mut aggregates)
+            bind_condition(&expanded, tables, &mut aggregates)
         })
         .transpose()?;
     let specs = aggregates.unwrap_or_default();
@@ -930,7 +979,7 @@ fn select_body(
     let mut kept: Vec<(Vec<Value>, Vec<Value>)> = Vec::new();
     let mut groups: Vec<(Vec<Value>, Group)> = Vec::new();
     let mut keep = |row: &Row| -> Result<()> {
-        if !passes || !filter.row_holds(row)? {
+        if !filter.row_holds(row)? {
             return Ok(());
         }
         if grouped {
@@ -963,7 +1012,10 @@ fn select_body(
         Ok(())
     };
     let widths: Vec<usize> = tables.iter().map(|table| table.columns.len()).collect();
-    for_each_combination(&sources, &widths, &links, inner, &mut keep)?;
+    // A constant term that is false stops the join: its `ON` does not run.
+    if passes {
+        for_each_combination(&sources, &widths, &links, inner, &mut keep)?;
+    }
     if grouped {
         // Without `GROUP BY`, an aggregate query has one group even with no
         // row. With `GROUP BY`, no row gives no group.
@@ -1271,6 +1323,43 @@ mod tests {
         check(not(agg()), 0);
         check(Expr::Negate(Box::new(agg())), -3);
         check(Expr::BitNot(Box::new(agg())), -4);
+        check(Expr::Plus(Box::new(agg())), 3);
+        let is_true = |negated: bool, truth: bool| Expr::IsTruth {
+            negated,
+            value: Box::new(agg()),
+            truth,
+        };
+        check(is_true(false, true), 1);
+        check(is_true(true, true), 0);
+        check(is_true(false, false), 0);
+        let zero = || Expr::Literal(Value::Integer(0));
+        check(Expr::And(Box::new(agg()), Box::new(zero())), 0);
+        check(Expr::Or(Box::new(zero()), Box::new(agg())), 1);
+    }
+
+    #[test]
+    fn a_folded_side_keeps_its_aggregate_call() {
+        let zero = || Box::new(Expr::Literal(Value::Integer(0)));
+        let mut specs = Some(Vec::new());
+        let bound = bind_with(
+            &Expr::And(Box::new(aggregate_call()), zero()),
+            &[],
+            &mut specs,
+        )
+        .unwrap();
+        assert!(matches!(bound, Bound::Folded(Value::Integer(0), _)));
+        assert!(has_aggregate(&bound));
+        assert_eq!(specs.unwrap().len(), 1);
+        // An aggregate in `ORDER BY` that a fold removed makes no aggregate query.
+        let mut db = database("CREATE TABLE o(a); INSERT INTO o VALUES (1), (2);");
+        assert_eq!(
+            rows(&mut db, "SELECT a FROM o ORDER BY count(*) OR 1").len(),
+            2
+        );
+        assert_eq!(
+            rows(&mut db, "SELECT a FROM o ORDER BY count(*) + 1").len(),
+            1
+        );
     }
 
     #[test]
@@ -1572,7 +1661,7 @@ mod tests {
         let sql = "SELECT t, count(*) AS c, sum(i) AS s FROM m GROUP BY t \
             HAVING NOT (c > 5 OR -s < 0 AND ~c = 0) AND CAST(c AS TEXT) LIKE '%' \
             AND c + 0 IN (2, c) AND c BETWEEN c - 1 AND c + 1 AND CASE c WHEN 2 THEN 1 ELSE 0 END = 1 \
-            AND t <> 'z' AND count(*) = c";
+            AND t <> 'z' AND count(*) = c AND +c = 2 AND c IS TRUE AND +c IS NOT FALSE";
         assert_eq!(
             rows(&mut db, sql),
             vec![vec![
@@ -1659,6 +1748,10 @@ mod tests {
             "SELECT CASE WHEN 0 THEN 1 ELSE count(*) END FROM g GROUP BY 1",
             "SELECT abs(count(*)) FROM g GROUP BY 1",
             "SELECT count(*) IN (SELECT 1) FROM g GROUP BY 1",
+            "SELECT +CAST(count(*) AS INT) FROM g GROUP BY 1",
+            "SELECT count(*) IS TRUE FROM g GROUP BY 1",
+            "SELECT count(*) AND 0 FROM g GROUP BY 1",
+            "SELECT 1 OR count(*) FROM g GROUP BY 1",
         ] {
             assert_eq!(
                 db.query(sql).unwrap_err(),
@@ -1769,7 +1862,7 @@ mod tests {
                 &mut db,
                 "SELECT t AS k, i AS j FROM m GROUP BY NOT (j > 5 OR -j < 0 AND ~j = 0), \
                  CAST(j AS TEXT) LIKE '%' ESCAPE '!', j + 0 IN (2, j), j BETWEEN j - 1 AND j + 1, \
-                 CASE j WHEN 2 THEN 1 ELSE 0 END, abs(j), m.t, 'c'"
+                 CASE j WHEN 2 THEN 1 ELSE 0 END, abs(j), m.t, 'c', +j, j IS TRUE"
             ),
             vec![
                 pair(Value::Text("x".into()), Value::Integer(1)),

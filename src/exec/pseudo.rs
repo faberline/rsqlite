@@ -213,13 +213,18 @@ impl Rewrite<'_> {
                 } else {
                     return Ok(());
                 };
-                *expr = Expr::Literal(value(pseudo.table, qualifier, name, row)?);
+                // A `+` keeps the value from being a number of the text, which
+                // `AND`, `OR` and a position in `ORDER BY` read.
+                let found = Expr::Literal(value(pseudo.table, qualifier, name, row)?);
+                *expr = Expr::Plus(Box::new(found));
             }
             Expr::Column { table: None, .. }
             | Expr::Literal(_)
             | Expr::Outer { .. }
             | Expr::Inner { .. } => {}
-            Expr::Not(inner) | Expr::Negate(inner) | Expr::BitNot(inner) => self.expr(inner)?,
+            Expr::Not(inner) | Expr::Negate(inner) | Expr::BitNot(inner) | Expr::Plus(inner) => {
+                self.expr(inner)?
+            }
             Expr::Compare(_, left, right)
             | Expr::And(left, right)
             | Expr::Or(left, right)
@@ -249,6 +254,7 @@ impl Rewrite<'_> {
                 self.expr(low)?;
                 self.expr(high)?;
             }
+            Expr::IsTruth { value, .. } => self.expr(value)?,
             Expr::InList { value, list, .. } => {
                 self.expr(value)?;
                 for inner in list {

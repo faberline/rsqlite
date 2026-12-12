@@ -54,7 +54,8 @@ fn an_expression_walker_reaches_each_kind_of_expression() {
          sum((SELECT 1 FROM a7)), (SELECT 1 FROM a8) IN (1, (SELECT 1 FROM a9)), \
          CASE (SELECT 1 FROM b1) WHEN (SELECT 1 FROM b2) THEN (SELECT 1 FROM b3) \
          ELSE (SELECT 1 FROM b4) END, abs((SELECT 1 FROM b5)), \
-         group_concat((SELECT 'x' FROM b6), (SELECT ',' FROM b7)) FROM c1 \
+         group_concat((SELECT 'x' FROM b6), (SELECT ',' FROM b7)), \
+         +(SELECT 1 FROM d1), (SELECT 1 FROM d2) IS NOT TRUE FROM c1 \
          GROUP BY (SELECT 1 FROM b8) \
          HAVING (SELECT 1 FROM b9) > 0 AND NOT EXISTS (SELECT 1 FROM c2) OR (SELECT 1 FROM c3) = 1 \
          OR (SELECT 1 FROM c4) BETWEEN (SELECT 1 FROM c5) AND (SELECT 1 FROM c6)",
@@ -63,7 +64,13 @@ fn an_expression_walker_reaches_each_kind_of_expression() {
     for i in 1..=9 {
         want.push(name(SchemaName::Unspecified, &format!("a{i}")));
     }
-    for i in 1..=9 {
+    for i in 1..=7 {
+        want.push(name(SchemaName::Unspecified, &format!("b{i}")));
+    }
+    for i in 1..=2 {
+        want.push(name(SchemaName::Unspecified, &format!("d{i}")));
+    }
+    for i in 8..=9 {
         want.push(name(SchemaName::Unspecified, &format!("b{i}")));
     }
     for i in 2..=6 {

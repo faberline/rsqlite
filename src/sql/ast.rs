@@ -50,6 +50,12 @@ pub enum Expr {
     Negate(Box<Expr>),
     /// `~expr`.
     BitNot(Box<Expr>),
+    /// `+expr`. It gives the value of `expr`, but it has no affinity. The
+    /// parser keeps it only before an expression that can have an affinity
+    /// (a column, a `CAST`, a subquery), and before an integer that `AND`
+    /// or `OR` must not fold (`+0`, `-0`, a parameter). Another `+` has no
+    /// effect, so the parser drops it.
+    Plus(Box<Expr>),
     /// CAST(value AS type). The type is kept as its affinity.
     Cast {
         value: Box<Expr>,
@@ -79,6 +85,14 @@ pub enum Expr {
         value: Box<Expr>,
         low: Box<Expr>,
         high: Box<Expr>,
+    },
+    /// `value IS [NOT] TRUE` and `value IS [NOT] FALSE`, where the right
+    /// side is the word. `truth` is the word. The result is 1 or 0, never
+    /// NULL: whether the truth of `value` is `truth` (NULL is neither).
+    IsTruth {
+        negated: bool,
+        value: Box<Expr>,
+        truth: bool,
     },
     /// `value [NOT] IN (list)`.
     InList {

@@ -82,6 +82,19 @@ fn terms_of<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
     }
 }
 
+/// The value of a literal. A value of a trigger row or of a subquery has a
+/// `+` before it: see `pseudo` and `subquery`.
+fn constant(expr: &Expr) -> Option<&Value> {
+    let inner = match expr {
+        Expr::Plus(inner) => inner.as_ref(),
+        other => other,
+    };
+    match inner {
+        Expr::Literal(value) => Some(value),
+        _ => None,
+    }
+}
+
 /// The position of the column and the value of a term `column = literal`
 /// (either order) of `table`. `None` for any other term, for a `NULL` value,
 /// and for a column of another table.
@@ -90,8 +103,9 @@ fn key_term(term: &Expr, table: &Table) -> Option<(usize, Value)> {
         return None;
     };
     let (qualifier, name, literal) = match (left.as_ref(), right.as_ref()) {
-        (Expr::Column { table, name }, Expr::Literal(value))
-        | (Expr::Literal(value), Expr::Column { table, name }) => (table, name, value),
+        (Expr::Column { table, name }, other) | (other, Expr::Column { table, name }) => {
+            (table, name, constant(other)?)
+        }
         _ => return None,
     };
     if matches!(literal, Value::Null) {

@@ -49,6 +49,8 @@ mod table_conflict;
 mod temp_schema;
 mod temp_table;
 mod trigger;
+mod truth;
+mod unary_plus;
 mod update_conflict;
 mod upsert;
 mod upsert_trigger;

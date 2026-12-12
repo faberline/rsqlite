@@ -194,6 +194,7 @@ fn kinds(bound: &Bound, tables: &[Table]) -> u8 {
         Bound::Literal(Value::Blob(_)) => BLOB,
         Bound::Binary(BinaryOp::Concat, ..) => TEXT | BLOB,
         Bound::Aggregate(_) | Bound::Function(..) => NUMBER | TEXT | BLOB,
+        Bound::Plus(inner) => kinds(inner, tables),
         Bound::Column(_)
         | Bound::Rowid(_)
         | Bound::Cast(..)
