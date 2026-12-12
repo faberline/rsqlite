@@ -2,13 +2,21 @@
 # Make the seed corpus of the target `open`: small database files that the
 # reference program writes from our own SQL. Run it from any folder:
 #   RSQLITE_SQLITE3=/path/to/sqlite3 sh fuzz/seeds.sh
-# Without RSQLITE_SQLITE3, the script uses `sqlite3` from the PATH. The
-# files are in git (fuzz/.gitignore keeps corpus/open/*.db).
+# The program must have the reference version: another build can write other
+# bytes. The files are in git (fuzz/.gitignore keeps corpus/open/*.db).
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 out="$here/corpus/open"
-sqlite3="${RSQLITE_SQLITE3:-sqlite3}"
+sqlite3="${RSQLITE_SQLITE3:?set it to the sqlite3 program of the reference version}"
+version=3.54.1
+case $("$sqlite3" -version) in
+"$version "*) ;;
+*)
+    echo "seeds.sh: $sqlite3 does not have the version $version" >&2
+    exit 1
+    ;;
+esac
 mkdir -p "$out"
 
 # make NAME 'SQL': a new file NAME.db from the SQL.
@@ -83,6 +91,13 @@ DELETE FROM t WHERE id % 2 = 0;"
 make utf16 "PRAGMA encoding = 'UTF-16le';
 CREATE TABLE t (a INTEGER, b TEXT);
 INSERT INTO t VALUES (1, 'utf16'), (2, 'ü€');"
+
+# Twelve bytes at the end of each page that the program does not use.
+make reserved_bytes ".filectrl reserve_bytes 12
+PRAGMA page_size = 1024;
+CREATE TABLE t (a INTEGER, b TEXT);
+CREATE INDEX t_b ON t (b);
+$(rows 60) INSERT INTO t SELECT i, 'row ' || i FROM n;"
 
 for f in "$out"/*.db; do
     size=$(wc -c < "$f")

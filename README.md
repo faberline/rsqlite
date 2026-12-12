@@ -704,9 +704,10 @@ cargo +nightly fuzz run open -- -max_total_time=60 -max_len=65536
 
 The target `parse` gives random text to the SQL parser. The target `open`
 gives random bytes as a database file to the reader: it reads the schema, each
-table and each index, and it changes the file in memory (the writer, the free
+table and some keys of each index, and it changes the file in memory (the writer, the free
 list and `VACUUM`). The seed files of `open` are in `fuzz/corpus/open/`.
-`sh fuzz/seeds.sh` makes them again with the reference program.
+`sh fuzz/seeds.sh` makes them again: set `RSQLITE_SQLITE3` to the `sqlite3`
+program of the reference version.
 
 A fault writes its input to `fuzz/artifacts/`. Correct the fault and add the
 input to a test.

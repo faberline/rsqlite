@@ -1,5 +1,5 @@
 //! The bytes of a database file go to the reader: the schema, each table,
-//! each index and, when the schema has no trigger and no view, the writer.
+//! some keys of each index and, when the schema has no trigger and no view, the writer.
 //! A statement gives rows or an error, and both are a correct result. A
 //! panic, a stack overflow, a run over the memory limit and a run without
 //! end are faults.
@@ -70,7 +70,9 @@ fuzz_target!(|data: &[u8]| {
     let _ = db.query("DROP TABLE fuzz_new");
     let _ = db.query("VACUUM");
     for table in &tables {
-        let _ = db.query(&format!("SELECT count(*) FROM {}", quote(table)));
+        let name = quote(table);
+        let _ = db.query(&format!("SELECT count(*) FROM {name}"));
+        let _ = db.query(&format!("DROP TABLE {name}"));
     }
 });
 

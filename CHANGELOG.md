@@ -10,8 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A fuzz target for the SQL parser (`fuzz/`, cargo-fuzz). CI runs it for 60
   seconds on each change.
 - A fuzz target for the file reader (`fuzz/fuzz_targets/open.rs`). It opens
-  the bytes of a database file, reads the schema, each table and each index,
-  and changes the file in memory. The seed files are in `fuzz/corpus/open/`
+  the bytes of a database file, reads the schema, each table and some keys of
+  each index, and changes the file in memory. The seed files are in `fuzz/corpus/open/`
   (`fuzz/seeds.sh` makes them with the reference program). CI runs it for 60
   seconds on each change. The job `fuzz` runs both targets.
 - A test (`tests/it/corrupt.rs`) that changes the seed files in a fixed way
