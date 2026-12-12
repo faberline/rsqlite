@@ -350,8 +350,14 @@ fn a_folder_without_the_right_to_read_does_not_stop_the_commit() {
     );
 }
 
+/// The line of the sync of the real folder `dir`.
+fn real_folder_of(dir: &TempDir) -> String {
+    let real = dir.path().canonicalize().unwrap();
+    format!("sync folder {}", real.display())
+}
+
 #[test]
-fn a_link_to_the_database_syncs_the_folder_of_the_path_that_is_opened() {
+fn a_link_to_the_database_syncs_the_folder_of_the_real_file() {
     let dir = TempDir::new("folder-link");
     let real = TempDir::new("folder-link-real");
     let target = real.file("real.db");
@@ -359,14 +365,22 @@ fn a_link_to_the_database_syncs_the_folder_of_the_path_that_is_opened() {
     let link = dir.file("link.db");
     std::os::unix::fs::symlink(&target, &link).unwrap();
     let trace = Trace::default();
-    let mut pager = journal_pager(&link, &trace);
+    let mut pager = Pager::open_traced(&link, &trace).unwrap();
     commit_page_2(&mut pager).unwrap();
-    // The journal is made beside the link, so its folder is the folder of
-    // the link, not the folder of the real file.
+    // The journal is made beside the real file, so its folder is the folder
+    // of the real file, and the folder of the link is not synced.
     let journal = calls_of(&trace, "journal");
-    assert!(journal.contains(&folder_of(&dir)));
-    assert!(!journal.contains(&folder_of(&real)));
-    // A link to a folder is not followed either.
+    assert!(journal.contains(&real_folder_of(&real)));
+    assert!(!journal.contains(&folder_of(&dir)));
+    assert!(!journal.contains(&real_folder_of(&dir)));
+}
+
+#[test]
+fn a_file_storage_does_not_follow_a_link_itself() {
+    // The pager gives real paths to its storages. A storage that gets a path
+    // with a link in it syncs the folder of that path.
+    let dir = TempDir::new("folder-storage-link");
+    let real = TempDir::new("folder-storage-link-real");
     let way = dir.file("way");
     std::os::unix::fs::symlink(real.path(), &way).unwrap();
     let trace = Trace::default();
@@ -381,28 +395,27 @@ fn a_link_to_the_database_syncs_the_folder_of_the_path_that_is_opened() {
 }
 
 #[test]
-fn a_new_database_file_that_a_link_leads_to_gets_the_sync_of_both_folders() {
+fn a_new_database_file_that_a_link_leads_to_gets_one_sync_of_its_folder() {
     // The link exists, and the file does not: the first commit makes the
-    // file in the folder of the target.
+    // file beside the target. The folder of the link is not synced: no new
+    // name is made there.
     let dir = TempDir::new("folder-dangling");
     let real = TempDir::new("folder-dangling-real");
     let link = dir.file("link.db");
     std::os::unix::fs::symlink(real.file("real.db"), &link).unwrap();
     let trace = Trace::default();
-    let mut pager = journal_pager(&link, &trace);
+    let mut pager = Pager::open_traced(&link, &trace).unwrap();
     let first = pager.read_page(1).unwrap();
     pager.write_page(1, first).unwrap();
     pager.commit().unwrap();
     assert!(real.file("real.db").exists());
     let db = calls_of(&trace, "db");
-    // The folder of the target comes from the real path of the file.
-    let here = folder_of(&dir);
-    let there = format!(
-        "sync folder {}",
-        real.path().canonicalize().unwrap().display()
+    assert_eq!(db[db.len() - 2..], ["sync", real_folder_of(&real).as_str()]);
+    assert_eq!(
+        db.iter().filter(|c| c.starts_with("sync folder")).count(),
+        1
     );
-    assert_eq!(db[db.len() - 3..], ["sync", here.as_str(), there.as_str()]);
-    // The journal is beside the link: one folder.
+    // The journal is beside the real file too: one folder.
     let journal = calls_of(&trace, "journal");
     assert_eq!(
         journal
@@ -411,11 +424,12 @@ fn a_new_database_file_that_a_link_leads_to_gets_the_sync_of_both_folders() {
             .count(),
         1
     );
+    assert!(journal.contains(&real_folder_of(&real)));
 }
 
 #[test]
 fn a_path_without_a_folder_part_uses_the_current_folder() {
-    use super::file::folder_of;
+    use super::real_path::folder_of;
     assert_eq!(folder_of(Path::new("a.db")), Path::new("."));
     assert_eq!(folder_of(Path::new("x/a.db")), Path::new("x"));
     assert_eq!(folder_of(Path::new("/a.db")), Path::new("/"));

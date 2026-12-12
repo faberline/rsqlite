@@ -29,6 +29,8 @@ mod insert_select;
 mod instead;
 mod join;
 mod join_outer;
+#[cfg(unix)]
+mod link;
 mod locks;
 mod mvp;
 mod package;

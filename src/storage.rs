@@ -10,6 +10,7 @@ mod lock;
 #[path = "storage/lock_other.rs"]
 mod lock;
 mod pager;
+mod real_path;
 mod savepoint;
 mod wal;
 
@@ -27,6 +28,8 @@ mod tests_file;
 mod tests_folder;
 #[cfg(test)]
 mod tests_journal_it;
+#[cfg(all(test, unix))]
+mod tests_link;
 #[cfg(all(test, unix))]
 mod tests_lock;
 #[cfg(test)]

@@ -3,12 +3,13 @@
 
 use super::file::{FileStorage, MemStorage, Shm, Storage};
 use super::journal::{roll_back, write_journal};
+use super::real_path::real_path;
 use super::savepoint::{OnError, Undo};
 use super::wal::{append_commit, checkpoint, WalIndex};
 use crate::error::{Error, Result};
 use crate::format::{Header, TextEncoding, HEADER_SIZE, REFERENCE_VERSION_NUMBER};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The page size of a database that rsqlite makes.
@@ -78,6 +79,9 @@ impl Pager {
     /// Open the database file at `path`. A file that does not exist is an
     /// empty database, and the first commit makes the file.
     ///
+    /// The journal, the WAL and the `-shm` file are beside the real file: when
+    /// `path` is a link, they are not beside the link.
+    ///
     /// When the file `<path>-journal` holds a transaction that was not
     /// completed, the open puts the old pages back.
     ///
@@ -89,22 +93,57 @@ impl Pager {
     }
 
     fn open_path(path: &Path) -> Result<Pager> {
-        let storage = FileStorage::open(path)?;
+        let (storage, journal, wal, shm) = Pager::files_of(path)?;
+        Pager::open_files(storage, journal, wal, shm)
+    }
+
+    /// The files of the database at `path`. All of them are beside the real
+    /// file, as in the reference. The real path is absolute, so a change of
+    /// the current folder cannot move them.
+    fn files_of(path: &Path) -> Result<(FileStorage, FileStorage, FileStorage, Shm)> {
+        let real = real_path(path)
+            .map_err(|e| Error::Io(format!("cannot open {}: {e}", path.display())))?;
+        let storage = FileStorage::open_shown(&real, Some(path))?;
         let beside = |suffix: &str| {
-            let mut name = path.as_os_str().to_owned();
+            let mut name = real.as_os_str().to_owned();
             name.push(suffix);
-            name
+            PathBuf::from(name)
         };
-        let journal = FileStorage::journal(Path::new(&beside("-journal")));
-        let wal = FileStorage::side(Path::new(&beside("-wal")));
+        let journal = FileStorage::journal(&beside("-journal"));
+        let wal = FileStorage::side(&beside("-wal"));
+        Ok((storage, journal, wal, Shm::new(&beside("-shm"))))
+    }
+
+    fn open_files(
+        storage: FileStorage,
+        journal: FileStorage,
+        wal: FileStorage,
+        shm: Shm,
+    ) -> Result<Pager> {
         let mut pager = Pager::build(
             Box::new(storage),
             Box::new(journal),
             file_exists,
             Some(Box::new(wal)),
         )?;
-        pager.shm = Some(Shm::new(Path::new(&beside("-shm"))));
+        pager.shm = Some(shm);
         Ok(pager)
+    }
+
+    /// Open the database at `path`, and record the files that it opens.
+    #[cfg(test)]
+    pub(crate) fn open_traced(path: &Path, trace: &super::file::Trace) -> Result<Pager> {
+        let (storage, journal, wal, shm) = Pager::files_of(path)?;
+        let storage = storage.traced("db", trace);
+        let journal = journal.traced("journal", trace);
+        let wal = wal.traced("wal", trace);
+        Pager::open_files(storage, journal, wal, shm)
+    }
+
+    /// The path of the `-shm` file.
+    #[cfg(test)]
+    pub(crate) fn shm_path(&self) -> Option<&Path> {
+        self.shm.as_ref().map(|shm| shm.path.as_path())
     }
 
     /// Open a database that is in `storage`, with a journal in memory.
