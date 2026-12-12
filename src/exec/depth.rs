@@ -255,11 +255,12 @@ mod tests {
     #[test]
     fn the_levels_stop_at_the_limit_and_the_count_goes_back() {
         let mut cx = Context::default();
-        // The first query is no level: the limit is for the queries in it.
-        assert_eq!(levels(&mut cx, MAX_LEVELS + 1), Ok(MAX_LEVELS + 1));
-        assert_eq!(levels(&mut cx, MAX_LEVELS + 2), Err(too_deep()));
+        // The first query is no level: a level is a view, a common table, a
+        // subquery in `FROM` or a subquery in an expression.
+        assert_eq!(levels(&mut cx, MAX_LEVELS), Ok(MAX_LEVELS));
+        assert_eq!(levels(&mut cx, MAX_LEVELS + 1), Err(too_deep()));
         // The count went back, also after the error.
-        assert_eq!(levels(&mut cx, MAX_LEVELS + 1), Ok(MAX_LEVELS + 1));
+        assert_eq!(levels(&mut cx, MAX_LEVELS), Ok(MAX_LEVELS));
         assert_eq!(
             too_deep().to_string(),
             "VIEWs and/or subqueries nested too deep"

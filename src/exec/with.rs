@@ -10,7 +10,7 @@
 use super::depth::{too_deep, too_tall, MAX_HEIGHT, MAX_LEVELS};
 use super::expr::{affinity, Bound, Outer, Test};
 use super::recursive::run_common_compound;
-use super::select::{numbered, run_select_typed, Rows};
+use super::select::{numbered, run_select_typed, QueryResult, Rows};
 use super::table::Table;
 use crate::error::{Error, Result};
 use crate::sql::{Affinity, BinaryOp, CommonTable, Query, SchemaName, TableRef, With};
@@ -58,7 +58,7 @@ impl Context {
     /// reference when the queries are too deep: the check comes before the
     /// query goes in, and the count goes back after it, also after an error.
     pub(super) fn level<T>(&mut self, body: impl FnOnce(&mut Context) -> Result<T>) -> Result<T> {
-        if self.levels > MAX_LEVELS {
+        if self.levels >= MAX_LEVELS {
             return Err(too_deep());
         }
         self.levels += 1;
@@ -134,30 +134,13 @@ pub(super) fn common_table(
     if table_ref.schema != SchemaName::Unspecified {
         return Ok(None);
     }
-    let found = cx.withs.iter().enumerate().rev().find_map(|(level, with)| {
-        with.tables
-            .iter()
-            .position(|table| table.name.eq_ignore_ascii_case(&table_ref.name))
-            .map(|index| (level, index))
-    });
-    let Some((level, index)) = found else {
+    let Some((level, index)) = find_common(cx, table_ref) else {
         return Ok(None);
     };
     let with = Rc::clone(&cx.withs[level]);
     let table = &with.tables[index];
-    let running = cx
-        .running
-        .iter()
-        .find(|running| Rc::ptr_eq(&running.with, &with) && running.index == index);
-    if let Some(running) = running {
-        // A recursive select reads the table of the current step. Any other
-        // query that reads a table whose query runs now is an error.
-        let Some((names, affinities, rows)) = &running.step else {
-            let message = format!("circular reference: {}", table_ref.name);
-            return Err(Error::Sql(message));
-        };
-        let table = Table::view(&table_ref.name, names, affinities);
-        return Ok(Some((table, rows.clone())));
+    if let Some(done) = running_table(cx, &with, index, table_ref) {
+        return done.map(Some);
     }
     let inner = cx.withs.split_off(level + 1);
     cx.running.push(Running {
@@ -165,17 +148,76 @@ pub(super) fn common_table(
         index,
         step: None,
     });
-    let outcome = match &table.query {
-        Query::Select(select) => run_select_typed(pager, select, cx, outer),
-        Query::Compound(compound) => run_common_compound(pager, cx, table, compound, outer),
+    // The table of a compound that stands in a place for one `SELECT` is
+    // not a level: the parts of the compound are the queries of the level.
+    let outcome = if table.wrapper {
+        common_query(pager, cx, table, outer)
+    } else {
+        cx.level(|cx| common_query(pager, cx, table, outer))
     };
     cx.running.pop();
     cx.withs.extend(inner);
-    let (result, types) = outcome?;
+    finished_table(table, table_ref, outcome?).map(Some)
+}
+
+/// The level and the index of the common table that `table_ref` names.
+#[inline(never)]
+fn find_common(cx: &Context, table_ref: &TableRef) -> Option<(usize, usize)> {
+    cx.withs.iter().enumerate().rev().find_map(|(level, with)| {
+        with.tables
+            .iter()
+            .position(|table| table.name.eq_ignore_ascii_case(&table_ref.name))
+            .map(|index| (level, index))
+    })
+}
+
+/// When the query of the table runs now: a recursive select reads the table
+/// of the current step, and any other query is an error. `None` when the
+/// query does not run now.
+#[inline(never)]
+fn running_table(
+    cx: &Context,
+    with: &Rc<With>,
+    index: usize,
+    table_ref: &TableRef,
+) -> Option<Result<(Table, Rows)>> {
+    let running = cx
+        .running
+        .iter()
+        .find(|running| Rc::ptr_eq(&running.with, with) && running.index == index)?;
+    let Some((names, affinities, rows)) = &running.step else {
+        let message = format!("circular reference: {}", table_ref.name);
+        return Some(Err(Error::Sql(message)));
+    };
+    let table = Table::view(&table_ref.name, names, affinities);
+    Some(Ok((table, rows.clone())))
+}
+
+/// The table and the rows that the query of the common table `table` gave.
+#[inline(never)]
+fn finished_table(
+    table: &CommonTable,
+    table_ref: &TableRef,
+    (result, types): (QueryResult, Vec<ColumnType>),
+) -> Result<(Table, Rows)> {
     let names = column_names(table, result.columns)?;
     let affinities: Vec<_> = types.iter().map(|column| column.affinity).collect();
     let table = Table::view(&table_ref.name, &names, &affinities);
-    Ok(Some((table, numbered(result.rows))))
+    Ok((table, numbered(result.rows)))
+}
+
+/// Run the query of the common table `table`.
+#[inline(never)]
+fn common_query(
+    pager: &mut Pager,
+    cx: &mut Context,
+    table: &CommonTable,
+    outer: Option<&Outer>,
+) -> Result<(QueryResult, Vec<ColumnType>)> {
+    match &table.query {
+        Query::Select(select) => run_select_typed(pager, select, cx, outer),
+        Query::Compound(compound) => run_common_compound(pager, cx, table, compound, outer),
+    }
 }
 
 /// The names of the columns of the common table `table`, when its query

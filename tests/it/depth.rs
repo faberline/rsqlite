@@ -305,7 +305,10 @@ fn a_chain_of_common_tables_has_a_limit() {
 #[test]
 fn views_with_every_kind_of_query_have_a_limit() {
     on_the_stack_of_a_program(|| {
-        at_the_limit("depth_mixed", |n| mixed_views(n, ""), LEVELS / 4);
+        // Each view is 3 levels: the view, its subquery in `FROM` and its
+        // subquery in `WHERE`. The compound is no level. The first view
+        // has one level.
+        at_the_limit("depth_mixed", |n| mixed_views(n, ""), LEVELS / 3 + 1);
     });
 }
 
@@ -747,5 +750,198 @@ fn joins_with_correlated_subqueries_fit_in_the_stack_at_the_limit() {
             let short = Twins::new("depth_joined_correlated_short", &setup);
             same(&short, "SELECT a FROM v3");
         }
+    });
+}
+
+/// `depth` subqueries, one in the other, around `inner`. Each one has `pad`
+/// more nodes on the way down.
+fn nested_subqueries(depth: usize, pad: usize, inner: &str) -> String {
+    let mut text = inner.to_string();
+    for _ in 0..depth {
+        text = format!("({}{})", format_args!("SELECT {text}"), " + 0".repeat(pad));
+    }
+    text
+}
+
+/// Run the trigger `SELECT` `terms` for one `INSERT`. Only rsqlite runs it:
+/// the reference program refuses the height of so many subqueries.
+/// Gives the number of rows of the table after the `INSERT`, or the error.
+fn run_trigger_select(name: &str, terms: &[String]) -> Result<i64, String> {
+    let twins = Twins::new(name, "");
+    let mut db = rsqlite::Database::open(&twins.ours).unwrap();
+    let setup = format!(
+        "CREATE TABLE t(a); CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT {}; END;",
+        terms.join(" + ")
+    );
+    db.query(&setup).unwrap();
+    db.query("INSERT INTO t VALUES(1)")
+        .map_err(|e| e.to_string())?;
+    let rows = db.query("SELECT count(*) FROM t").unwrap().rows;
+    match rows[0][0] {
+        rsqlite::Value::Integer(count) => Ok(count),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn the_levels_go_back_after_a_subquery_that_raises() {
+    on_the_stack_of_a_program(|| {
+        // A `RAISE` in a subquery gives an error that the query that reads
+        // it keeps for later. 12 of them with 10 levels each, and then one
+        // query with 10 levels: if each error kept its levels, the last
+        // query would be over the limit of 100.
+        let raise = nested_subqueries(10, 0, "RAISE(IGNORE)");
+        let mut terms = vec![raise; 12];
+        terms.push(nested_subqueries(10, 0, "1"));
+        // `IGNORE` ends the trigger and the row: no row, and no error.
+        assert_eq!(run_trigger_select("depth_levels_back", &terms), Ok(0));
+    });
+}
+
+#[test]
+fn the_height_goes_back_after_a_subquery_that_raises() {
+    on_the_stack_of_a_program(|| {
+        // Each way down has 460 nodes. The sum of two would be over 500.
+        let raise = nested_subqueries(10, 45, "RAISE(IGNORE)");
+        let one = nested_subqueries(10, 45, "1");
+        let terms = vec![raise, one];
+        assert_eq!(run_trigger_select("depth_height_back", &terms), Ok(0));
+    });
+}
+
+/// A chain of `count` views. Each one has a subquery that reads the view
+/// before it, in the place that `clause` gives (`{read}` is the subquery
+/// with `pad_height` nodes on the way down to it). `rows` is the setup of
+/// the table `t`, and `correlated` makes the subquery read a column of `t`.
+fn clause_views(
+    count: usize,
+    pad_height: usize,
+    clause: &str,
+    correlated: bool,
+    rows: &str,
+) -> (String, String) {
+    let mut setup = format!("CREATE TABLE t(a); {rows}\nCREATE VIEW v0 AS SELECT a FROM t;\n");
+    let pad = " + 0".repeat(pad_height - 1);
+    for i in 1..=count {
+        let filter = if correlated { " WHERE a = t.a" } else { "" };
+        let read = format!("(SELECT a FROM v{}{filter}){pad}", i - 1);
+        let query = clause.replace("{read}", &read);
+        setup += &format!("CREATE VIEW v{i} AS {query};\n");
+    }
+    (setup, format!("SELECT a FROM v{count}"))
+}
+
+const CLAUSES: [&str; 5] = [
+    "SELECT a FROM t WHERE {read}",
+    "SELECT a FROM t GROUP BY a, {read}",
+    "SELECT a FROM t GROUP BY a HAVING {read}",
+    "SELECT a FROM t ORDER BY {read}",
+    "SELECT t.a AS a FROM t JOIN t AS u ON {read}",
+];
+
+#[test]
+fn the_heights_in_each_clause_add_up() {
+    on_the_stack_of_a_program(|| {
+        let row = "INSERT INTO t VALUES(1);";
+        for (number, clause) in CLAUSES.iter().enumerate() {
+            // The sum is 500: 25 views with 20 nodes on the way down, or
+            // 5 views with 100 nodes. A correlated subquery that has a row
+            // runs again for each row, so its chain is short.
+            for (kind, correlated, rows, views, pad) in [
+                ("plain", false, row, 25, 20),
+                ("correlated", true, row, 5, 100),
+                // The probe sees no row: the sum is the same.
+                ("empty", true, "", 25, 20),
+            ] {
+                let name = format!("depth_clause_{number}_{kind}");
+                let (setup, sql) = clause_views(views, pad, clause, correlated, rows);
+                same(&Twins::new(&name, &setup), &sql);
+                let (setup, sql) = clause_views(views + 1, pad, clause, correlated, rows);
+                let twins = Twins::new(&format!("{name}_over"), &setup);
+                refused(&twins, &sql, TOO_LARGE, None);
+                let (setup, sql) = clause_views(views, pad + 1, clause, correlated, rows);
+                let twins = Twins::new(&format!("{name}_taller"), &setup);
+                refused(&twins, &sql, TOO_LARGE, None);
+            }
+        }
+    });
+}
+
+/// `count` views. The query of each one is `body` with `{}` for the name of
+/// the view before it.
+fn view_chain(count: usize, body: &str) -> (String, String) {
+    let mut setup = format!("{TABLE}CREATE VIEW v0 AS SELECT a FROM t;\n");
+    for i in 1..count {
+        let query = body.replace("{}", &format!("v{}", i - 1));
+        setup += &format!("CREATE VIEW v{i} AS {query};\n");
+    }
+    (setup, format!("SELECT a FROM v{}", count - 1))
+}
+
+fn compound_views(count: usize) -> (String, String) {
+    view_chain(count, "SELECT a FROM {} UNION ALL SELECT a FROM t WHERE 0")
+}
+
+fn recursive_views(count: usize) -> (String, String) {
+    let body =
+        "WITH RECURSIVE c(a) AS (SELECT a FROM {} UNION ALL SELECT a + 1 FROM c WHERE a < 0) \
+                SELECT a FROM c";
+    view_chain(count, body)
+}
+
+fn views_with_a_common_table(count: usize) -> (String, String) {
+    view_chain(count, "WITH c AS (SELECT a FROM {}) SELECT a FROM c")
+}
+
+fn views_with_a_compound_in_from(count: usize) -> (String, String) {
+    view_chain(
+        count,
+        "SELECT a FROM (SELECT a FROM {} UNION SELECT a FROM t)",
+    )
+}
+
+#[test]
+fn a_view_with_a_compound_is_one_level() {
+    on_the_stack_of_a_program(|| {
+        // The parts of a compound are no levels of their own.
+        at_the_limit("depth_compound_views", compound_views, LEVELS);
+    });
+}
+
+/// Views whose common table has the name that the parser gives to the table
+/// of a compound.
+fn views_with_the_name_of_the_parser(count: usize) -> (String, String) {
+    view_chain(
+        count,
+        "WITH \"(subquery)\" AS (SELECT a FROM {}) SELECT a FROM \"(subquery)\"",
+    )
+}
+
+#[test]
+fn a_table_with_the_name_of_the_parser_is_a_level() {
+    on_the_stack_of_a_program(|| {
+        // SQL text can write the name in quotes. A level that does not count
+        // would let a file go past the limit and use all of the stack.
+        at_the_limit(
+            "depth_parser_name",
+            views_with_the_name_of_the_parser,
+            LEVELS / 2,
+        );
+    });
+}
+
+#[test]
+fn a_step_with_a_view_and_a_common_table_or_subquery_is_two_levels() {
+    on_the_stack_of_a_program(|| {
+        // The view and the common table (or the subquery in `FROM`) that it
+        // reads are two levels, also when the query is a compound or
+        // recursive. So these chains have 50 views.
+        at_the_limit("depth_recursive_views", recursive_views, LEVELS / 2);
+        at_the_limit("depth_with_views", views_with_a_common_table, LEVELS / 2);
+        at_the_limit(
+            "depth_from_compound_views",
+            views_with_a_compound_in_from,
+            LEVELS / 2,
+        );
     });
 }

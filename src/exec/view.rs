@@ -96,7 +96,7 @@ fn named_for_reference(error: Error) -> Error {
 /// The `CREATE VIEW` statement of a view. It is a function of its own, so
 /// the stack of the parser is not under the run of the view.
 #[inline(never)]
-fn parse_view(entry: &SchemaEntry) -> Result<CreateView> {
+fn parse_view(entry: &SchemaEntry) -> Result<Box<CreateView>> {
     let corrupt = || {
         Error::Corrupt(format!(
             "the view {} has no CREATE VIEW statement",
@@ -107,7 +107,7 @@ fn parse_view(entry: &SchemaEntry) -> Result<CreateView> {
     let Some((Statement::CreateView(create), _)) = parse_statement(sql, 0)? else {
         return Err(corrupt());
     };
-    Ok(create)
+    Ok(Box::new(create))
 }
 
 /// The columns, their affinities and the rows of a view, for a query that
@@ -130,7 +130,7 @@ pub(super) fn view_rows(
     }
     let create = parse_view(entry)?;
     cx.views.push(entry.name.clone());
-    let outcome = cx.outside(|cx| run_select_typed(pager, &create.select, cx, None));
+    let outcome = cx.outside(|cx| cx.level(|cx| run_select_typed(pager, &create.select, cx, None)));
     cx.views.pop();
     let (result, types) = outcome.map_err(named_for_reference)?;
     if !create.columns.is_empty() && create.columns.len() != result.columns.len() {

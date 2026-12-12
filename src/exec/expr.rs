@@ -244,7 +244,9 @@ pub(crate) fn bind_condition(
 ///
 /// A deep expression has one frame of this function for each level. So each
 /// arm that has more than a call is a function of its own, and the frame of
-/// this function stays small (see `depth`).
+/// this function stays small (see `depth`). The small arms are part of this
+/// function in a release build, where it is fast, and are functions of their
+/// own in a debug build, where the frame of this function would be large.
 pub(crate) fn bind_with(
     expr: &Expr,
     tables: &[Table],
@@ -744,12 +746,14 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Result<Value> {
     }
 }
 
-#[inline(never)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline(never))]
 fn eval_not(inner: &Bound, row: &Row) -> Result<Value> {
     Ok(from_truth(truth(&eval(inner, row)?).map(|t| !t)))
 }
 
-#[inline(never)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline(never))]
 fn eval_compare(
     op: CompareOp,
     convert: Conversion,
@@ -760,7 +764,8 @@ fn eval_compare(
     Ok(compare(op, eval(left, row)?, eval(right, row)?, convert))
 }
 
-#[inline(never)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline(never))]
 fn eval_and(left: &Bound, right: &Bound, row: &Row) -> Result<Value> {
     Ok(from_truth(and(
         truth(&eval(left, row)?),
@@ -768,7 +773,8 @@ fn eval_and(left: &Bound, right: &Bound, row: &Row) -> Result<Value> {
     )))
 }
 
-#[inline(never)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline(never))]
 fn eval_or(left: &Bound, right: &Bound, row: &Row) -> Result<Value> {
     Ok(from_truth(or(
         truth(&eval(left, row)?),
@@ -776,22 +782,26 @@ fn eval_or(left: &Bound, right: &Bound, row: &Row) -> Result<Value> {
     )))
 }
 
-#[inline(never)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline(never))]
 fn eval_binary(op: BinaryOp, left: &Bound, right: &Bound, row: &Row) -> Result<Value> {
     Ok(arith(op, eval(left, row)?, eval(right, row)?))
 }
 
-#[inline(never)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline(never))]
 fn eval_negate(inner: &Bound, row: &Row) -> Result<Value> {
     Ok(negate(eval(inner, row)?))
 }
 
-#[inline(never)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline(never))]
 fn eval_cast(affinity: Affinity, inner: &Bound, row: &Row) -> Result<Value> {
     Ok(cast(eval(inner, row)?, affinity))
 }
 
-#[inline(never)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline(never))]
 fn eval_bit_not(inner: &Bound, row: &Row) -> Result<Value> {
     Ok(bit_not(eval(inner, row)?))
 }
@@ -833,7 +843,8 @@ fn eval_between(
     }))
 }
 
-#[inline(never)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline(never))]
 fn eval_is_truth(negated: bool, value: &Bound, wanted: bool, row: &Row) -> Result<Value> {
     let is = truth(&eval(value, row)?) == Some(wanted);
     Ok(Value::Integer(i64::from(is != negated)))

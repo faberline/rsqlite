@@ -117,7 +117,7 @@ impl Resolver<'_> {
             .get_or_insert_with(|| subquery_height(self.select));
         let pager = &mut *self.pager;
         let ran = self.cx.tall(height, |cx| {
-            run_select_typed(pager, inner, cx, Some(&frame))
+            cx.level(|cx| run_select_typed(pager, inner, cx, Some(&frame)))
         });
         let (result, types) = match ran {
             // A `RAISE` in the subquery: SQLite runs a subquery only when

@@ -16,9 +16,10 @@ State: draft. The crate has the `Database` API (`src/db.rs`) with the file reade
   limit.
 - The SQL parser has a limit for the depth of a statement (see "The limits of
   depth" in the README), so a deep statement gives an error and not a stack
-  overflow. The executor counts the levels of queries (views, common table
-  expressions and subqueries), the sum of the heights of the expressions on
-  the way down, and the levels of triggers, and it checks each count before
+  overflow. The executor counts the levels of queries (views, common tables
+  that a query reads, and subqueries), the sum of the heights of the
+  expressions on the way down, and the levels of triggers, and it checks each
+  count before
   it goes one level deeper. A chain of views, common table expressions or
   triggers of any length gives an error and not a stack overflow, and a
   statement over a limit changes no data.

@@ -5,7 +5,6 @@
 use super::aggregate::Accumulator;
 use super::compare::compare_values;
 use super::condition::{holds, Filter};
-use super::depth::subquery_height;
 use super::expr::{
     bind_condition, bind_with, column_name, eval, AggregateSpec, Bound, Outer, Row, RunInner, Test,
 };
@@ -453,6 +452,40 @@ impl Combined<'_> {
         }
     }
 
+    /// Call `keep` for each row of the last source `index`, with the rows
+    /// that the sources before it have now.
+    fn last_source(
+        &mut self,
+        index: usize,
+        keep: &mut dyn FnMut(&Row) -> Result<()>,
+    ) -> Result<()> {
+        let rows = &self.sources[index];
+        let link = &self.links[index];
+        let columns = self.columns[index].clone();
+        let mut matched = false;
+        for (position, (rowid, values)) in rows.iter().enumerate() {
+            // The same as `put`, with what does not change kept outside.
+            self.rowids[index] = Some(*rowid);
+            self.values[columns.clone()].clone_from_slice(values);
+            let keeps = match &link.on {
+                None => true,
+                Some(on) => holds(on, &self.row())?,
+            };
+            if keeps {
+                matched = true;
+                if link.keep_right {
+                    self.matched[index][position] = true;
+                }
+                keep(&self.row())?;
+            }
+        }
+        if !matched && link.keep_left {
+            self.put(index, None);
+            keep(&self.row())?;
+        }
+        Ok(())
+    }
+
     /// Call `keep` with each combination of the sources from `start` on. A
     /// left join with no match gives one row, with NULLs for its source.
     ///
@@ -469,6 +502,16 @@ impl Combined<'_> {
         let mut matched = vec![false; count - start];
         let mut index = start;
         loop {
+            if index + 1 == count {
+                // The last source: all its rows in one loop.
+                self.last_source(index, keep)?;
+                self.put(index, None);
+                if index == start {
+                    return Ok(());
+                }
+                index -= 1;
+                continue;
+            }
             let slot = index - start;
             let rows = &sources[index];
             let link = &self.links[index];
@@ -499,8 +542,6 @@ impl Combined<'_> {
                     return Ok(());
                 }
                 index -= 1;
-            } else if index + 1 == count {
-                keep(&self.row())?;
             } else {
                 index += 1;
                 positions[slot + 1] = 0;
@@ -788,7 +829,7 @@ pub(super) fn run_select_typed(
     cx: &mut Context,
     outer: Option<&Outer>,
 ) -> Result<(QueryResult, Vec<ColumnType>)> {
-    cx.level(|cx| cx.scoped(&select.with, |cx| select_body(pager, select, cx, outer)))
+    cx.scoped(&select.with, |cx| select_body(pager, select, cx, outer))
 }
 
 /// The rows of a query result, numbered from 1: the rows of a table that
@@ -895,7 +936,7 @@ fn subquery_source(
     cx: &mut Context,
     outer: Option<&Outer>,
 ) -> Result<(Table, Rows)> {
-    let (result, types) = run_select_typed(pager, inner, cx, outer)?;
+    let (result, types) = cx.level(|cx| run_select_typed(pager, inner, cx, outer))?;
     let affinities: Vec<_> = types.iter().map(|column| column.affinity).collect();
     let table = Table::view(&table_ref.name, &result.columns, &affinities);
     Ok((table, numbered(result.rows)))
@@ -1058,7 +1099,6 @@ fn run_resolved(
     // A correlated subquery runs for one row with the pager and the context.
     let width = tables.iter().map(|table| table.columns.len()).sum();
     let context = RefCell::new((pager, cx));
-    let height = Cell::new(None);
     let run_inner = |inner: &Select, rowids: &[Option<i64>], values: &[Value]| {
         // A group with no row has no values: its columns read as NULL.
         let (nulls, no_rowids) = (vec![Value::Null; width], vec![None; tables.len()]);
@@ -1075,15 +1115,10 @@ fn run_resolved(
             parent: outer,
         };
         let (pager, cx) = &mut *context.borrow_mut();
-        let height = match height.get() {
-            Some(height) => height,
-            None => {
-                let found = subquery_height(select);
-                height.set(Some(found));
-                found
-            }
-        };
-        cx.tall(height, |cx| run_select_in(pager, inner, cx, Some(&frame)))
+        // The sum of the heights is not charged here: the probe of each
+        // subquery ran it before, in the same state and with a larger or
+        // equal height, and it passed (see `Resolver::probe`).
+        cx.level(|cx| run_select_in(pager, inner, cx, Some(&frame)))
     };
     let inner: Option<RunInner> = Some(&run_inner);
     // Each kept row: its sort values, then its result values.
