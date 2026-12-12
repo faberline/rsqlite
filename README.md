@@ -48,8 +48,17 @@ What exists:
   open puts the old pages back. The reference version also puts back a
   journal that `rsqlite` left, and `rsqlite` puts back a journal that the
   reference version left. A journal that names a master journal is put back
-  only when that master journal file exists. Tests stop a commit at each step
-  and examine the file.
+  only when that master journal file exists, and only a name in the form that
+  the reference version makes is a name (it ends in `-mj`, 6 hexadecimal
+  digits, `9` and 2 hexadecimal digits; at most 512 bytes, ASCII only); with
+  another end, the journal is a normal journal. A commit writes the journal,
+  syncs it, syncs the folder of the journal, and only then writes the
+  database, so a loss of power cannot lose the name of the journal. A new
+  database file and a new WAL file get a sync of their folder too. On unix a
+  folder that the process cannot open and a file system with no sync of a
+  folder give no error (as in the reference version); other errors of this
+  sync fail the commit before the database changes. Other platforms have no
+  sync of a folder. Tests stop a commit at each step and examine the file.
 - `PRAGMA journal_mode`. It reads the mode. `= wal` and `= delete` switch a
   database file between the rollback journal and WAL mode. Leaving WAL mode is
   refused while the `-wal` file has frames; `PRAGMA wal_checkpoint` empties it.
@@ -788,10 +797,11 @@ to 8 statements, or `VACUUM`. Some cases add, free or cut many pages. The
 test runs the commit on a pager with two storages of its own (the database and
 the journal) and stops it at each step: a write, a change of the size or a
 sync (at most 60 steps for a case; the steps around each sync and around the
-removal of the journal are always in). A stop gives three images of the two
-files: all writes, the writes up to the last sync, and the writes up to the
-last sync with some of the later ones (the last one can be cut in the middle
-of a page). rsqlite opens each image. It must read the rows from before the
+removal of the journal are always in). A stop gives four images of the two
+files: all writes, the writes up to the last sync, the writes up to the last
+sync with some of the later ones (the last one can be cut in the middle of a
+page), and all writes of the database with only the synced part of the journal
+(a journal that was not made safe is gone). rsqlite opens each image. It must read the rows from before the
 transaction, and the file must be the old file byte for byte. It may read the
 rows from after the transaction only when the database was synced and the
 journal is gone. The open that puts the old pages back stops at each step too
@@ -804,8 +814,9 @@ transaction with a cache of 2 pages), and journals that are damaged (the
 header, the number of records, a checksum, a cut, bytes added): rsqlite and
 the reference program must read the same rows. A failure (also a panic) prints
 the seed, the step, the image and the statements. The test cannot find a fault
-that needs a storage that keeps the writes in another order, or a fault in
-the sync of a directory.
+that needs a storage that keeps the writes in another order. Its storage has no
+folder: `src/storage/tests_folder.rs` records the calls of the file storages
+(unix only) and checks the order of the sync of the folder.
 
 ```bash
 # 500 cases from a new start seed (the test prints the start seed)

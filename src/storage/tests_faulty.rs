@@ -1,7 +1,13 @@
 //! Storage for the crash tests. A pair of files (the database and its
 //! journal) that stops at a chosen step and keeps what a loss of power can
-//! leave: all the writes, only the writes up to the last sync, or the
-//! writes up to the last sync and some of the later ones.
+//! leave: all the writes, only the writes up to the last sync, the writes up
+//! to the last sync and some of the later ones, or all the writes of the
+//! database and only the synced part of the journal (a journal that was not
+//! made safe is gone).
+//!
+//! A sync of a storage makes its bytes and its name safe (see
+//! `Storage::sync`). The order of the sync of a folder of real files is
+//! checked in `tests_folder.rs`.
 
 use super::file::{MemStorage, Storage};
 use crate::error::{Error, Result};
@@ -115,6 +121,13 @@ impl Crash {
     pub(super) fn durable(&self) -> Image {
         let durable = |file: usize| self.disks[file].borrow().durable.clone();
         (durable(0), durable(1))
+    }
+
+    /// All writes of the database, and of the journal only what a sync made
+    /// safe. A journal whose file or whose name was not made safe is gone
+    /// (or short), and the database has every write.
+    pub(super) fn unnamed(&self) -> Image {
+        (self.all().0, self.durable().1)
     }
 
     /// The writes up to the last sync, and some of the later changes, also
@@ -312,4 +325,19 @@ fn a_crash_keeps_what_a_loss_of_power_can_keep() {
     }
     assert!(seen.contains(&vec![0; 8]));
     assert!(seen.len() > 4, "{seen:?}");
+}
+
+#[test]
+fn a_journal_that_was_not_synced_is_gone_in_the_unnamed_image() {
+    let crash = Crash::new(&[0; 4], &[], 9);
+    let (mut db, mut journal) = crash.storages();
+    journal.write_at(0, &[7; 3]).unwrap();
+    db.write_at(0, &[1, 1]).unwrap();
+    // The journal has no sync yet: it is gone, and the database has its write.
+    assert_eq!(crash.unnamed(), (vec![1, 1, 0, 0], vec![]));
+    journal.sync().unwrap();
+    journal.write_at(3, &[8]).unwrap();
+    // Only the synced part of the journal stays.
+    assert_eq!(crash.unnamed(), (vec![1, 1, 0, 0], vec![7; 3]));
+    assert_eq!(crash.all().1, vec![7, 7, 7, 8]);
 }

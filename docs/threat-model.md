@@ -38,10 +38,34 @@ State: draft. The crate has the `Database` API (`src/db.rs`) with the file reade
 - A crash or a loss of power in the middle of a commit leaves the database as
   it was before the transaction or as it is after it, and the next open puts
   the old pages back from the journal. A hot journal is also untrusted input:
-  a damaged journal (the header, the number of records, a checksum, a cut, or
-  bytes added) gives an error or the same rows as the reference program, and
-  not a panic. The test `src/storage/tests_crash.rs` stops the commit of
-  random transactions at each step and damages the journals. The removal of
+  a damaged journal (the header, the number of records, a checksum, a cut
+  inside a header, or bytes added) gives an error or the same rows as the
+  reference program, and not a panic. The test `src/storage/tests_crash.rs`
+  stops the commit of random transactions at each step and damages the
+  journals.
+- The order of a commit is: write the journal, sync it, sync the folder of the
+  journal, then write the database. Without the sync of the folder, a loss of
+  power can lose the name of the new journal file while the database is
+  already changed in part, and nothing can put the old pages back. A new
+  database file and a new WAL file get a sync of their folder too (the first
+  sync of the file; in WAL mode only the first commit of a connection). The
+  test `src/storage/tests_folder.rs` records the calls of the file storages
+  and checks this order, also for a journal or a WAL file of 0 bytes that
+  another program left. On unix, a folder that the process cannot open (no
+  right to read it) and a file system with no sync of a folder give no error,
+  and the commit goes on, as in the reference program: there the name of a
+  new file is not safe from a loss of power. Another error of the sync of a
+  folder (an input or output error) is an error of the commit, before the
+  database changes. Outside unix there is no sync of a folder. The tests
+  cannot cut the power: they check the order of the calls, not what a disk
+  keeps.
+- A journal names a master journal only when its end has the form that the
+  reference program makes for the name: at most 512 bytes, only ASCII
+  characters and no byte 0, ending in `-mj`, 6 hexadecimal digits, `9` and 2
+  hexadecimal digits. A journal with an end in another form is a normal
+  journal, and its old pages are put back (the test
+  `the_reference_program_and_rsqlite_take_the_same_master_names` runs both
+  programs on 26 names). The removal of
   the journal is not synced: when the power fails just after a commit returned
   and before the removal reaches the disk, the commit can be lost, and the
   next open gives the database from before it (SQLite does the same with its

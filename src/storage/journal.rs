@@ -55,11 +55,37 @@ pub(crate) fn write_journal(
     journal.sync()
 }
 
+/// The longest name of a master journal, in bytes (found with the reference
+/// program: a name of 513 bytes is not taken).
+const MASTER_NAME_MAX: u32 = 512;
+
+/// The length of the end of a master name: `-mj`, then 9 characters.
+const MASTER_NAME_END: usize = 12;
+
+/// True when `name` has the form of a name that the reference program makes
+/// for a master journal. Found with the reference program (a name in another
+/// form leaves the journal as a normal journal, and the pages are put back):
+/// - the length is from 12 to 512 bytes;
+/// - each byte is an ASCII character, and none is 0;
+/// - the name ends with `-mj`, then 6 hexadecimal digits, the digit `9`, and
+///   2 hexadecimal digits (a letter in either case);
+/// - what stands before that end is free.
+fn is_master_name(name: &[u8]) -> bool {
+    let tail = &name[name.len().saturating_sub(MASTER_NAME_END)..];
+    (MASTER_NAME_END..=MASTER_NAME_MAX as usize).contains(&name.len())
+        && name.iter().all(|byte| (1..=127).contains(byte))
+        && tail.starts_with(b"-mj")
+        && tail[3..9].iter().all(u8::is_ascii_hexdigit)
+        && tail[9] == b'9'
+        && tail[10..].iter().all(u8::is_ascii_hexdigit)
+}
+
 /// The master journal that the end of a journal names, with the number of
 /// bytes of the tail that holds the name. The tail is `len + 20` bytes: 4
 /// bytes of any value, the name, its length, its checksum (the wrapping sum
 /// of the name bytes) and the magic. The numbers are big-endian. `None` when
-/// the journal has no valid tail.
+/// the journal has no valid tail, and when the name has not the form of
+/// [`is_master_name`]: then the journal is a normal journal.
 pub(crate) fn master_name(journal: &mut dyn Storage, size: u64) -> Result<Option<(String, u64)>> {
     if size < 28 {
         return Ok(None);
@@ -73,7 +99,8 @@ pub(crate) fn master_name(journal: &mut dyn Storage, size: u64) -> Result<Option
     journal.read_at(size - 16, &mut fields)?;
     let len = u32::from_be_bytes([fields[0], fields[1], fields[2], fields[3]]);
     let sum = u32::from_be_bytes([fields[4], fields[5], fields[6], fields[7]]);
-    if len == 0 || u64::from(len) + 20 > size {
+    let sizes = MASTER_NAME_END as u32..=MASTER_NAME_MAX;
+    if !sizes.contains(&len) || u64::from(len) + 20 > size {
         return Ok(None);
     }
     let mut name = vec![0u8; len as usize];
@@ -83,6 +110,9 @@ pub(crate) fn master_name(journal: &mut dyn Storage, size: u64) -> Result<Option
         .fold(0u32, |total, byte| total.wrapping_add(u32::from(*byte)))
         != sum
     {
+        return Ok(None);
+    }
+    if !is_master_name(&name) {
         return Ok(None);
     }
     Ok(String::from_utf8(name)
@@ -311,7 +341,7 @@ mod tests {
 
     #[test]
     fn a_journal_with_a_missing_master_changes_nothing() {
-        let mut journal = written_journal("/m/master");
+        let mut journal = written_journal("/m/a.db-mj0123459AB");
         let mut db = database(&[8, 2, 9, 4]);
         roll_back(&mut db, &mut journal, &|_| false).unwrap();
         assert_eq!(db.bytes(), database(&[8, 2, 9, 4]).bytes());
@@ -320,9 +350,9 @@ mod tests {
 
     #[test]
     fn a_journal_with_an_existing_master_puts_the_pages_back() {
-        let mut journal = written_journal("/m/master");
+        let mut journal = written_journal("/m/a.db-mj0123459AB");
         let mut db = database(&[8, 2, 9, 4]);
-        roll_back(&mut db, &mut journal, &|name| name == "/m/master").unwrap();
+        roll_back(&mut db, &mut journal, &|name| name == "/m/a.db-mj0123459AB").unwrap();
         assert_eq!(db.bytes(), database(&[1, 2, 3]).bytes());
         assert!(journal.bytes().is_empty());
     }
@@ -332,7 +362,7 @@ mod tests {
         let mut journal = MemStorage::default();
         write_journal(&mut journal, 99, 3, 512, &[(1, page(1)), (3, page(3))]).unwrap();
         journal.write_at(8, &[0xff; 4]).unwrap();
-        let mut journal = with_master(journal, "/m/master");
+        let mut journal = with_master(journal, "/m/a.db-mj0123459AB");
         let mut db = database(&[8, 2, 9, 4]);
         roll_back(&mut db, &mut journal, &|_| true).unwrap();
         assert_eq!(db.bytes(), database(&[1, 2, 3]).bytes());
@@ -355,24 +385,27 @@ mod tests {
             assert_eq!(master_name(&mut journal, size).unwrap(), None, "{what}");
         };
 
-        let mut journal = with_master(plain(), "/m/master");
+        let mut journal = with_master(plain(), "/m/a.db-mj0123459AB");
         let size = journal.size().unwrap();
         assert_eq!(
             master_name(&mut journal, size).unwrap(),
-            Some(("/m/master".to_string(), 9 + 20))
+            Some((
+                "/m/a.db-mj0123459AB".to_string(),
+                ("/m/a.db-mj0123459AB".len() as u64) + 20
+            ))
         );
 
-        let mut journal = with_master(plain(), "/m/master");
+        let mut journal = with_master(plain(), "/m/a.db-mj0123459AB");
         let size = journal.size().unwrap();
         flip(&mut journal, size - 9);
         none(journal, "checksum");
 
-        let mut journal = with_master(plain(), "/m/master");
+        let mut journal = with_master(plain(), "/m/a.db-mj0123459AB");
         let size = journal.size().unwrap();
         flip(&mut journal, size - 1);
         none(journal, "magic");
 
-        let mut journal = with_master(plain(), "/m/master");
+        let mut journal = with_master(plain(), "/m/a.db-mj0123459AB");
         let size = journal.size().unwrap();
         journal
             .write_at(size - 16, &0x7fff_ffffu32.to_be_bytes())

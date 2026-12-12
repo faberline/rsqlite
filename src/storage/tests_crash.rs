@@ -13,10 +13,12 @@
 //! One run counts the writes, the changes of the size and the syncs of the
 //! commit. Then the commit runs again for each step (at most 60 steps, with
 //! the steps around each sync and around the removal of the journal always
-//! in), and the storage fails at that step. Each stop gives three images of
-//! the two files: all writes, the writes up to the last sync, and the writes
-//! up to the last sync with some of the later ones (the last one can be cut
-//! in the middle of a page). rsqlite opens each image. The rows must be the
+//! in), and the storage fails at that step. Each stop gives four images of
+//! the two files: all writes, the writes up to the last sync, the writes up
+//! to the last sync with some of the later ones (the last one can be cut in
+//! the middle of a page), and all writes of the database with only the
+//! synced part of the journal (a journal that was not made safe is gone).
+//! rsqlite opens each image. The rows must be the
 //! rows from before the transaction. They must be the rows from after it
 //! when the database was synced and the journal is gone. The file must be
 //! the old file or the new file, byte for byte. For some images (always the
@@ -39,9 +41,10 @@
 //!
 //! What the checks cannot find: a fault that only shows when a storage keeps
 //! the writes in another order than the order of the pending writes of the
-//! images (the images keep the order), a fault in a sync of the directory
-//! (the storage has no directory), and a fault that needs two processes (the
-//! tests of `tests/it/programs.rs` kill programs).
+//! images (the images keep the order), a fault in a sync of the folder
+//! (the storage has no folder: `tests_folder.rs` checks the order of the
+//! calls of real files), and a fault that needs two processes (the tests of
+//! `tests/it/programs.rs` kill programs).
 //!
 //! A failure prints the seed, the step, the image and the statements, after
 //! a try to make the list shorter. The shortener runs without the reference
@@ -79,6 +82,12 @@ fn at(place: String) {
 const FIXED_SEEDS: [u64; 20] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 18, 37, 39, 44, 110, 124, 136, 147, 187,
 ];
+
+/// The first bytes of a journal header.
+const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+
+/// The number of bytes of a journal header that have a meaning.
+const HEADER_FIELDS: usize = 28;
 
 /// The most steps of one case that get a stop.
 const MAX_STEPS: usize = 60;
@@ -826,6 +835,30 @@ fn damages(journal: &[u8], rng: &mut Rng) -> Vec<(String, Vec<u8>)> {
             b.truncate(number * sector)
         });
     }
+    // A cut inside a header: after 1 byte, inside the fields, and after the
+    // fields but before the end of the sector. The first header, and the
+    // header of a later segment when the journal has one. A header that is
+    // cut changes nothing, also when its fields say "no pages".
+    let second = (sector + records * record).next_multiple_of(sector);
+    let later = journal.get(second..second + 8) == Some(&JOURNAL_MAGIC[..]);
+    let starts = [Some(0), later.then_some(second)];
+    for (number, start) in starts.into_iter().flatten().enumerate() {
+        let places = [
+            ("1 byte", 1),
+            ("in the fields", 2 + rng.below(HEADER_FIELDS - 2)),
+            (
+                "after the fields",
+                HEADER_FIELDS + rng.below(sector - HEADER_FIELDS),
+            ),
+        ];
+        for (name, place) in places {
+            let at = start + place;
+            let header = ["first", "later"][number];
+            edit(format!("cut in the {header} header, {name} ({at})"), &|b| {
+                b.truncate(at)
+            });
+        }
+    }
     edit("1 byte added".into(), &|b| b.push(0));
     edit("7 bytes added".into(), &|b| b.extend([0xa5; 7]));
     edit("a sector added".into(), &|b| b.resize(b.len() + sector, 0));
@@ -1089,6 +1122,10 @@ fn run_case(
             ("all writes", ran.crash.all()),
             ("writes up to the last sync", ran.crash.durable()),
             ("some of the later writes", ran.crash.torn(&mut images_rng)),
+            (
+                "all writes of the database, the journal not safe",
+                ran.crash.unnamed(),
+            ),
         ];
         // The next use of the pager puts the old pages back (or fails to):
         // the images are taken before.
@@ -1442,6 +1479,53 @@ fn the_damages_of_a_journal_are_many_and_different() {
     for (what, bytes) in &list {
         assert_ne!(bytes, &journal, "{what}");
     }
+}
+
+#[test]
+fn the_damages_cut_inside_the_first_header_and_a_later_header() {
+    use super::journal::write_journal;
+    let page = |fill: u8| (fill as u32, vec![fill; 512]);
+    // A journal of a database that had no page: the header and nothing else.
+    let mut storage = MemStorage::default();
+    write_journal(&mut storage, 9, 0, 512, &[]).unwrap();
+    let journal = storage.bytes();
+    let list = damages(&journal, &mut Rng::from_seed(1));
+    let cuts: Vec<usize> = list
+        .iter()
+        .filter(|(what, _)| what.starts_with("cut in the first header"))
+        .map(|(_, bytes)| bytes.len())
+        .collect();
+    // 1 byte, inside the 28 bytes of the fields, and after them.
+    assert_eq!(cuts.len(), 3);
+    assert_eq!(cuts[0], 1);
+    assert!((2..HEADER_FIELDS).contains(&cuts[1]), "{cuts:?}");
+    assert!((HEADER_FIELDS..512).contains(&cuts[2]), "{cuts:?}");
+    assert!(list.iter().all(|(what, _)| !what.contains("later header")));
+
+    // A journal with two segments: the second header is cut too.
+    let mut first = MemStorage::default();
+    write_journal(&mut first, 9, 2, 512, &[page(1)]).unwrap();
+    let mut bytes = first.bytes();
+    bytes.resize(2 * 512 + 512, 0);
+    let mut second = MemStorage::default();
+    write_journal(&mut second, 10, 2, 512, &[page(2)]).unwrap();
+    bytes.extend(second.bytes());
+    let list = damages(&bytes, &mut Rng::from_seed(2));
+    let later: Vec<usize> = list
+        .iter()
+        .filter(|(what, _)| what.starts_with("cut in the later header"))
+        .map(|(_, cut)| cut.len())
+        .collect();
+    assert_eq!(later.len(), 3);
+    assert_eq!(later[0], 1536 + 1);
+    assert!(
+        (1536 + 2..1536 + HEADER_FIELDS).contains(&later[1]),
+        "{later:?}"
+    );
+    assert!(
+        (1536 + HEADER_FIELDS..1536 + 512).contains(&later[2]),
+        "{later:?}"
+    );
 }
 
 #[test]
