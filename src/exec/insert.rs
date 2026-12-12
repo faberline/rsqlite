@@ -272,11 +272,15 @@ fn update_triggers(
     for (upsert, clause) in insert.upserts.iter().zip(clauses) {
         let can_take = match &clause.key {
             UpsertKey::Any => !free.is_empty(),
-            UpsertKey::Key(key) => {
-                let named = free.contains(key);
-                free.retain(|other| other != key);
-                named
-            }
+            // A target names one index: a second index with the same
+            // columns stays for a later clause without a target.
+            UpsertKey::Key(key) => match free.iter().position(|other| other == key) {
+                Some(index) => {
+                    free.remove(index);
+                    true
+                }
+                None => false,
+            },
         };
         let (UpsertAction::Update { assignments, .. }, true) = (&upsert.action, can_take) else {
             all.push((Vec::new(), Vec::new()));
@@ -490,10 +494,21 @@ fn insert_values(
     // an `ON CONFLICT` clause or `OR IGNORE` skips it. The sequence moves
     // before the row is placed: an `UPDATE` trigger of `DO UPDATE` that
     // inserts into this table gets the rowids after this one.
-    if table.autoincrement && rowid > seq_before {
-        set_sequence(pager, &table.name, rowid)?;
+    // A row that fails gives the sequence back: with `FAIL` the changes of
+    // the statement stay, and the row did not get its rowid.
+    if !(table.autoincrement && rowid > seq_before) {
+        return place_row(pager, table, conflict, rowid, values, upsert);
     }
-    place_row(pager, table, conflict, rowid, values, upsert)
+    let kept = sequence_value(pager, &table.name)?;
+    set_sequence(pager, &table.name, rowid)?;
+    let written = place_row(pager, table, conflict, rowid, values, upsert);
+    if written.is_err() {
+        match kept {
+            Some(seq) => write_sequence(pager, &table.name, seq)?,
+            None => delete_sequence(pager, &table.name)?,
+        }
+    }
+    written
 }
 
 /// Check the new row `record` of rowid `rowid` and write it, or let an
@@ -699,6 +714,15 @@ fn sequence(pager: &mut Pager, name: &str) -> Result<i64> {
         .map_or(0, |(_, values)| seq_of(values)))
 }
 
+/// The stored `seq` of the table `name`; `None` when `sqlite_sequence` has
+/// no row for it.
+fn sequence_value(pager: &mut Pager, name: &str) -> Result<Option<Value>> {
+    let (_, rows) = sequence_rows(pager)?;
+    let key = Value::Text(name.to_string());
+    let row = rows.into_iter().find(|(_, values)| values[0] == key);
+    Ok(row.map(|(_, mut values)| values.swap_remove(1)))
+}
+
 /// Whether the database has the table `sqlite_sequence`.
 fn has_sequence_table(pager: &mut Pager) -> Result<bool> {
     Ok(read_schema(pager)?
@@ -743,9 +767,14 @@ pub(crate) fn rename_sequence(pager: &mut Pager, old: &str, new: &str) -> Result
 
 /// Set the `seq` of the table `name`: replace its row, or add one.
 fn set_sequence(pager: &mut Pager, name: &str, seq: i64) -> Result<()> {
+    write_sequence(pager, name, Value::Integer(seq))
+}
+
+/// Store `seq` as the `seq` of the table `name`: replace its row, or add one.
+fn write_sequence(pager: &mut Pager, name: &str, seq: Value) -> Result<()> {
     let (root, rows) = sequence_rows(pager)?;
     let key = Value::Text(name.to_string());
-    let record = encode_record(&[key.clone(), Value::Integer(seq)]);
+    let record = encode_record(&[key.clone(), seq]);
     match rows.iter().find(|(_, values)| values[0] == key) {
         Some((rowid, _)) => {
             delete_row(pager, root, *rowid)?;

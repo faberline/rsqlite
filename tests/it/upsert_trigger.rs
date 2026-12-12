@@ -415,6 +415,18 @@ fn a_clause_that_cannot_take_a_row_is_not_checked() {
             "INSERT INTO t(a,b) VALUES(1,2) ON CONFLICT(b) DO UPDATE SET b=1 ON CONFLICT DO UPDATE SET d=1",
             true,
         ),
+        // A target names one index: a second index with the same columns
+        // stays for the clause without a target.
+        (
+            "CREATE TABLE t(a INTEGER PRIMARY KEY, b UNIQUE, c, d); CREATE UNIQUE INDEX i2 ON t(b)",
+            "INSERT INTO t(c) VALUES(2) ON CONFLICT(b) DO NOTHING ON CONFLICT DO UPDATE SET d=1",
+            true,
+        ),
+        (
+            "CREATE TABLE t(a INTEGER PRIMARY KEY, b, c, d, UNIQUE(b,c)); CREATE UNIQUE INDEX i2 ON t(b,c)",
+            "INSERT INTO t(b,c) SELECT 1,2 WHERE false ON CONFLICT(c,b) DO UPDATE SET c=1 ON CONFLICT DO UPDATE SET d=1",
+            true,
+        ),
         // An earlier clause has the same key.
         (
             key_b,
@@ -460,4 +472,46 @@ fn a_trigger_that_inserts_gets_the_rowids_after_the_row() {
         ));
         twins.compare(&["t", "sqlite_sequence"]);
     }
+}
+
+#[test]
+fn a_row_that_fails_gives_the_sequence_back() {
+    // The sequence has a row: the next rowid comes after the rows that stay.
+    let twins = Twins::new(
+        "upsert-trigger-sequence-fail",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT, b UNIQUE, c); \
+         INSERT INTO t(b) VALUES('a');",
+    );
+    assert!(!twins.step("INSERT OR FAIL INTO t(a,b) VALUES(5,'x'),(100,'a')"));
+    assert!(twins.step("INSERT INTO t(b) VALUES('n')"));
+    twins.compare(&["t", "sqlite_sequence"]);
+    assert!(!twins.step("INSERT OR FAIL INTO t(b) VALUES('p'),('q'),('a'),('r')"));
+    assert!(twins.step("INSERT INTO t(b) VALUES('s')"));
+    twins.compare(&["t", "sqlite_sequence"]);
+
+    // The sequence has no row: none is left.
+    let twins = Twins::new(
+        "upsert-trigger-sequence-fail-first",
+        "CREATE TABLE u(a INTEGER PRIMARY KEY AUTOINCREMENT, b NOT NULL);",
+    );
+    assert!(!twins.step("INSERT OR FAIL INTO u(a,b) VALUES(5,NULL)"));
+    twins.compare(&["u", "sqlite_sequence"]);
+    assert!(twins.step("INSERT INTO u(b) VALUES(1)"));
+    twins.compare(&["u", "sqlite_sequence"]);
+
+    // An `UPDATE` trigger inserts a row and then fails: the row stays, and
+    // the sequence is the one from before the source row.
+    let twins = Twins::new(
+        "upsert-trigger-sequence-raise",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT, b UNIQUE, c); \
+         INSERT INTO t VALUES(1,10,'x'),(2,20,'y'); \
+         CREATE TRIGGER g AFTER UPDATE ON t BEGIN \
+            INSERT INTO t(b) VALUES(old.b*100); SELECT RAISE(FAIL,'f'); END;",
+    );
+    assert!(
+        !twins.step("INSERT INTO t(b,c) VALUES(10,1) ON CONFLICT(b) DO UPDATE SET c=excluded.c")
+    );
+    twins.compare(&["t", "sqlite_sequence"]);
+    assert!(twins.step("INSERT INTO t(b) VALUES(7)"));
+    twins.compare(&["t", "sqlite_sequence"]);
 }
