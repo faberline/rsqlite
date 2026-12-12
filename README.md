@@ -362,7 +362,11 @@ A statement text can have more than one statement, with `;` between them.
   target conflicts takes the row, then a clause without a target; each error of
   this change is `ABORT`, whatever the `OR` clause and the `ON CONFLICT` of the
   columns; `BEFORE INSERT` triggers fire for the row and `AFTER INSERT` triggers
-  do not; `RETURNING` gives the changed rows.
+  do not; `RETURNING` gives the changed rows. A row that `DO UPDATE` changes
+  fires the `BEFORE UPDATE` and `AFTER UPDATE` triggers of the table, and
+  `UPDATE OF` looks at the `SET` list of the clause that takes the row. The
+  statements of these trigger bodies run with `ABORT`, whatever their own `OR`
+  clause and the `OR` clause of the statement.
 - `BEGIN`, `COMMIT`, `END` and `ROLLBACK`. Without `BEGIN`, each statement is
   one transaction. A statement that gives an error in a transaction changes
   nothing, and the earlier statements of the transaction stay.
@@ -404,8 +408,6 @@ for each line. The number is the issue that adds the feature.
 - `WITH` before `INSERT`, `UPDATE` or `DELETE`, `CREATE TABLE ... AS SELECT`,
   an aggregate of an outer query in a subquery, and an outer result column
   alias in a subquery ([#35](https://github.com/faberline/rsqlite/issues/35)).
-- `UPDATE` triggers on a table that `INSERT ... ON CONFLICT ... DO UPDATE` writes
-  ([#299](https://github.com/faberline/rsqlite/issues/299)).
 - No issue yet: `SAVEPOINT`,
   `ATTACH`, `EXPLAIN`, `NULLS FIRST`, `RETURNING` on a view, `CREATE TEMP TRIGGER` and a trigger on a temp table,
   `CREATE VIRTUAL TABLE`, `NATURAL` joins,

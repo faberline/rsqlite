@@ -31,6 +31,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ([#297](https://github.com/faberline/rsqlite/issues/297)).
 - `INSTEAD OF` triggers on views: `INSERT`, `UPDATE` and `DELETE` of a view
   run them ([#298](https://github.com/faberline/rsqlite/issues/298)).
+- `INSERT ... ON CONFLICT ... DO UPDATE` fires the `BEFORE UPDATE` and
+  `AFTER UPDATE` triggers of the table for each row that it changes
+  ([#299](https://github.com/faberline/rsqlite/issues/299)).
 - `INSERT ... RETURNING` ([#282](https://github.com/faberline/rsqlite/issues/282)).
 - `UPDATE ... RETURNING` and `DELETE ... RETURNING` ([#283](https://github.com/faberline/rsqlite/issues/283)).
 

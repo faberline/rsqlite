@@ -11,7 +11,7 @@ use super::keys::{delete_keys, find_unique_conflicts, insert_keys};
 use super::returning::returning_rows;
 use super::select::{run_select, QueryResult};
 use super::table::Table;
-use super::trigger::{check_triggers, fire_triggers, row_triggers, Change};
+use super::trigger::{check_triggers, fire_triggers, row_triggers, Change, RowTrigger};
 use super::upsert::{choose, upsert_clauses, Action, UpsertClause};
 use crate::btree::{delete_row, insert_row, max_rowid, TableCursor};
 use crate::error::{Error, Result};
@@ -124,7 +124,12 @@ pub(crate) fn run_insert_in(
     if let Some(items) = &insert.returning {
         returning_rows(&table, items, &[])?;
     }
-    refuse_update_triggers(&entries, &table, insert, running)?;
+    let triggers = update_triggers(&entries, &table, insert, running)?;
+    let upsert = Upserts {
+        clauses: &clauses,
+        triggers: &triggers,
+        running,
+    };
     let change = Change::Insert;
     let before = row_triggers(
         &entries,
@@ -161,7 +166,7 @@ pub(crate) fn run_insert_in(
                 continue;
             }
         }
-        match insert_values(pager, &table, insert.conflict, rowid, values, &clauses)? {
+        match insert_values(pager, &table, insert.conflict, rowid, values, &upsert)? {
             Written::Row(rowid, values) => {
                 if !after.is_empty() {
                     let new = Some((rowid, values.as_slice()));
@@ -170,8 +175,8 @@ pub(crate) fn run_insert_in(
                 }
                 written.push((rowid, values));
             }
-            // `DO UPDATE` changed a row: it is in `RETURNING`, and no
-            // `INSERT` trigger runs after it.
+            // `DO UPDATE` changed a row: it is in `RETURNING`, its `UPDATE`
+            // triggers ran, and no `INSERT` trigger runs after it.
             Written::Updated(rowid, values) => written.push((rowid, values)),
             Written::Skipped => {}
         }
@@ -221,32 +226,44 @@ pub(super) fn source_rows(
     })
 }
 
-/// `UPDATE` triggers that a `DO UPDATE` clause of `insert` would fire are
-/// not supported yet (#299).
-fn refuse_update_triggers(
+/// The `UPDATE` triggers of one `ON CONFLICT` clause: the BEFORE triggers,
+/// then the AFTER triggers. A `DO NOTHING` clause has none.
+type UpdateTriggers = (Vec<RowTrigger>, Vec<RowTrigger>);
+
+/// The `ON CONFLICT` clauses of a statement, with the `UPDATE` triggers of
+/// each clause and the names of the triggers that run already.
+struct Upserts<'a> {
+    clauses: &'a [UpsertClause],
+    triggers: &'a [UpdateTriggers],
+    running: &'a [String],
+}
+
+/// The `UPDATE` triggers that each `ON CONFLICT` clause of `insert` fires for
+/// a row that it changes. `UPDATE OF <columns>` looks at the `SET` list of
+/// its own clause. As in SQLite, the names of NEW and OLD are checked here,
+/// before the first row, also for a clause that then takes no row.
+fn update_triggers(
     entries: &[crate::schema::SchemaEntry],
     table: &Table,
     insert: &Insert,
     running: &[String],
-) -> Result<()> {
-    let mut set = Vec::new();
-    let mut updates = false;
+) -> Result<Vec<UpdateTriggers>> {
+    let change = Change::Update;
+    let mut all = Vec::with_capacity(insert.upserts.len());
     for upsert in &insert.upserts {
-        if let UpsertAction::Update { assignments, .. } = &upsert.action {
-            updates = true;
-            set.extend(assignments.iter().map(|(name, _)| name.clone()));
-        }
+        let UpsertAction::Update { assignments, .. } = &upsert.action else {
+            all.push((Vec::new(), Vec::new()));
+            continue;
+        };
+        let set: Vec<String> = assignments.iter().map(|(name, _)| name.clone()).collect();
+        let name = &table.name;
+        let before = row_triggers(entries, name, TriggerTime::Before, change, &set, running)?;
+        let after = row_triggers(entries, name, TriggerTime::After, change, &set, running)?;
+        check_triggers(table, &before, change)?;
+        check_triggers(table, &after, change)?;
+        all.push((before, after));
     }
-    if !updates {
-        return Ok(());
-    }
-    for time in [TriggerTime::Before, TriggerTime::After] {
-        if !row_triggers(entries, &table.name, time, Change::Update, &set, running)?.is_empty() {
-            let message = "UPDATE triggers with ON CONFLICT DO UPDATE (#299)";
-            return Err(Error::Unsupported(message.into()));
-        }
-    }
-    Ok(())
+    Ok(all)
 }
 
 /// What `insert_values` did with a row.
@@ -405,7 +422,7 @@ fn new_values(
 /// Write one new row from `new_values`. With the `OR` clause `conflict` of
 /// the statement (or none), a conflicting row is replaced, skipped or
 /// reported as an error; the checks all run before the first write. A
-/// conflict on the key of a clause of `clauses` (the `ON CONFLICT` clauses)
+/// conflict on the key of a clause of `upsert` (the `ON CONFLICT` clauses)
 /// skips the row (`DO NOTHING`) or changes the row of the conflict
 /// (`DO UPDATE`).
 fn insert_values(
@@ -414,7 +431,7 @@ fn insert_values(
     conflict: Option<ConflictAction>,
     rowid: Option<i64>,
     values: Vec<Value>,
-    clauses: &[UpsertClause],
+    upsert: &Upserts,
 ) -> Result<Written> {
     let seq_before = if table.autoincrement {
         sequence(pager, &table.name)?
@@ -442,7 +459,7 @@ fn insert_values(
             Some(max) => max + 1,
         },
     };
-    let written = place_row(pager, table, conflict, rowid, values, clauses)?;
+    let written = place_row(pager, table, conflict, rowid, values, upsert)?;
     // As in SQLite, a row that got a rowid moves the sequence, also when
     // an `ON CONFLICT` clause or `OR IGNORE` skips it.
     if table.autoincrement && rowid > seq_before {
@@ -452,14 +469,14 @@ fn insert_values(
 }
 
 /// Check the new row `record` of rowid `rowid` and write it, or let an
-/// `ON CONFLICT` clause of `clauses` take it.
+/// `ON CONFLICT` clause of `upsert` take it.
 fn place_row(
     pager: &mut Pager,
     table: &Table,
     conflict: Option<ConflictAction>,
     rowid: i64,
     mut record: Vec<Value>,
-    clauses: &[UpsertClause],
+    upsert: &Upserts,
 ) -> Result<Written> {
     for (index, column) in table.columns.iter().enumerate() {
         let is_alias = table.rowid_alias == Some(index);
@@ -492,17 +509,18 @@ fn place_row(
     let found = conflicts(pager, table, rowid, &row, None)?;
     // An `ON CONFLICT` clause takes the row before `REPLACE` deletes any
     // other row.
-    if let Some((index, target)) = choose(clauses, &found) {
-        return match &clauses[index].action {
+    if let Some((index, target)) = choose(upsert.clauses, &found) {
+        return match &upsert.clauses[index].action {
             Action::Nothing => Ok(Written::Skipped),
-            Action::Update { sets, where_clause } => update_row(
-                pager,
-                table,
-                target,
-                (rowid, &row),
-                sets,
-                where_clause.as_ref(),
-            ),
+            Action::Update { sets, where_clause } => {
+                let update = DoUpdate {
+                    sets,
+                    where_clause: where_clause.as_ref(),
+                    triggers: &upsert.triggers[index],
+                    running: upsert.running,
+                };
+                update_row(pager, table, target, (rowid, &row), &update)
+            }
         };
     }
     if !resolve_conflicts(pager, table, conflict, &found)? {
@@ -521,17 +539,28 @@ fn place_row(
     Ok(Written::Row(rowid, stored))
 }
 
+/// One `DO UPDATE` clause that takes a row: its `SET` list, its `WHERE`, its
+/// `UPDATE` triggers and the names of the triggers that run already.
+struct DoUpdate<'a> {
+    sets: &'a [(Option<usize>, Bound)],
+    where_clause: Option<&'a Bound>,
+    triggers: &'a UpdateTriggers,
+    running: &'a [String],
+}
+
 /// `DO UPDATE` on the row `target` for the new row `excluded` (its rowid and
-/// its values): the `SET` list `sets` when `where_clause` is true. Each error is
-/// ABORT, whatever the `OR` clause and the `ON CONFLICT` of the columns.
+/// its values): the `SET` list of `update` when its `WHERE` is true. The
+/// `UPDATE` triggers of the clause fire as for an `UPDATE`. Each error is
+/// ABORT, whatever the `OR` clause and the `ON CONFLICT` of the columns, and
+/// ABORT is also the `OR` clause of each statement of the trigger bodies.
 fn update_row(
     pager: &mut Pager,
     table: &Table,
     target: i64,
     excluded: (i64, &[Value]),
-    sets: &[(Option<usize>, Bound)],
-    where_clause: Option<&Bound>,
+    update: &DoUpdate,
 ) -> Result<Written> {
+    let sets = update.sets;
     // The conflict proves that the row is there.
     let old = stored_row(pager, table, target)?.unwrap_or_default();
     let values: Vec<Value> = old.iter().chain(excluded.1).cloned().collect();
@@ -541,7 +570,7 @@ fn update_row(
         values: &values,
         inner: None,
     };
-    if let Some(filter) = where_clause {
+    if let Some(filter) = update.where_clause {
         if !holds(filter, &row)? {
             return Ok(Written::Skipped);
         }
@@ -561,9 +590,51 @@ fn update_row(
     };
     let assigned: Vec<usize> = sets.iter().filter_map(|(column, _)| *column).collect();
     let abort = Some(ConflictAction::Abort);
+    let (before, after) = update.triggers;
+    // A BEFORE trigger may change or delete the row: the keys to delete are
+    // the keys of the row that is in the table now.
+    let mut stored = None;
+    if !before.is_empty() {
+        let mut new_row = new.clone();
+        if let Some(alias) = table.rowid_alias {
+            new_row[alias] = Value::Integer(new_rowid);
+        }
+        let old_row = Some((target, old.as_slice()));
+        let new_row = Some((new_rowid, new_row.as_slice()));
+        if !fire_triggers(
+            pager,
+            table,
+            before,
+            old_row,
+            new_row,
+            abort,
+            update.running,
+        )? {
+            // `RAISE(IGNORE)`: the row keeps its values.
+            return Ok(Written::Skipped);
+        }
+        let Some(current) = stored_row(pager, table, target)? else {
+            return Ok(Written::Skipped);
+        };
+        // A column that SET does not name takes the value that is there now.
+        for (index, value) in current.iter().enumerate() {
+            if !assigned.contains(&index) && table.rowid_alias != Some(index) {
+                new[index] = value.clone();
+            }
+        }
+        stored = Some(current);
+    }
+    let stored = stored.as_deref().unwrap_or(&old);
     let new = (new_rowid, new);
     // With ABORT, `replace_row` writes the row or gives an error.
-    let written = replace_row(pager, table, target, &old, new, &assigned, abort)?;
+    let written = replace_row(pager, table, target, stored, new, &assigned, abort)?;
+    if let (Some(row), false) = (&written, after.is_empty()) {
+        // OLD is the row from before the BEFORE triggers, as in SQLite.
+        let old_row = Some((target, old.as_slice()));
+        let new_row = Some((new_rowid, row.as_slice()));
+        // After `RAISE(IGNORE)` the row stays changed.
+        fire_triggers(pager, table, after, old_row, new_row, abort, update.running)?;
+    }
     Ok(written.map_or(Written::Skipped, |row| Written::Updated(new_rowid, row)))
 }
 
