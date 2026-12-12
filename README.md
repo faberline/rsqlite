@@ -493,7 +493,7 @@ These are the differences in the features that `rsqlite` has.
   "Expression tree is too large (maximum depth 500)". SQLite adds the heights
   too, to 1000. The limit of triggers is 100 triggers one inside the other,
   and a trigger that starts a 101st gives the error "triggers nested too
-  deep". SQLite has the same error at 1000. `rsqlite` checks the depth of
+  deep". SQLite has the same error above 1000. `rsqlite` checks the depth of
   triggers when a trigger runs. SQLite checks it when it prepares the
   statement, so it refuses a chain of 1001 triggers also when no `WHEN`
   condition is true and no trigger would run. A statement over a limit
@@ -501,9 +501,11 @@ These are the differences in the features that `rsqlite` has.
   stays. Each query and each trigger counts on its own, so a trigger at
   level 100 can read a chain of 100 views. The values keep the worst mix
   (all the levels of triggers, then all the levels of queries with the full
-  sum of the heights) below a stack of 2 MiB in a release build and 8 MiB in
-  a debug build, with a margin of 1.5. One expression of the height 499
-  needs at most 341 KiB of stack in a release build (a chain of
+  sum of the heights, then the parser on the text of the last view) below a
+  stack of 2 MiB in a release build and 8 MiB in a debug build, with a margin
+  of 1.2. A statement with parentheses, `CASE` or function calls 98 levels
+  deep needs about 640 KiB in a release build and 2.4 MiB in a debug build.
+  One expression that is a chain of the height 499 needs at most 341 KiB of stack in a release build (a chain of
   `LIKE ... ESCAPE`; `+` needs 260 KiB) and 1.5 MiB in a debug build (a chain
   of `BETWEEN`; `+` needs 1.2 MiB). A view that joins itself many times, for
   example a view that reads the view before it twice, can take very long: the

@@ -12,8 +12,10 @@ use crate::sql::{Expr, ResultColumn, Select};
 /// a subquery in `FROM` and a subquery in an expression, in any mix. The
 /// reference program has 999 at most. The value keeps the worst mix (all
 /// trigger levels, then all query levels with the full sum of the heights
-/// of the expressions) inside a stack of 2 MiB in a release build and of
-/// 8 MiB in a debug build, with a margin of 1.5.
+/// of the expressions, then the parser on the text of the last view, as deep
+/// as it can go) inside a stack of 2 MiB in a release build and of 8 MiB in a
+/// debug build. The measured use is about 1650 KiB and 6650 KiB, a margin of
+/// 1.2: measure again before a change of a limit.
 pub(super) const MAX_LEVELS: usize = 100;
 
 /// The most triggers that run one inside the other. The reference program

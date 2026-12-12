@@ -59,7 +59,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   over a limit changes no data. A view that reads a common table of its own
   `WITH`, or a subquery in `FROM`, is two levels, so such a chain stops at 50
   views. The functions that bind, evaluate and resolve an expression, and the
-  run of a query, have a smaller stack frame: an expression of the height 499
+  run of a query, have a smaller stack frame: a chain of the height 499
   needs a stack of 341 KiB at most in a release build (948 KiB before for a
   chain of `+`) and 1.5 MiB in a debug build (5.9 MiB before).
 - A join of many sources (a thousand or more, comma, `JOIN`, `LEFT JOIN`,
