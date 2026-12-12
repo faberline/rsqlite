@@ -26,3 +26,10 @@ runs a fixed list of seeds. `RSQLITE_PROPERTY_CASES=<n>` runs n cases from a
 new start seed, and `RSQLITE_PROPERTY_SEED=<seed>` runs one case again (the
 report of a failure names the seed). See "Develop" in the README, also for
 how to run the SQL of a report by hand (`rsqlite` cannot set the page size).
+
+The test `src/storage/tests_crash.rs` stops the commit of a random
+transaction at each step and checks the three images that a loss of power can
+leave (see "Develop" in the README). It uses the same two variables. A change
+to `src/storage/journal.rs` or `src/storage/pager.rs` must keep it green, also
+with `RSQLITE_PROPERTY_CASES=500`. The storage of the test is in
+`src/storage/tests_faulty.rs`.

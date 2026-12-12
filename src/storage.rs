@@ -18,6 +18,10 @@ pub use pager::Pager;
 pub(crate) use savepoint::OnError;
 
 #[cfg(test)]
+mod tests_crash;
+#[cfg(test)]
+mod tests_faulty;
+#[cfg(test)]
 mod tests_file;
 #[cfg(test)]
 mod tests_journal_it;

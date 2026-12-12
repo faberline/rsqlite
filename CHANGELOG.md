@@ -7,6 +7,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- A property test for the rollback journal (`src/storage/tests_crash.rs`). It
+  makes random transactions (page sizes 512, 1024 and 4096, tables with
+  indexes, `CREATE`, `DROP`, `VACUUM`, a file of no bytes) and stops the
+  commit at each step. For each stop it opens three images of the database and
+  the journal (all writes, the writes up to the last sync, and some of the
+  later writes, also cut in the middle of a page). rsqlite must give the old
+  file or the new file, and the reference program must read the same rows. It
+  also checks a second crash while the old pages are put back, `ROLLBACK`, a
+  failed statement, the hot journals of the
+  reference program and journals that are damaged. The storage of the test
+  moved from `src/storage/tests_journal_it.rs` to
+  `src/storage/tests_faulty.rs`. `RSQLITE_PROPERTY_CASES` and
+  `RSQLITE_PROPERTY_SEED` work as in the other property tests.
+
 - A fuzz target for the SQL parser (`fuzz/`, cargo-fuzz). CI runs it for 60
   seconds on each change.
 - A fuzz target for the file reader (`fuzz/fuzz_targets/open.rs`). It opens
@@ -31,6 +45,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A journal with a header that is shorter than its sector, and that says
+  that the database had no page, cut the database file to no bytes. Such a
+  journal is not a whole journal, so now it changes nothing and is removed
+  (SQLite does the same with a sector of 512 bytes). Found by `src/storage/tests_crash.rs`.
 - A free page count of 4294967295 in the header made the first `DROP TABLE` or
   `DELETE` that frees a page overflow the count and panic. Now a count that is
   larger than the file is `Error::Corrupt`.
