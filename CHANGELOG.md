@@ -3,8 +3,10 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-12
 
+Writes: the conflict clauses (`OR REPLACE` and the others, `ON CONFLICT` in
+`CREATE TABLE`), upsert, triggers and `RETURNING`.
 ### Added
 
 - `INSERT OR REPLACE`, `INSERT OR IGNORE`, `INSERT OR ABORT`, `INSERT OR FAIL`,

@@ -20,7 +20,7 @@ the product.
 The first version (the MVP, milestone `rsqlite@0.1.0`) is complete. The crate
 reads and writes database files of SQLite 3.54.1, runs the SQL in
 [Supported SQL](#supported-sql), and has a small command-line program. The
-package is named `rsqlite-db`, and its version is `0.3.0`. The library is
+package is named `rsqlite-db`, and its version is `0.4.0`. The library is
 named `rsqlite` (`use rsqlite::...`), and the program is named `rsqlite`. The
 owner publishes the crate and makes the tag `rsqlite@0.1.0` by hand; until
 then the crate is not on crates.io.
@@ -30,7 +30,10 @@ and the reference `sqlite3` can use one database file at the same time; see
 "Locks" in [Known differences](#known-differences-from-sqlite-3541).
 
 Version `0.3.0` (milestone and tag `rsqlite@0.3.0`) adds queries: `RIGHT JOIN`
-and `FULL JOIN`, correlated subqueries, `WITH` and `WITH RECURSIVE`. The next
+and `FULL JOIN`, correlated subqueries, `WITH` and `WITH RECURSIVE`.
+
+Version `0.4.0` (milestone and tag `rsqlite@0.4.0`) adds writes: the conflict
+clauses, upsert (`INSERT ... ON CONFLICT`), triggers and `RETURNING`. The next
 milestones add the features of [Not supported](#not-supported). See the
 [issues](https://github.com/faberline/rsqlite/issues).
 
