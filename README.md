@@ -722,11 +722,14 @@ Two property tests change tables and indexes at random and check the result:
   `CREATE INDEX` and `DROP INDEX`). The statements run in rsqlite and in the
   reference program, and a model in the test follows them. Each 10 statements
   the rows, the index lookups and `PRAGMA integrity_check` of the reference
-  program on the file of rsqlite must be right. A failure prints the seed, the
-  page size and a shorter list of the statements as SQL.
+  program on the file of rsqlite must be right. A failure (also a panic)
+  prints the seed, the page size and a shorter list of the statements as SQL.
 - `src/btree/tests_property.rs` does random inserts and deletes on a table
   B-tree and on an index B-tree in memory, and checks that each page is used
-  one time.
+  one time. It also builds trees of 3 levels or more (3000 rows or keys on
+  pages of 512 bytes) and takes most rows out again from the left, from the
+  right or at random, and it frees whole trees, so the free list has many
+  trunk pages.
 
 `cargo test` runs a fixed list of seeds. Two variables change this:
 
@@ -738,6 +741,19 @@ RSQLITE_PROPERTY_SEED=42 cargo test --test it random_statements
 ```
 
 `RSQLITE_PROPERTY_SEED` also runs the one seed in `src/btree/tests_property.rs`.
+
+`rsqlite` does not accept `PRAGMA page_size`. To run the SQL of a report by
+hand, put the part under `-- schema` in the file `schema.sql` and the
+statements in `statements.sql`. The reference program makes the file with the
+schema, which sets the page size. Then each program runs the statements on a
+copy of that file:
+
+```bash
+sqlite3 ours.db < schema.sql && cp ours.db theirs.db
+rsqlite ours.db "$(cat statements.sql)"
+sqlite3 theirs.db < statements.sql
+sqlite3 ours.db "PRAGMA integrity_check"
+```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 Report a vulnerability as described in [SECURITY.md](SECURITY.md).

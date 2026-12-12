@@ -9,10 +9,12 @@
 use super::delete::delete_row;
 use super::index_cursor::{compare_index_keys, IndexCursor};
 use super::index_delete::delete_index_key;
+use super::index_free::free_index_tree;
 use super::index_insert::insert_index_key;
 use super::index_page::{IndexCell, IndexPage};
 use super::insert::insert_row;
 use super::page::{LeafCell, TablePage};
+use super::table_free::free_table_tree;
 use super::TableCursor;
 use crate::format::{encode_record, Header};
 use crate::storage::{MemStorage, Pager};
@@ -105,6 +107,15 @@ fn pager(table_root: bool) -> Pager {
     Pager::from_storage(Box::new(MemStorage::new(bytes))).unwrap()
 }
 
+/// A database with only page 1, an empty table leaf (and the root of a
+/// table).
+fn pager_with_root_one() -> Pager {
+    let header = Header::new(SIZE as u32, 1);
+    let mut bytes = TablePage::Leaf(Vec::new()).encode(1, SIZE, SIZE).unwrap();
+    bytes[..100].copy_from_slice(&header.to_bytes());
+    Pager::from_storage(Box::new(MemStorage::new(bytes))).unwrap()
+}
+
 fn field(page: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([page[at], page[at + 1], page[at + 2], page[at + 3]])
 }
@@ -156,30 +167,53 @@ fn take_free_list(pager: &mut Pager, used: &mut Vec<u32>) {
 /// Each page of the database is used exactly one time.
 fn assert_each_page_once(pager: &mut Pager, mut used: Vec<u32>) {
     take_free_list(pager, &mut used);
-    used.push(1);
+    // Page 1 is in the list when it is the root of the tree.
+    if !used.contains(&1) {
+        used.push(1);
+    }
     used.sort_unstable();
     let want: Vec<u32> = (1..=pager.page_count()).collect();
     assert_eq!(used, want, "the pages: lost (missing) or used two times");
 }
 
-/// The pages of the table B-tree with the root page 2, and of its overflow
-/// chains.
-fn table_pages(pager: &mut Pager) -> Vec<u32> {
+/// The pages of the table B-tree with the root page `root`, and of its
+/// overflow chains. It checks the keys of the interior pages too: they rise
+/// in a page, and the rows of a child are above the key before it and not
+/// above its own key (a seek depends on this).
+fn table_pages(pager: &mut Pager, root: u32) -> Vec<u32> {
     let mut used = Vec::new();
-    let mut pending = vec![2];
-    while let Some(number) = pending.pop() {
+    // A page, and the rows below it: more than `low` and `high` at most.
+    let mut pending = vec![(root, i128::from(i64::MIN) - 1, i128::from(i64::MAX))];
+    while let Some((number, low, high)) = pending.pop() {
         used.push(number);
         let bytes = pager.read_page(number).unwrap();
         match TablePage::parse(&bytes, number, SIZE).unwrap() {
             TablePage::Leaf(cells) => {
+                for cell in &cells {
+                    let rowid = i128::from(cell.rowid);
+                    assert!(
+                        low < rowid && rowid <= high,
+                        "page {number}: the row {rowid} is out of the keys ({low}, {high}]"
+                    );
+                }
                 for cell in cells.iter().filter(|cell| cell.overflow != 0) {
                     let outside = cell.payload_size - cell.local.len();
                     take_chain(pager, cell.overflow, outside, &mut used, "table");
                 }
             }
             TablePage::Interior { cells, right_child } => {
-                pending.push(right_child);
-                pending.extend(cells.iter().map(|cell| cell.left_child));
+                let mut before = low;
+                for cell in &cells {
+                    let key = i128::from(cell.key).min(high);
+                    assert!(
+                        key > before,
+                        "page {number}: the key {} does not rise",
+                        cell.key
+                    );
+                    pending.push((cell.left_child, before, key));
+                    before = key;
+                }
+                pending.push((right_child, before, high));
             }
         }
     }
@@ -399,17 +433,29 @@ fn table_size(rng: &mut Rng) -> usize {
     SIZES[rng.below(SIZES.len())]
 }
 
-/// The table B-tree with the root page 2 has the rows of the model.
+/// The table B-tree with the root page 2 has the rows of the model. A seek
+/// finds each row.
 fn assert_table(pager: &mut Pager, model: &BTreeMap<i64, Vec<u8>>, context: &str) {
-    let mut cursor = TableCursor::new(2);
+    assert_table_seeks(pager, model, (2, 1), context);
+}
+
+/// The same for the tree of the page `root`, with a seek for each
+/// `stride`-th row only (a big tree). `at` is the pair (root, stride).
+fn assert_table_seeks(
+    pager: &mut Pager,
+    model: &BTreeMap<i64, Vec<u8>>,
+    (root, stride): (u32, usize),
+    context: &str,
+) {
+    let mut cursor = TableCursor::new(root);
     let mut got = Vec::new();
     while let Some(row) = cursor.next_row(pager).unwrap() {
         got.push(row);
     }
     let want: Vec<(i64, Vec<u8>)> = model.iter().map(|(k, v)| (*k, v.clone())).collect();
     assert!(got == want, "{context}: the scan gives other rows");
-    for (rowid, payload) in model {
-        let mut cursor = TableCursor::new(2);
+    for (rowid, payload) in model.iter().step_by(stride) {
+        let mut cursor = TableCursor::new(root);
         cursor.seek(pager, *rowid).unwrap();
         let found = cursor.next_row(pager).unwrap();
         assert_eq!(
@@ -418,7 +464,7 @@ fn assert_table(pager: &mut Pager, model: &BTreeMap<i64, Vec<u8>>, context: &str
             "{context}: seek {rowid}"
         );
     }
-    let used = table_pages(pager);
+    let used = table_pages(pager, root);
     assert_each_page_once(pager, used);
 }
 
@@ -483,7 +529,7 @@ fn run_table_case(seed: u64) {
         &model,
         &format!("table seed {seed}, at the end"),
     );
-    assert_eq!(table_pages(&mut pager), [2], "seed {seed}");
+    assert_eq!(table_pages(&mut pager, 2), [2], "seed {seed}");
 }
 
 #[test]
@@ -517,8 +563,14 @@ fn index_key(rng: &mut Rng) -> Vec<Value> {
     vec![value, rowid]
 }
 
-/// The index B-tree with the root page 2 has the keys of the model.
+/// The index B-tree with the root page 2 has the keys of the model. A seek
+/// finds each key.
 fn assert_index(pager: &mut Pager, model: &[Vec<Value>], context: &str) {
+    assert_index_seeks(pager, model, 1, context);
+}
+
+/// The same, with a seek for each `stride`-th key only (a big tree).
+fn assert_index_seeks(pager: &mut Pager, model: &[Vec<Value>], stride: usize, context: &str) {
     let mut cursor = IndexCursor::new(2);
     let mut got = Vec::new();
     while let Some((mut values, rowid)) = cursor.next_entry(pager).unwrap() {
@@ -528,7 +580,7 @@ fn assert_index(pager: &mut Pager, model: &[Vec<Value>], context: &str) {
     assert!(got == model, "{context}: the scan gives other keys");
     // A seek by the values of the index (not the rowid) stops at the first
     // entry with these values or more.
-    for key in model {
+    for key in model.iter().step_by(stride) {
         let probe = &key[..key.len() - 1];
         let first = model
             .iter()
@@ -620,5 +672,359 @@ fn the_key_sizes_reach_the_limit_of_an_index_page() {
         .collect();
     for size in [max_local - 1, max_local, max_local + 1] {
         assert!(sizes.contains(&size), "no key of {size} bytes");
+    }
+}
+
+// ---------------------------------------------------------------------
+// Deep trees and many free pages
+
+/// The order in which the rows of a deep tree leave.
+#[derive(Clone, Copy, Debug)]
+enum Order {
+    Random,
+    FromLeft,
+    FromRight,
+}
+
+/// The seeds of the deep cases, the order of each one, and the root page of
+/// the deep table. Page 1 has the header of the file, so its tree has less
+/// room: a root with one child that does not fit in it stays.
+const DEEP_CASES: [(u64, Order, u32); 6] = [
+    (11, Order::Random, 2),
+    (12, Order::FromLeft, 2),
+    (13, Order::FromRight, 2),
+    (14, Order::Random, 1),
+    (15, Order::FromLeft, 1),
+    (16, Order::FromRight, 1),
+];
+
+/// The rows or keys that a deep case puts in the tree first.
+const BULK: usize = 3000;
+
+/// The number of steps of the churn of a deep index.
+const CHURN: usize = 1500;
+
+/// The tree is checked fully after each `CHECK_EVERY` steps of a deep case,
+/// and a seek runs for each `SEEK_STRIDE`-th row.
+const CHECK_EVERY: usize = 500;
+const SEEK_STRIDE: usize = 37;
+
+/// The seeds of the deep cases: the one of `RSQLITE_PROPERTY_SEED` (with the
+/// random order), or the fixed list.
+fn deep_cases() -> Vec<(u64, Order, u32)> {
+    deep_cases_from(std::env::var("RSQLITE_PROPERTY_SEED").ok().as_deref())
+}
+
+fn deep_cases_from(variable: Option<&str>) -> Vec<(u64, Order, u32)> {
+    match variable {
+        Some(text) => vec![(
+            text.parse().expect("the seed is a number"),
+            Order::Random,
+            2,
+        )],
+        None => DEEP_CASES.to_vec(),
+    }
+}
+
+#[test]
+fn the_variable_picks_one_deep_case() {
+    assert_eq!(deep_cases_from(Some("5")).len(), 1);
+    assert_eq!(deep_cases_from(Some("5"))[0].0, 5);
+    assert_eq!(deep_cases_from(None).len(), DEEP_CASES.len());
+}
+
+/// The keys in the order in which they leave the tree.
+fn leaving<T>(mut keys: Vec<T>, order: Order, rng: &mut Rng) -> Vec<T> {
+    match order {
+        Order::FromLeft => {}
+        Order::FromRight => keys.reverse(),
+        Order::Random => {
+            for i in (1..keys.len()).rev() {
+                keys.swap(i, rng.below(i + 1));
+            }
+        }
+    }
+    keys
+}
+
+/// The number of levels of the tree: the pages on the way down through the
+/// last child (an interior page, then its last child, down to a leaf).
+fn depth_of(pager: &mut Pager, index: bool, root: u32) -> usize {
+    let mut number = root;
+    let mut levels = 1;
+    loop {
+        let bytes = pager.read_page(number).unwrap();
+        let next = if index {
+            match IndexPage::parse(&bytes, number, SIZE).unwrap() {
+                IndexPage::Leaf(_) => return levels,
+                IndexPage::Interior { right_child, .. } => right_child,
+            }
+        } else {
+            match TablePage::parse(&bytes, number, SIZE).unwrap() {
+                TablePage::Leaf(_) => return levels,
+                TablePage::Interior { right_child, .. } => right_child,
+            }
+        };
+        number = next;
+        levels += 1;
+    }
+}
+
+/// The number of trunk pages in the free list.
+fn trunk_pages(pager: &mut Pager) -> usize {
+    let mut trunk = pager.header().first_freelist_trunk;
+    let mut count = 0;
+    while trunk != 0 {
+        assert!(count <= 10_000, "the free list has a loop");
+        count += 1;
+        trunk = field(&pager.read_page(trunk).unwrap(), 0);
+    }
+    count
+}
+
+/// Take all free pages again. Together with page 1 and `kept` (the pages
+/// of the trees that stay), they are all pages of the database, each one
+/// time, and the file does not grow.
+fn take_all_free_pages(pager: &mut Pager, mut kept: Vec<u32>, context: &str) {
+    let pages = pager.page_count();
+    let mut taken = Vec::new();
+    while pager.header().first_freelist_trunk != 0 {
+        taken.push(pager.allocate_page().unwrap());
+    }
+    assert_eq!(pager.header().freelist_pages, 0, "{context}");
+    assert_eq!(pager.page_count(), pages, "{context}: the file grew");
+    kept.append(&mut taken);
+    if !kept.contains(&1) {
+        kept.push(1);
+    }
+    kept.sort_unstable();
+    let want: Vec<u32> = (1..=pages).collect();
+    assert_eq!(kept, want, "{context}: the pages taken");
+}
+
+/// A payload size of a row of a deep table: small, and sometimes one that
+/// needs overflow pages (they are free pages when the row leaves).
+fn deep_table_size(rng: &mut Rng) -> usize {
+    if rng.below(40) == 0 {
+        700
+    } else {
+        rng.below(24)
+    }
+}
+
+fn run_deep_table_case(seed: u64, order: Order, root: u32) {
+    let mut rng = Rng::new(seed);
+    let mut pager = if root == 1 {
+        pager_with_root_one()
+    } else {
+        pager(true)
+    };
+    let mut model: BTreeMap<i64, Vec<u8>> = BTreeMap::new();
+    let context = |what: &str, step: usize| {
+        format!("deep table seed {seed} {order:?} root {root}, {what} {step}")
+    };
+    let (mut deepest, mut trunks) = (1, 0);
+    let put = |pager: &mut Pager, model: &mut BTreeMap<i64, Vec<u8>>, rng: &mut Rng, step| {
+        // Rowids in order (seeds of odd number) or at random.
+        let rowid = if seed % 2 == 1 {
+            step as i64 * 3 + rng.below(3) as i64
+        } else {
+            rng.below(40_000) as i64
+        };
+        let payload = vec![rowid as u8; deep_table_size(rng)];
+        let new = insert_row(pager, root, rowid, &payload).unwrap();
+        assert_eq!(new, !model.contains_key(&rowid), "insert {rowid}");
+        if new {
+            model.insert(rowid, payload);
+        }
+    };
+    for step in 0..BULK {
+        put(&mut pager, &mut model, &mut rng, step);
+        if step % CHECK_EVERY == CHECK_EVERY - 1 {
+            deepest = deepest.max(depth_of(&mut pager, false, root));
+            assert_table_seeks(
+                &mut pager,
+                &model,
+                (root, SEEK_STRIDE),
+                &context("insert", step),
+            );
+        }
+    }
+    deepest = deepest.max(depth_of(&mut pager, false, root));
+    assert!(deepest >= 3, "{}: {deepest} levels", context("bulk", BULK));
+    // Most rows leave, in the order of the case.
+    let gone = leaving(model.keys().copied().collect(), order, &mut rng);
+    let keep = 40;
+    for (step, rowid) in gone[..gone.len() - keep].iter().enumerate() {
+        let what = context("delete", step);
+        assert!(delete_row(&mut pager, root, *rowid).unwrap(), "{what}");
+        model.remove(rowid);
+        if step % CHECK_EVERY == CHECK_EVERY - 1 {
+            trunks = trunks.max(trunk_pages(&mut pager));
+            assert_table_seeks(&mut pager, &model, (root, SEEK_STRIDE), &what);
+        }
+    }
+    trunks = trunks.max(trunk_pages(&mut pager));
+    assert!(trunks >= 2, "{}: {trunks} trunk pages", context("end", 0));
+    assert_table_seeks(
+        &mut pager,
+        &model,
+        (root, 1),
+        &context("after the deletes", 0),
+    );
+    // The free pages come back: rows are put in again.
+    for step in 0..BULK / 2 {
+        put(&mut pager, &mut model, &mut rng, BULK + step);
+    }
+    assert_table_seeks(
+        &mut pager,
+        &model,
+        (root, SEEK_STRIDE),
+        &context("insert again", 0),
+    );
+    pager.commit().unwrap();
+    assert_table_seeks(
+        &mut pager,
+        &model,
+        (root, SEEK_STRIDE),
+        &context("commit", 0),
+    );
+    if root == 1 {
+        // Page 1 is never a free page: the last rows leave, and the tree is
+        // the page 1.
+        for rowid in model.keys().copied().collect::<Vec<i64>>() {
+            assert!(delete_row(&mut pager, root, rowid).unwrap());
+        }
+        assert_eq!(table_pages(&mut pager, 1), [1], "{}", context("end", 1));
+        assert_each_page_once(&mut pager, vec![1]);
+    } else {
+        // The whole tree is freed (`DROP TABLE`).
+        free_table_tree(&mut pager, root).unwrap();
+        assert_each_page_once(&mut pager, Vec::new());
+    }
+    assert!(trunk_pages(&mut pager) >= 2, "{}", context("free tree", 0));
+    take_all_free_pages(&mut pager, Vec::new(), &context("take pages", 0));
+}
+
+#[test]
+fn deep_table_trees_keep_the_tree_and_the_pages_right() {
+    for (seed, order, root) in deep_cases() {
+        run_deep_table_case(seed, order, root);
+    }
+}
+
+/// A key of a deep index. The rowid makes it unique. The sizes depend on
+/// `mode` (the seed modulo 3):
+/// - 0: small keys with one letter, and one in 40 that needs overflow pages;
+/// - 1: keys of random letters: small ones and ones near the limit of a page;
+/// - 2: keys of random letters, of all sizes up to the limit of a page.
+///
+/// The size of a key with random letters has no relation to its place in the
+/// order. A key of an interior page is replaced by the last key on its left
+/// when it leaves, and the new key can be longer: then the page can split.
+fn deep_index_key(rng: &mut Rng, mode: u64) -> Vec<Value> {
+    let letter = char::from(b'a' + rng.below(3) as u8);
+    let rowid = Value::Integer(rng.below(1_000_000) as i64);
+    let text = match mode {
+        0 => {
+            let length = if rng.below(40) == 0 {
+                700
+            } else {
+                4 + rng.below(30)
+            };
+            letter.to_string().repeat(length)
+        }
+        _ => {
+            let length = if mode == 2 {
+                3 + rng.below(98)
+            } else if rng.below(2) == 0 {
+                3 + rng.below(10)
+            } else {
+                80 + rng.below(21)
+            };
+            (0..length)
+                .map(|_| char::from(b'a' + rng.below(3) as u8))
+                .collect()
+        }
+    };
+    vec![Value::Text(text), rowid]
+}
+
+fn run_deep_index_case(seed: u64, order: Order) {
+    let mut rng = Rng::new(seed);
+    let mut pager = pager(false);
+    let mode = seed % 3;
+    let mut model: Vec<Vec<Value>> = Vec::new();
+    let context =
+        |what: &str, step: usize| format!("deep index seed {seed} {order:?}, {what} {step}");
+    let (mut deepest, mut trunks) = (1, 0);
+    let put = |pager: &mut Pager, model: &mut Vec<Vec<Value>>, rng: &mut Rng| {
+        let key = deep_index_key(rng, mode);
+        let new = insert_index_key(pager, 2, &key).unwrap();
+        let at = model.partition_point(|k| compare_keys(k, &key) == Ordering::Less);
+        let absent = model
+            .get(at)
+            .is_none_or(|k| compare_keys(k, &key) != Ordering::Equal);
+        assert_eq!(new, absent, "insert {key:?}");
+        if new {
+            model.insert(at, key);
+        }
+    };
+    for step in 0..BULK {
+        put(&mut pager, &mut model, &mut rng);
+        if step % CHECK_EVERY == CHECK_EVERY - 1 {
+            deepest = deepest.max(depth_of(&mut pager, true, 2));
+            assert_index_seeks(&mut pager, &model, SEEK_STRIDE, &context("insert", step));
+        }
+    }
+    deepest = deepest.max(depth_of(&mut pager, true, 2));
+    assert!(deepest >= 3, "{}: {deepest} levels", context("bulk", BULK));
+    // A key leaves and a new key comes, so the pages stay full. A key that
+    // leaves from an interior page is replaced by the last key on its left:
+    // when this key is longer, the interior page can split.
+    for step in 0..CHURN {
+        let key = model.remove(rng.below(model.len()));
+        let what = context("churn", step);
+        assert!(delete_index_key(&mut pager, 2, &key).unwrap(), "{what}");
+        put(&mut pager, &mut model, &mut rng);
+        if step % CHECK_EVERY == CHECK_EVERY - 1 {
+            assert_index_seeks(&mut pager, &model, SEEK_STRIDE, &what);
+        }
+    }
+    let gone = leaving(model.clone(), order, &mut rng);
+    let keep = 40;
+    for (step, key) in gone[..gone.len() - keep].iter().enumerate() {
+        let what = context("delete", step);
+        assert!(delete_index_key(&mut pager, 2, key).unwrap(), "{what}");
+        let at = model
+            .iter()
+            .position(|k| compare_keys(k, key) == Ordering::Equal)
+            .unwrap();
+        model.remove(at);
+        if step % CHECK_EVERY == CHECK_EVERY - 1 {
+            trunks = trunks.max(trunk_pages(&mut pager));
+            assert_index_seeks(&mut pager, &model, SEEK_STRIDE, &what);
+        }
+    }
+    trunks = trunks.max(trunk_pages(&mut pager));
+    assert!(trunks >= 2, "{}: {trunks} trunk pages", context("end", 0));
+    assert_index(&mut pager, &model, &context("after the deletes", 0));
+    for _ in 0..BULK / 2 {
+        put(&mut pager, &mut model, &mut rng);
+    }
+    assert_index_seeks(&mut pager, &model, SEEK_STRIDE, &context("insert again", 0));
+    pager.commit().unwrap();
+    assert_index_seeks(&mut pager, &model, SEEK_STRIDE, &context("commit", 0));
+    // The whole tree is freed (`DROP INDEX`), and all free pages are taken.
+    free_index_tree(&mut pager, 2).unwrap();
+    assert_each_page_once(&mut pager, Vec::new());
+    assert!(trunk_pages(&mut pager) >= 2, "{}", context("free tree", 0));
+    take_all_free_pages(&mut pager, Vec::new(), &context("take pages", 0));
+}
+
+#[test]
+fn deep_index_trees_keep_the_tree_and_the_pages_right() {
+    for (seed, order, _) in deep_cases() {
+        run_deep_index_case(seed, order);
     }
 }

@@ -24,4 +24,5 @@ The property tests `tests/it/property.rs` and `src/btree/tests_property.rs`
 make random statements and random B-tree changes from a seed. `cargo test`
 runs a fixed list of seeds. `RSQLITE_PROPERTY_CASES=<n>` runs n cases from a
 new start seed, and `RSQLITE_PROPERTY_SEED=<seed>` runs one case again (the
-report of a failure names the seed). See "Develop" in the README.
+report of a failure names the seed). See "Develop" in the README, also for
+how to run the SQL of a report by hand (`rsqlite` cannot set the page size).

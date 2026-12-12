@@ -23,7 +23,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   page sizes) in rsqlite and in the reference program, and compares both with
   a model; the reference program reads the file of rsqlite and checks it.
   `src/btree/tests_property.rs` changes the B-trees in memory and checks that
-  each page is used one time. `RSQLITE_PROPERTY_CASES=<n>` runs n cases from a
+  each page is used one time; it also builds trees of 3 levels or more, takes
+  most rows out, and frees whole trees (many trunk pages in the free list). A
+  panic in rsqlite gives the same report as another failure.
+  `RSQLITE_PROPERTY_CASES=<n>` runs n cases from a
   new start seed, and `RSQLITE_PROPERTY_SEED=<seed>` runs one case again.
 
 ### Fixed

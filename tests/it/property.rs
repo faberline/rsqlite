@@ -17,7 +17,17 @@
 //!   times), and the rows and the lookups are the same.
 //!
 //! At the end, `DELETE` of all rows and `VACUUM` run on both files: the
-//! file of rsqlite is not larger than the other file, plus 2 pages.
+//! file of rsqlite is not larger than the other file, plus 2 pages. (`VACUUM`
+//! makes the file again, so this tests the size of the result of `VACUUM`. A
+//! page that no tree needs is found by `integrity_check` before it.)
+//!
+//! In each case with pages of 512 bytes, a statement with many rows that have
+//! overflow pages and a `DELETE` of all rows free more pages than one trunk
+//! page of the free list holds. The test checks that the free list had two
+//! trunk pages. The trees of a case are shallow: the deep trees are made in
+//! `src/btree/tests_property.rs`.
+//!
+//! A panic in rsqlite is a failure too, with the same report.
 //!
 //! A failure prints the seed, the page size and the statements as SQL text,
 //! after a try to make the list shorter. Variables:
@@ -339,7 +349,14 @@ struct Model {
     saved: Option<Box<Model>>,
 }
 
+/// The words of the messages of the reference program, for each error that
+/// the generator makes.
 const UNIQUE_FAILED: &str = "UNIQUE constraint failed";
+const BEGIN_IN_TX: &str = "cannot start a transaction within a transaction";
+const COMMIT_NO_TX: &str = "cannot commit - no transaction is active";
+const ROLLBACK_NO_TX: &str = "cannot rollback - no transaction is active";
+const VACUUM_IN_TX: &str = "cannot VACUUM from within a transaction";
+const NO_SUCH_INDEX: &str = "no such index";
 
 impl Model {
     fn new(case: &Case) -> Model {
@@ -403,7 +420,7 @@ impl Model {
     /// Run a statement on the model.
     fn apply(&mut self, stmt: &Stmt) -> Verdict {
         match stmt {
-            Stmt::Begin if self.in_tx => Verdict::Err("within a transaction"),
+            Stmt::Begin if self.in_tx => Verdict::Err(BEGIN_IN_TX),
             Stmt::Begin => {
                 let mut saved = self.clone();
                 saved.saved = None;
@@ -411,7 +428,8 @@ impl Model {
                 self.in_tx = true;
                 Verdict::Ok
             }
-            Stmt::Commit | Stmt::Rollback if !self.in_tx => Verdict::Err("no transaction"),
+            Stmt::Commit if !self.in_tx => Verdict::Err(COMMIT_NO_TX),
+            Stmt::Rollback if !self.in_tx => Verdict::Err(ROLLBACK_NO_TX),
             Stmt::Commit => {
                 self.saved = None;
                 self.in_tx = false;
@@ -421,7 +439,7 @@ impl Model {
                 *self = *self.saved.take().expect("a transaction has a saved model");
                 Verdict::Ok
             }
-            Stmt::Vacuum if self.in_tx => Verdict::Err("within a transaction"),
+            Stmt::Vacuum if self.in_tx => Verdict::Err(VACUUM_IN_TX),
             Stmt::Vacuum => {
                 let renumbered = self.defs.iter().zip(&self.rows).any(|(def, rows)| {
                     !def.alias && rows.keys().copied().ne(1..=rows.len() as i64)
@@ -453,7 +471,7 @@ impl Model {
                 let before = self.indexes.len();
                 self.indexes.retain(|index| &index.name != name);
                 if self.indexes.len() == before {
-                    return Verdict::Err("no such index");
+                    return Verdict::Err(NO_SUCH_INDEX);
                 }
                 Verdict::Ok
             }
@@ -805,7 +823,17 @@ fn make_statements(rng: &mut Rng, case: &Case) -> Vec<Stmt> {
     let mut model = Model::new(case);
     let mut out = Vec::new();
     let mut next_index = 0;
+    let mut bulk_done = case.page_size != BULK_PAGE;
     while out.len() < count {
+        if !bulk_done && out.len() >= count / 2 {
+            // Many pages become free at one time, outside a transaction.
+            bulk_done = true;
+            for stmt in make_bulk(rng, case) {
+                model.apply(&stmt);
+                out.push(stmt);
+            }
+            continue;
+        }
         let phase = out.len() * 3 / count;
         if rng.chance(9) {
             // A transaction with one to five statements.
@@ -832,8 +860,49 @@ fn make_statements(rng: &mut Rng, case: &Case) -> Vec<Stmt> {
     out
 }
 
+/// The page size that has the bulk phase. A trunk page of the free list
+/// holds about 120 page numbers with pages of 512 bytes. A larger page needs
+/// many more rows to fill two trunk pages, and the report of a failure would
+/// be very long.
+const BULK_PAGE: usize = 512;
+
+/// A statement with many rows that have overflow pages, and then `DELETE` of
+/// all rows of the table. The free list then has two trunk pages at least
+/// (the run checks this). Each row has `NULL` in the other columns, so no
+/// `UNIQUE` rule stops the statement.
+fn make_bulk(rng: &mut Rng, case: &Case) -> Vec<Stmt> {
+    let table = rng.below(case.tables.len());
+    let def = &case.tables[table];
+    let long = (0..def.cols.len())
+        .find(|c| def.cols[*c].is_long())
+        .unwrap();
+    // A row has three overflow pages, and ten rows share a leaf page. So 60
+    // rows free about 185 pages: more than one trunk page holds.
+    let (length, count) = (1500, 60);
+    let rows = (0..count)
+        .map(|i| {
+            let mut row = vec![Val::Null; def.cols.len()];
+            row[long] = Val::Text(format!("{i:05}{}", "a".repeat(length)));
+            (Some(1_000_000 + i as i64), row)
+        })
+        .collect();
+    vec![
+        Stmt::Insert {
+            table,
+            conflict: Conflict::Replace,
+            rows,
+        },
+        Stmt::Delete {
+            table,
+            filter: Filter::All,
+        },
+    ]
+}
+
 /// One statement. The table grows in the first third, then it grows and
-/// shrinks, then it shrinks: the trees get deep, and then they get merged.
+/// shrinks, then it shrinks. A case has 200 statements at most, so its
+/// trees stay shallow (mostly two levels). The deep trees are made by
+/// `src/btree/tests_property.rs`.
 fn make_statement(
     rng: &mut Rng,
     case: &Case,
@@ -1092,6 +1161,9 @@ struct Run<'a> {
     theirs: Sqlite3,
     /// The number of statements since the last check.
     since_check: usize,
+    /// The most free pages that the file of rsqlite had after a statement
+    /// outside a transaction.
+    max_free: u32,
     _dir: TempDir,
 }
 
@@ -1112,6 +1184,7 @@ impl<'a> Run<'a> {
             ours,
             theirs,
             since_check: 0,
+            max_free: 0,
             _dir: dir,
         })
     }
@@ -1143,16 +1216,25 @@ impl<'a> Run<'a> {
             &model_ok,
         )?;
         same(&format!("rsqlite accepts: {detail}"), &ours_ok, &model_ok)?;
-        if let (Verdict::Err(word), Err(e)) = (&verdict, &ours) {
-            let message = e.to_string();
-            let unique = word == &UNIQUE_FAILED;
+        if let Verdict::Err(word) = &verdict {
+            let want = reference_message(&theirs);
             same(
-                &format!("the message has the words: {detail}"),
-                &(!unique || message.contains(UNIQUE_FAILED)),
+                &format!("the message of the reference program has the words: {detail}"),
+                &want.contains(word),
                 &true,
             )?;
+            if let Err(e) = &ours {
+                same(
+                    &format!("rsqlite gives the message of the reference program: {detail}"),
+                    &e.to_string(),
+                    &want,
+                )?;
+            }
         }
         self.since_check += 1;
+        if !self.model.in_tx {
+            self.max_free = self.max_free.max(free_pages(&self.ours_path));
+        }
         Ok(())
     }
 
@@ -1201,15 +1283,20 @@ impl<'a> Run<'a> {
 
     /// Run the statements, with a check after each 10 of them (outside a
     /// transaction), and then the checks at the end.
-    fn run(&mut self, stmts: &[Stmt], fault: bool) -> Result<(), String> {
+    /// Returns the most free pages that the file of rsqlite had after a
+    /// statement.
+    fn run(&mut self, stmts: &[Stmt], fault: Fault) -> Result<u32, String> {
         for stmt in stmts {
             self.step(stmt)?;
-            if fault && self.since_check == 3 {
+            if fault == Fault::Model && self.since_check == 3 {
                 // A fault in the model: a row that the model forgets.
                 let rows = &mut self.model.rows[0];
                 if let Some(first) = rows.keys().next().copied() {
                     rows.remove(&first);
                 }
+            }
+            if fault == Fault::Panic && self.since_check == 3 {
+                panic!("a fault on purpose: a panic after three statements");
             }
             if self.since_check >= 10 && !self.model.in_tx {
                 self.check()?;
@@ -1219,7 +1306,10 @@ impl<'a> Run<'a> {
             self.step(&Stmt::Commit)?;
         }
         self.check()?;
-        // No rows and a `VACUUM`: no page stays that a tree does not need.
+        // No rows and a `VACUUM`: the file is made again. It must be as small
+        // as the file that the reference program makes. (This does not find a
+        // page that no tree needs: `VACUUM` drops it. The checks before it
+        // find such a page, with `integrity_check`.)
         for table in 0..self.case.tables.len() {
             self.step(&Stmt::Delete {
                 table,
@@ -1235,14 +1325,49 @@ impl<'a> Run<'a> {
             &format!("the file of rsqlite ({ours} bytes) is larger than the other file ({theirs} bytes) plus 2 pages"),
             &(ours <= theirs + 2 * page),
             &true,
-        )
+        )?;
+        Ok(self.max_free)
+    }
+}
+
+/// A fault that a test puts in a run, to test the report of a failure.
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    None,
+    /// The model forgets a row.
+    Model,
+    /// The run panics, as a panic in rsqlite would.
+    Panic,
+}
+
+/// The count of free pages in the header of the file (bytes 36 to 39).
+fn free_pages(path: &Path) -> u32 {
+    use std::io::Read;
+    let mut header = [0u8; 40];
+    let mut file = std::fs::File::open(path).expect("open the file of rsqlite");
+    file.read_exact(&mut header).expect("read the header");
+    u32::from_be_bytes([header[36], header[37], header[38], header[39]])
+}
+
+/// The text of a panic.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    match (
+        payload.downcast_ref::<&str>(),
+        payload.downcast_ref::<String>(),
+    ) {
+        (Some(text), _) => text.to_string(),
+        (_, Some(text)) => text.clone(),
+        _ => "a panic with no text".to_string(),
     }
 }
 
 /// Run the statements of a case on a new pair of files. `fault` puts a fault
-/// in the model, for the test of the failure report.
-fn replay(case: &Case, stmts: &[Stmt], fault: bool) -> Result<(), String> {
-    Run::start(case)?.run(stmts, fault)
+/// in the run, for the test of the failure report. A panic (in rsqlite, or
+/// in the test) is a failure like the others: without this, the thread ends
+/// and the report has no seed and no statements.
+fn replay(case: &Case, stmts: &[Stmt], fault: Fault) -> Result<u32, String> {
+    let run = std::panic::catch_unwind(|| Run::start(case)?.run(stmts, fault));
+    run.unwrap_or_else(|payload| Err(format!("panic: {}", panic_text(&*payload))))
 }
 
 /// A shorter list that still fails: leave out a part of the list after the
@@ -1276,7 +1401,11 @@ fn shorten<T: Clone>(items: &[T], tries: usize, fails: &mut dyn FnMut(&[T]) -> b
 /// statements and the detail.
 fn report(case: &Case, stmts: &[Stmt], detail: &str) -> String {
     let mut text = format!(
-        "property test failed\nRSQLITE_PROPERTY_SEED={}\npage size: {}\n\n-- schema\n{}\n-- {} statements\n",
+        "property test failed\nRSQLITE_PROPERTY_SEED={}\npage size: {}\n\n\
+         -- To run it by hand: the reference program makes the file from the\n\
+         -- schema (rsqlite cannot set the page size), and then each program\n\
+         -- runs the statements on a copy of the file.\n\
+         -- schema\n{}\n-- {} statements\n",
         case.seed,
         case.page_size,
         case.setup_sql(),
@@ -1289,18 +1418,32 @@ fn report(case: &Case, stmts: &[Stmt], detail: &str) -> String {
 }
 
 /// Run the case of one seed. On a failure, the error is the report, with the
-/// shortened list of statements.
-fn run_seed(seed: u64, fault: bool) -> Result<(), String> {
+/// shortened list of statements. On success, the result is the most free
+/// pages that the file had.
+fn run_seed(seed: u64, fault: Fault) -> Result<u32, String> {
     let case = make_case(seed);
     let stmts = make_statements(&mut Rng::from_seed(seed ^ 0x5eed), &case);
-    let Err(first) = replay(&case, &stmts, fault) else {
-        return Ok(());
+    let first = match replay(&case, &stmts, fault) {
+        Ok(free) => return Ok(free),
+        Err(first) => first,
     };
     let short = shorten(&stmts, SHORTEN_TRIES, &mut |list| {
         replay(&case, list, fault).is_err()
     });
     let detail = replay(&case, &short, fault).err().unwrap_or(first);
     Err(report(&case, &short, &detail))
+}
+
+/// The message in the output of the reference program for a failed statement:
+/// the first line, with the words before the first colon ("Runtime error near
+/// line 3:") and the code at the end ("(19)") left out.
+fn reference_message(output: &str) -> String {
+    let line = output.lines().next().unwrap_or("").trim();
+    let text = line.split_once(": ").map_or(line, |(_, rest)| rest);
+    match text.rsplit_once(" (") {
+        Some((head, code)) if code.trim_end_matches(')').parse::<u32>().is_ok() => head.into(),
+        _ => text.into(),
+    }
 }
 
 /// The seeds to run, and the first line of the report.
@@ -1338,6 +1481,7 @@ fn random_statements_keep_the_trees_and_the_rows_right() {
         .min(16);
     let next = AtomicUsize::new(0);
     let failed = AtomicUsize::new(0);
+    let free_most = std::sync::Mutex::new(Vec::new());
     let failures: Vec<String> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..threads)
             .map(|_| {
@@ -1350,9 +1494,15 @@ fn random_statements_keep_the_trees_and_the_rows_right() {
                         let Some(seed) = seeds.get(at) else {
                             break;
                         };
-                        if let Err(text) = run_seed(*seed, false) {
-                            failed.fetch_add(1, Ordering::Relaxed);
-                            failures.push(text);
+                        match run_seed(*seed, Fault::None) {
+                            Ok(free) => {
+                                let page = make_case(*seed).page_size;
+                                free_most.lock().unwrap().push((page, free));
+                            }
+                            Err(text) => {
+                                failed.fetch_add(1, Ordering::Relaxed);
+                                failures.push(text);
+                            }
                         }
                     }
                     failures
@@ -1366,6 +1516,17 @@ fn random_statements_keep_the_trees_and_the_rows_right() {
     });
     eprintln!("property: {what}, {:?}", started.elapsed());
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    if what.ends_with("fixed cases") {
+        // The bulk phase must make a free list with two trunk pages: more
+        // free pages than one trunk page holds (and the trunk page itself).
+        let two_trunks = BULK_PAGE / 4 - 8 + 1;
+        let most = free_most.lock().unwrap();
+        let most = most.iter().filter(|(p, _)| *p == BULK_PAGE);
+        assert!(
+            most.map(|(_, free)| *free).max().unwrap_or(0) as usize > two_trunks,
+            "no fixed case has two trunk pages"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1373,7 +1534,7 @@ fn random_statements_keep_the_trees_and_the_rows_right() {
 
 #[test]
 fn a_fault_in_the_model_gives_a_report_with_a_short_list() {
-    let text = run_seed(4, true).expect_err("the fault is found");
+    let text = run_seed(4, Fault::Model).expect_err("the fault is found");
     assert!(text.contains("RSQLITE_PROPERTY_SEED=4\n"), "{text}");
     assert!(text.contains("page size: 512\n"), "{text}");
     assert!(
@@ -1448,14 +1609,8 @@ fn the_model_follows_the_unique_rules() {
     assert_eq!(model.apply(&next), Verdict::Skip);
     // Transactions: a rollback gives the old rows back.
     assert_eq!(model.apply(&Stmt::Begin), Verdict::Ok);
-    assert_eq!(
-        model.apply(&Stmt::Begin),
-        Verdict::Err("within a transaction")
-    );
-    assert_eq!(
-        model.apply(&Stmt::Vacuum),
-        Verdict::Err("within a transaction")
-    );
+    assert_eq!(model.apply(&Stmt::Begin), Verdict::Err(BEGIN_IN_TX));
+    assert_eq!(model.apply(&Stmt::Vacuum), Verdict::Err(VACUUM_IN_TX));
     model.apply(&Stmt::Delete {
         table: 0,
         filter: Filter::All,
@@ -1463,7 +1618,8 @@ fn the_model_follows_the_unique_rules() {
     assert!(model.rows[0].is_empty());
     assert_eq!(model.apply(&Stmt::Rollback), Verdict::Ok);
     assert_eq!(model.rows[0].len(), 3);
-    assert_eq!(model.apply(&Stmt::Commit), Verdict::Err("no transaction"));
+    assert_eq!(model.apply(&Stmt::Commit), Verdict::Err(COMMIT_NO_TX));
+    assert_eq!(model.apply(&Stmt::Rollback), Verdict::Err(ROLLBACK_NO_TX));
     // The rows have the rowids 2, 5 and the largest: the reference program
     // would give them new rowids, so only rsqlite runs the `VACUUM`.
     assert_eq!(model.apply(&Stmt::Vacuum), Verdict::OursOnly);
@@ -1483,7 +1639,7 @@ fn the_model_follows_the_unique_rules() {
     );
     assert_eq!(
         model.apply(&Stmt::DropIndex("x".into())),
-        Verdict::Err("no such index")
+        Verdict::Err(NO_SUCH_INDEX)
     );
 }
 
@@ -1540,4 +1696,59 @@ fn rows_and_literals_are_written_as_sql() {
     assert_eq!(varint_len(300), 2);
     assert_eq!(varint_len(20_000), 3);
     assert_eq!(varint_len(1 << 30), 4);
+}
+
+/// The generator makes only the `UNIQUE` error, and the case run checks its
+/// message. These statements make the other errors that the model knows, and
+/// `step` compares each message with the one of the reference program.
+#[test]
+fn the_messages_of_the_other_errors_are_those_of_the_reference_program() {
+    let case = make_case(1);
+    let mut run = Run::start(&case).unwrap();
+    let stmts = [
+        Stmt::Commit,
+        Stmt::Rollback,
+        Stmt::Begin,
+        Stmt::Begin,
+        Stmt::Vacuum,
+        Stmt::DropIndex("missing".into()),
+        Stmt::Rollback,
+    ];
+    for stmt in &stmts {
+        run.step(stmt).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+#[test]
+fn the_message_of_the_reference_program_is_read_from_its_output() {
+    let message = |text: &str| reference_message(text);
+    assert_eq!(
+        message("Runtime error near line 3: UNIQUE constraint failed: t0.c0 (19)\n"),
+        "UNIQUE constraint failed: t0.c0"
+    );
+    assert_eq!(
+        message("Error: cannot commit - no transaction is active\n"),
+        "cannot commit - no transaction is active"
+    );
+    assert_eq!(
+        message("Parse error: no such index: n1"),
+        "no such index: n1"
+    );
+    assert_eq!(message(""), "");
+}
+
+#[test]
+fn a_panic_gives_a_report_with_the_seed_and_a_short_list() {
+    let text = run_seed(4, Fault::Panic).expect_err("the panic is a failure");
+    assert!(text.contains("RSQLITE_PROPERTY_SEED=4\n"), "{text}");
+    assert!(text.contains("page size: 512\n"), "{text}");
+    assert!(
+        text.contains("panic: a fault on purpose: a panic after three statements"),
+        "{text}"
+    );
+    // The list is shorter than the list of the case, and it has statements.
+    let statements = text.matches(";\n").count();
+    let case = make_case(4);
+    let all = make_statements(&mut Rng::from_seed(4 ^ 0x5eed), &case).len();
+    assert!(statements > 2 && statements < all, "{statements} of {all}");
 }
