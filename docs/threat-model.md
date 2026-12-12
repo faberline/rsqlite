@@ -22,7 +22,13 @@ State: draft. The crate has the `Database` API (`src/db.rs`) with the file reade
   build and 8 MiB in a debug build: a debug build on a thread with a smaller
   stack can stop with a stack overflow below the limits.
 - A fuzz target gives random text to the SQL parser (`fuzz/fuzz_targets/parse.rs`).
-  CI runs it for 60 seconds on each change.
+  A second target gives random bytes as a database file to the reader and the
+  writer (`fuzz/fuzz_targets/open.rs`). CI runs each target for 60 seconds on
+  each change. A damaged file gives `Error::Corrupt` and not a panic, and the
+  test `tests/it/corrupt.rs` checks that a changed file that the reference
+  program calls `ok` gives the same rows.
+  The target does not read a view and does not change a file that has a view
+  or a trigger: the SQL of a view in a changed file can run without end.
 - The crate forbids `unsafe` code.
 - The product links no C code.
 

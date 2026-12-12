@@ -16,6 +16,8 @@ use crate::value::Value;
 pub struct IndexCursor {
     root: u32,
     started: bool,
+    /// The pages that the cursor entered since the start or the last seek.
+    visited: u64,
     stack: Vec<Frame>,
 }
 
@@ -80,6 +82,7 @@ impl IndexCursor {
         IndexCursor {
             root,
             started: false,
+            visited: 0,
             stack: Vec::new(),
         }
     }
@@ -133,6 +136,7 @@ impl IndexCursor {
     ) -> Result<()> {
         self.started = true;
         self.stack.clear();
+        self.visited = 0;
         let mut number = self.root;
         loop {
             self.push(pager, number)?;
@@ -163,6 +167,16 @@ impl IndexCursor {
         if self.stack.len() >= MAX_DEPTH {
             return Err(Error::Corrupt(format!(
                 "the B-tree with root page {} is deeper than {MAX_DEPTH} pages: a cycle of pages",
+                self.root
+            )));
+        }
+        // A scan enters each page of a valid tree once, so a scan that
+        // enters more pages than the file has follows pages that are shared
+        // by two cells: it would read the same rows again and again.
+        self.visited += 1;
+        if self.visited > u64::from(pager.page_count()) {
+            return Err(Error::Corrupt(format!(
+                "the B-tree with root page {} has more pages than the file: a cycle of pages or pages that two cells share",
                 self.root
             )));
         }
@@ -309,6 +323,48 @@ mod tests {
             .collect();
         let keys: Vec<i64> = got.iter().map(|(a, _)| *a).collect();
         assert_eq!(keys, vec![1, 2, 4, 5, 6, 10, 11, 12, 16, 17, 18]);
+    }
+
+    #[test]
+    fn a_tree_of_more_than_20_levels_is_corrupt() {
+        // Pages 2 to 22 are interior pages that lead to page 23. Each page
+        // is entered once, so the page count does not stop the scan: the
+        // depth limit does.
+        let mut pages = Vec::new();
+        for number in 2..=22u32 {
+            let cells = vec![with_child(entry(5, 500), number + 1)];
+            let page = IndexPage::Interior {
+                cells,
+                right_child: number + 1,
+            };
+            pages.push(encode(page, number));
+        }
+        pages.push(encode(IndexPage::Leaf(vec![entry(1, 100)]), 23));
+        let mut pager = pager(pages);
+        let err = drain(&mut pager, 2).unwrap_err();
+        assert!(err.to_string().contains("deeper than 20"), "{err}");
+    }
+
+    #[test]
+    fn pages_that_two_cells_share_are_corrupt() {
+        // Fault of the fuzz target `open`: an index where each interior cell
+        // has the same child page gave each entry again and again. A scan of
+        // a valid tree enters each page once, and the file has 3 pages.
+        let mut pager = pager(vec![
+            encode(
+                IndexPage::Interior {
+                    cells: vec![with_child(entry(2, 200), 3), with_child(entry(4, 400), 3)],
+                    right_child: 3,
+                },
+                2,
+            ),
+            encode(IndexPage::Leaf(vec![entry(1, 100)]), 3),
+        ]);
+        let err = drain(&mut pager, 2).unwrap_err();
+        assert!(
+            err.to_string().contains("pages that two cells share"),
+            "{err}"
+        );
     }
 
     fn overflow_page(next: u32, fill: u8) -> Vec<u8> {

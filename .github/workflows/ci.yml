@@ -82,7 +82,7 @@ jobs:
   # nightly toolchain: the date is pinned. A fault fails the job, and the
   # input that gave it is in the artifact.
   fuzz:
-    name: "fuzz: parse"
+    name: fuzz
     needs: [lint]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -98,6 +98,7 @@ jobs:
           workspaces: fuzz
       - run: cargo install --locked cargo-fuzz --version 0.13.2
       - run: cargo +nightly-2026-07-25 fuzz run parse -- -max_total_time=60 -timeout=10 -rss_limit_mb=2048 -max_len=16384 -dict=fuzz/dict/sql.dict
+      - run: cargo +nightly-2026-07-25 fuzz run open -- -max_total_time=60 -timeout=10 -rss_limit_mb=2048 -max_len=65536
       - name: Keep the input of a fault
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -30,7 +30,9 @@ pub use index_insert::insert_index_key;
 #[cfg(test)]
 pub use index_page::index_local_payload_size;
 pub use index_page::IndexPage;
-pub use insert::{insert_row, max_rowid};
+#[cfg(test)]
+pub use insert::insert_row;
+pub use insert::{insert_new_row, max_rowid, next_rowid};
 #[cfg(test)]
 pub use page::LeafCell;
 pub use page::TablePage;

@@ -330,6 +330,45 @@ fn a_full_trunk_page_gets_a_new_trunk_page() {
 }
 
 #[test]
+fn a_cut_file_gets_no_change() {
+    // Fault of the fuzz target `open`: a header of 1.9 million pages in a
+    // file of 6 KB made the commit write a file of 1.9 GB.
+    let mut bytes = image(&header(512, 3), 3);
+    bytes.truncate(512 * 2);
+    let mut pager = self::pager(bytes).unwrap();
+    // A read is fine; a change is not.
+    assert!(pager.read_page(2).is_ok());
+    let err = pager.begin().unwrap_err();
+    assert!(matches!(err, Error::Corrupt(_)), "{err}");
+    let mut huge = image(&header(512, 2), 2);
+    huge[28..32].copy_from_slice(&1_900_000u32.to_be_bytes());
+    let storage = MemStorage::new(huge);
+    let mut pager = Pager::from_storage(Box::new(storage.clone())).unwrap();
+    let err = pager.allocate_page().unwrap_err();
+    assert!(matches!(err, Error::Corrupt(_)), "{err}");
+    assert_eq!(storage.bytes().len(), 1024);
+}
+
+#[test]
+fn a_free_page_count_over_the_file_size_is_corrupt() {
+    // Fault of the fuzz target `open`: a count of u32::MAX in the header
+    // made `free_page` overflow the count.
+    for count in [u32::MAX, 3, 2] {
+        let (mut pager, _) = open(3);
+        pager.begin().unwrap();
+        pager.header.freelist_pages = count;
+        let err = pager.free_page(3).unwrap_err();
+        assert!(matches!(err, Error::Corrupt(_)), "{count}: {err}");
+    }
+    // The count that a file can have is not refused: page 2 is free, page 3
+    // is the page to free.
+    let (mut pager, _) = open(3);
+    pager.free_page(2).unwrap();
+    pager.free_page(3).unwrap();
+    assert_eq!(pager.header().freelist_pages, 2);
+}
+
+#[test]
 fn a_damaged_list_of_free_pages_is_corrupt() {
     for (count, leaf) in [(200u32, 3u32), (1, 9), (1, 1)] {
         let (mut pager, _) = open(3);

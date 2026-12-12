@@ -13,7 +13,7 @@ use super::select::{run_select, QueryResult};
 use super::table::Table;
 use super::trigger::{check_triggers, fire_triggers, row_triggers, Change, RowTrigger};
 use super::upsert::{choose, upsert_clauses, Action, UpsertClause, UpsertKey};
-use crate::btree::{delete_row, insert_row, max_rowid, TableCursor};
+use crate::btree::{delete_row, insert_new_row, max_rowid, next_rowid, TableCursor};
 use crate::error::{Error, Result};
 use crate::format::{decode_record, encode_record};
 use crate::schema::{read_schema, ObjectKind};
@@ -570,8 +570,7 @@ fn place_row(
         return Ok(Written::Skipped);
     }
     // The rowid is free now, so the write cannot find it in the table.
-    let written = insert_row(pager, table.root_page, rowid, &encode_record(&record))?;
-    debug_assert!(written, "the conflicts above checked the rowid");
+    insert_new_row(pager, table.root_page, rowid, &encode_record(&record))?;
     if !table.indexes.is_empty() {
         insert_keys(pager, table, &row, rowid)?;
     }
@@ -759,7 +758,7 @@ pub(crate) fn rename_sequence(pager: &mut Pager, old: &str, new: &str) -> Result
         if values[0] == key {
             let record = encode_record(&[Value::Text(new.to_string()), values[1].clone()]);
             delete_row(pager, root, rowid)?;
-            insert_row(pager, root, rowid, &record)?;
+            insert_new_row(pager, root, rowid, &record)?;
         }
     }
     Ok(())
@@ -778,11 +777,11 @@ fn write_sequence(pager: &mut Pager, name: &str, seq: Value) -> Result<()> {
     match rows.iter().find(|(_, values)| values[0] == key) {
         Some((rowid, _)) => {
             delete_row(pager, root, *rowid)?;
-            insert_row(pager, root, *rowid, &record)?;
+            insert_new_row(pager, root, *rowid, &record)?;
         }
         None => {
-            let rowid = max_rowid(pager, root)?.map_or(1, |max| max + 1);
-            insert_row(pager, root, rowid, &record)?;
+            let rowid = next_rowid(pager, root)?;
+            insert_new_row(pager, root, rowid, &record)?;
         }
     }
     Ok(())

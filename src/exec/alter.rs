@@ -4,7 +4,7 @@
 //! the schema row of the table gets its text. The old rows are not rewritten.
 
 use super::table::Table;
-use crate::btree::{delete_row, insert_row, TableCursor};
+use crate::btree::{delete_row, insert_new_row, TableCursor};
 use crate::error::{Error, Result};
 use crate::format::encode_record;
 use crate::schema::{read_schema, ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
@@ -77,7 +77,7 @@ fn rename(pager: &mut Pager, old_name: &str, new_name: &str) -> Result<()> {
     for row in &changed {
         let values = encode_record(&schema_values(row));
         delete_row(pager, SCHEMA_ROOT_PAGE, row.rowid)?;
-        insert_row(pager, SCHEMA_ROOT_PAGE, row.rowid, &values)?;
+        insert_new_row(pager, SCHEMA_ROOT_PAGE, row.rowid, &values)?;
     }
     super::insert::rename_sequence(pager, &table.name, new_name)?;
     pager.change_schema_cookie()
@@ -152,7 +152,7 @@ fn add_column(pager: &mut Pager, table_name: &str, add: &AddColumn) -> Result<()
     row.sql = Some(format!("{}, {}{}", &sql[..close], add.text, &sql[close..]));
     let values = encode_record(&schema_values(&row));
     delete_row(pager, SCHEMA_ROOT_PAGE, row.rowid)?;
-    insert_row(pager, SCHEMA_ROOT_PAGE, row.rowid, &values)?;
+    insert_new_row(pager, SCHEMA_ROOT_PAGE, row.rowid, &values)?;
     pager.change_schema_cookie()
 }
 

@@ -3,7 +3,7 @@
 
 use super::select::{numbered, run_select_typed, Rows};
 use super::with::Context;
-use crate::btree::{delete_row, insert_row, max_rowid};
+use crate::btree::{delete_row, insert_new_row, next_rowid};
 use crate::error::{Error, Result};
 use crate::format::encode_record;
 use crate::schema::{read_schema, ObjectKind, SchemaEntry, SCHEMA_ROOT_PAGE};
@@ -45,8 +45,8 @@ pub(crate) fn run_create_view(pager: &mut Pager, create: &CreateView) -> Result<
         Value::Integer(0),
         text(&create.sql),
     ];
-    let rowid = max_rowid(pager, SCHEMA_ROOT_PAGE)?.map_or(1, |max| max + 1);
-    insert_row(pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row))?;
+    let rowid = next_rowid(pager, SCHEMA_ROOT_PAGE)?;
+    insert_new_row(pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row))?;
     pager.change_schema_cookie()
 }
 

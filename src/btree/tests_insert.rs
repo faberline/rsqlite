@@ -1,4 +1,4 @@
-use super::insert::{insert_row, max_rowid};
+use super::insert::{insert_new_row, insert_row, max_rowid, next_rowid};
 use super::page::{InteriorCell, TablePage};
 use super::TableCursor;
 use crate::error::Error;
@@ -112,4 +112,28 @@ fn a_cycle_of_pages_is_corrupt() {
         let result = insert_row(&mut pager, 2, rowid, &[1]);
         assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
     }
+}
+
+#[test]
+fn a_new_row_with_a_rowid_that_the_table_has_is_corrupt() {
+    // Fault of the fuzz target `open`: a caller that found no row of a rowid
+    // in a damaged table could not insert it, and the insert hit an
+    // assertion (a panic) or dropped the row without a word.
+    let mut pager = pager(vec![TablePage::Leaf(Vec::new())]);
+    insert_new_row(&mut pager, 2, 7, &[7; 3]).unwrap();
+    let err = insert_new_row(&mut pager, 2, 7, &[7; 3]).unwrap_err();
+    assert!(matches!(err, Error::Corrupt(_)), "{err}");
+    assert_eq!(rows(&mut pager, 2), vec![(7, 3)]);
+}
+
+#[test]
+fn the_next_rowid_after_the_largest_integer_is_corrupt() {
+    // A damaged schema table can have this rowid: one more is an overflow.
+    let mut pager = pager(vec![TablePage::Leaf(Vec::new())]);
+    assert_eq!(next_rowid(&mut pager, 2).unwrap(), 1);
+    insert_new_row(&mut pager, 2, 7, &[7; 3]).unwrap();
+    assert_eq!(next_rowid(&mut pager, 2).unwrap(), 8);
+    insert_new_row(&mut pager, 2, i64::MAX, &[7; 3]).unwrap();
+    let err = next_rowid(&mut pager, 2).unwrap_err();
+    assert!(matches!(err, Error::Corrupt(_)), "{err}");
 }

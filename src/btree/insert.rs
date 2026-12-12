@@ -29,6 +29,18 @@ pub fn max_rowid(pager: &mut Pager, root: u32) -> Result<Option<i64>> {
     Err(too_deep(root))
 }
 
+/// The rowid for a new row of a table that rsqlite keeps for itself (the
+/// schema, `sqlite_sequence`): one more than the largest one. Only a damaged
+/// table has the largest integer there.
+pub fn next_rowid(pager: &mut Pager, root: u32) -> Result<i64> {
+    let largest = max_rowid(pager, root)?.unwrap_or(0);
+    largest.checked_add(1).ok_or_else(|| {
+        Error::Corrupt(format!(
+            "the table with root page {root} has the largest rowid"
+        ))
+    })
+}
+
 /// Write the part of a payload that is not in the leaf to new overflow
 /// pages. Returns the first page, or 0 when `rest` is empty.
 pub(super) fn write_overflow(pager: &mut Pager, rest: &[u8]) -> Result<u32> {
@@ -195,6 +207,18 @@ fn insert_at(
             }
         }
     }
+}
+
+/// Add a row that the table has no row for: the caller found no row with
+/// `rowid`. A damaged table can have a row that a search did not find (its
+/// rowids are not in order), and this is `Error::Corrupt`.
+pub fn insert_new_row(pager: &mut Pager, root: u32, rowid: i64, payload: &[u8]) -> Result<()> {
+    if insert_row(pager, root, rowid, payload)? {
+        return Ok(());
+    }
+    Err(Error::Corrupt(format!(
+        "the table with root page {root} has the row {rowid}, but a search did not find it"
+    )))
 }
 
 /// Add a row to the table with the root page `root`. `payload` is the record

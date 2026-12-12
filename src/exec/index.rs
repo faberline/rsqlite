@@ -6,7 +6,8 @@ use std::cmp::Ordering;
 use super::compare::compare_values;
 use super::table::{is_temp_schema_name, Table};
 use crate::btree::{
-    delete_row, free_index_tree, insert_index_key, insert_row, max_rowid, IndexPage, TableCursor,
+    delete_row, free_index_tree, insert_index_key, insert_new_row, next_rowid, IndexPage,
+    TableCursor,
 };
 use crate::error::{Error, Result};
 use crate::format::{decode_record, encode_record};
@@ -97,8 +98,8 @@ pub(crate) fn run_create_index(pager: &mut Pager, create: &CreateIndex) -> Resul
         Value::Integer(i64::from(root)),
         text(&create.sql),
     ];
-    let rowid = max_rowid(pager, SCHEMA_ROOT_PAGE)?.map_or(1, |max| max + 1);
-    insert_row(pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row))?;
+    let rowid = next_rowid(pager, SCHEMA_ROOT_PAGE)?;
+    insert_new_row(pager, SCHEMA_ROOT_PAGE, rowid, &encode_record(&row))?;
     pager.change_schema_cookie()
 }
 

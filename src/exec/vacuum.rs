@@ -1,6 +1,8 @@
 //! VACUUM: write the database again without free pages.
 
-use crate::btree::{insert_index_key, insert_row, IndexCursor, IndexPage, TableCursor, TablePage};
+use crate::btree::{
+    insert_index_key, insert_new_row, IndexCursor, IndexPage, TableCursor, TablePage,
+};
 use crate::error::{Error, Result};
 use crate::format::encode_record;
 use crate::schema::{read_schema, ObjectKind, SCHEMA_ROOT_PAGE};
@@ -82,7 +84,7 @@ pub(crate) fn run_vacuum(pager: &mut Pager) -> Result<()> {
                 let empty = TablePage::Leaf(Vec::new()).encode(root, size, usable);
                 pager.write_page(root, empty.unwrap_or_default())?;
                 for (rowid, payload) in &data.rows {
-                    insert_row(pager, root, *rowid, payload)?;
+                    insert_new_row(pager, root, *rowid, payload)?;
                 }
                 root
             }
@@ -110,7 +112,7 @@ pub(crate) fn run_vacuum(pager: &mut Pager) -> Result<()> {
             Value::Integer(i64::from(root)),
             entry.sql.clone().map_or(Value::Null, Value::Text),
         ];
-        insert_row(pager, SCHEMA_ROOT_PAGE, entry.rowid, &encode_record(&row))?;
+        insert_new_row(pager, SCHEMA_ROOT_PAGE, entry.rowid, &encode_record(&row))?;
     }
     pager.change_schema_cookie()
 }

@@ -143,12 +143,12 @@ impl Header {
         if schema_format > 4 {
             return Err(Error::Unsupported(format!("schema format {schema_format}")));
         }
-        let text_encoding = match be32(bytes, 56) {
-            // 0 is in a file that has no schema yet.
+        // The reference program uses only the low two bits of the field, so
+        // each value has a meaning. 0 is in a file that has no schema yet.
+        let text_encoding = match be32(bytes, 56) & 3 {
             0 | 1 => TextEncoding::Utf8,
             2 => TextEncoding::Utf16Le,
-            3 => TextEncoding::Utf16Be,
-            other => return Err(Error::Corrupt(format!("invalid text encoding {other}"))),
+            _ => TextEncoding::Utf16Be,
         };
         Ok(Header {
             page_size,
@@ -388,8 +388,24 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_text_encoding_is_corrupt() {
-        let err = error_with(|b| b[59] = 4);
-        assert_eq!(err, Error::Corrupt("invalid text encoding 4".into()));
+    fn a_text_encoding_uses_its_low_two_bits() {
+        // Fault of the fuzz test `corrupt`: the reference program reads a
+        // file with the value 4 or 0x80000001 as UTF-8, and rsqlite
+        // refused it.
+        for (value, want) in [
+            (4u32, TextEncoding::Utf8),
+            (5, TextEncoding::Utf8),
+            (8, TextEncoding::Utf8),
+            (0x8000_0002, TextEncoding::Utf16Le),
+            (7, TextEncoding::Utf16Be),
+        ] {
+            let mut bytes = sample().to_bytes();
+            bytes[56..60].copy_from_slice(&value.to_be_bytes());
+            assert_eq!(
+                Header::parse(&bytes).unwrap().text_encoding,
+                want,
+                "{value}"
+            );
+        }
     }
 }
