@@ -570,7 +570,14 @@ These are the differences in the features that `rsqlite` has.
     on macOS) and a link to a file in a folder that does not exist are errors,
     and no file is made. The reference version allows a chain of 200 links.
   - A path with `..` after a folder that does not exist (`none/../real/a.db`)
-    is an error at the first write. The reference version opens it.
+    is a database that does not exist: a read sees an empty database, and the
+    first write is an error. The reference version opens `real/a.db`.
+  - A relative path is an error when the absolute path is longer than the
+    system allows, or when the process has no right to go through a folder
+    above the current folder. The reference version gives an error too.
+  - On a file system that ignores the case of names, the side files have the
+    name of the file on the disk, and not the name as the caller wrote it.
+    Both names lead to the same files.
   - A message about the database file names the path that the caller gave. A
     message about a side file names its real path.
   - A database file that another program moves or replaces while `rsqlite`

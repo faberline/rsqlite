@@ -77,8 +77,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   leave WAL mode with frames in the WAL".
   Known differences: the limit of links is the limit of the system (the
   reference program allows 200); the path `none/../real/a.db`, where `none`
-  does not exist, is an error at the first write (the reference program opens
-  it); two hard links of one database do not share a journal, as in the
+  does not exist, is an empty database for a read and an error at the first
+  write (the reference program opens `real/a.db`); a relative path is an error
+  when its absolute path is too long for the system or a folder above cannot
+  be passed (as in the reference program); two hard links of one database do not share a journal, as in the
   reference program.
 
 - A loss of power in a commit could lose the new journal file, while the
