@@ -8,13 +8,16 @@
 //! outer query has, is the value of that column in the current row of the
 //! outer query. The innermost query that has the name wins.
 
+use super::depth::subquery_height;
 use super::expr::{has_column, outer_column, Outer};
 use super::select::{alias_expr, run_select_typed, QueryResult};
 use super::table::Table;
 use super::trigger::take_raised;
 use super::with::Context;
 use crate::error::{Error, Result};
-use crate::sql::{Affinity, Expr, Query, ResultColumn, Select, SubqueryTest};
+use crate::sql::{
+    Affinity, AggregateFunc, CompareOp, Expr, PatternOp, Query, ResultColumn, Select, SubqueryTest,
+};
 use crate::storage::Pager;
 use crate::value::Value;
 use std::cell::Cell;
@@ -39,6 +42,7 @@ pub(super) fn resolve_subqueries(
         aliases: false,
         own: 0,
         outside: 0,
+        height: None,
     };
     let mut resolved = select.clone();
     for column in &mut resolved.columns {
@@ -82,6 +86,9 @@ struct Resolver<'a> {
     own: usize,
     /// How many names so far are columns of an outer query.
     outside: usize,
+    /// The height of the way to a subquery in the expressions of `select`,
+    /// when it is known.
+    height: Option<usize>,
 }
 
 impl Resolver<'_> {
@@ -105,7 +112,14 @@ impl Resolver<'_> {
             used: &used,
             parent: self.outer,
         };
-        let (result, types) = match run_select_typed(self.pager, inner, self.cx, Some(&frame)) {
+        let height = *self
+            .height
+            .get_or_insert_with(|| subquery_height(self.select));
+        let pager = &mut *self.pager;
+        let ran = self.cx.tall(height, |cx| {
+            cx.level(|cx| run_select_typed(pager, inner, cx, Some(&frame)))
+        });
+        let (result, types) = match ran {
             // A `RAISE` in the subquery: SQLite runs a subquery only when
             // its value is needed, so it runs again for each row that needs
             // it.
@@ -168,168 +182,249 @@ impl Resolver<'_> {
     }
 
     /// `expr` with each subquery and each name of an outer query resolved.
+    ///
+    /// A deep expression has one frame of this function for each level. So
+    /// each arm that has more than a call is a method of its own, and the
+    /// frame of this function stays small (see `depth`).
     fn expr(&mut self, expr: &Expr) -> Result<Expr> {
-        Ok(match expr {
-            Expr::Subquery(inner) => {
-                let probe = self.probe(inner)?;
-                one_column(&probe.result)?;
-                self.scalar(inner, probe)
-            }
-            Expr::Exists(inner) => {
-                refuse_unread_raise(inner)?;
-                let inner = &exists_select(inner);
-                let probe = self.probe(inner)?;
-                match probe.correlated {
-                    true => Expr::Inner {
-                        test: SubqueryTest::Exists,
-                        affinity: None,
-                        select: inner.clone(),
-                    },
-                    false => {
-                        let found = !probe.result.rows.is_empty();
-                        let found = Expr::Literal(Value::Integer(i64::from(found)));
-                        Expr::Plus(Box::new(found))
-                    }
-                }
-            }
+        match expr {
+            Expr::Subquery(inner) => self.subquery(inner),
+            Expr::Exists(inner) => self.exists(inner),
             Expr::InSelect {
                 negated,
                 value,
                 select,
-            } => {
-                let probe = self.probe(select)?;
-                one_column(&probe.result)?;
-                let first = |row: Vec<Value>| row.into_iter().next().unwrap_or(Value::Null);
-                let list =
-                    (!probe.correlated).then(|| probe.result.rows.into_iter().map(first).collect());
-                Expr::Inner {
-                    test: SubqueryTest::In {
-                        negated: *negated,
-                        value: self.boxed(value)?,
-                        list,
-                    },
-                    affinity: probe.affinity,
-                    select: select.clone(),
-                }
-            }
-            Expr::Column { table, name } => self.column(expr, table, name)?,
-            Expr::Literal(_) | Expr::Outer { .. } | Expr::Inner { .. } => expr.clone(),
-            Expr::Compare(op, left, right) => {
-                Expr::Compare(*op, self.operand(left)?, self.operand(right)?)
-            }
-            Expr::Not(inner) => Expr::Not(self.boxed(inner)?),
-            Expr::And(left, right) => Expr::And(self.boxed(left)?, self.boxed(right)?),
-            Expr::Or(left, right) => Expr::Or(self.boxed(left)?, self.boxed(right)?),
+            } => self.in_select(*negated, value, select),
+            Expr::Column { table, name } => self.column(expr, table, name),
+            Expr::Literal(_) | Expr::Outer { .. } | Expr::Inner { .. } => Ok(expr.clone()),
+            Expr::Compare(op, left, right) => self.compare(*op, left, right),
+            Expr::Not(inner) => self.unary(inner, Expr::Not),
+            Expr::And(left, right) => self.pair(left, right, Expr::And),
+            Expr::Or(left, right) => self.pair(left, right, Expr::Or),
             Expr::Binary(op, left, right) => {
-                Expr::Binary(*op, self.boxed(left)?, self.boxed(right)?)
+                let op = *op;
+                self.pair(left, right, move |left, right| {
+                    Expr::Binary(op, left, right)
+                })
             }
-            Expr::Negate(inner) => Expr::Negate(self.boxed(inner)?),
-            Expr::BitNot(inner) => Expr::BitNot(self.boxed(inner)?),
-            Expr::Plus(inner) => Expr::Plus(self.boxed(inner)?),
-            Expr::Cast { value, affinity } => Expr::Cast {
-                value: self.boxed(value)?,
-                affinity: *affinity,
-            },
+            Expr::Negate(inner) => self.unary(inner, Expr::Negate),
+            Expr::BitNot(inner) => self.unary(inner, Expr::BitNot),
+            Expr::Plus(inner) => self.unary(inner, Expr::Plus),
+            Expr::Cast { value, affinity } => {
+                let affinity = *affinity;
+                self.unary(value, move |value| Expr::Cast { value, affinity })
+            }
             Expr::Pattern {
                 op,
                 negated,
                 value,
                 pattern,
                 escape,
-            } => Expr::Pattern {
-                op: *op,
-                negated: *negated,
-                value: self.boxed(value)?,
-                pattern: self.boxed(pattern)?,
-                escape: self.optional(escape)?,
-            },
+            } => self.pattern(*op, *negated, value, pattern, escape),
             Expr::Aggregate {
                 func,
                 arg,
                 distinct,
                 separator,
-            } => {
-                let (own, outside) = (self.own, self.outside);
-                let arg = self.optional(arg)?;
-                let separator = self.optional(separator)?;
-                // An aggregate whose arguments name only columns of an outer
-                // query is an aggregate of that query, as in SQLite.
-                if self.outside > outside && self.own == own {
-                    let what = "an aggregate of an outer query in a subquery";
-                    return Err(Error::Unsupported(what.to_string()));
-                }
-                Expr::Aggregate {
-                    func: *func,
-                    arg,
-                    distinct: *distinct,
-                    separator,
-                }
-            }
+            } => self.aggregate(*func, arg, *distinct, separator),
             Expr::Between {
                 negated,
                 value,
                 low,
                 high,
-            } => Expr::Between {
-                negated: *negated,
-                value: self.operand(value)?,
-                low: self.operand(low)?,
-                high: self.operand(high)?,
-            },
+            } => self.between(*negated, value, low, high),
             Expr::IsTruth {
                 negated,
                 value,
                 truth,
-            } => Expr::IsTruth {
-                negated: *negated,
-                value: self.boxed(value)?,
-                truth: *truth,
-            },
+            } => {
+                let (negated, truth) = (*negated, *truth);
+                self.unary(value, move |value| Expr::IsTruth {
+                    negated,
+                    value,
+                    truth,
+                })
+            }
             Expr::InList {
                 negated,
                 value,
                 list,
-            } => {
-                let mut items = Vec::with_capacity(list.len());
-                for item in list {
-                    items.push(self.expr(item)?);
-                }
-                Expr::InList {
-                    negated: *negated,
-                    value: self.boxed(value)?,
-                    list: items,
-                }
-            }
+            } => self.in_list(*negated, value, list),
             Expr::Case {
                 base,
                 branches,
                 otherwise,
-            } => {
-                let base = self.optional(base)?;
-                let mut resolved = Vec::with_capacity(branches.len());
-                for (when, then) in branches {
-                    resolved.push((self.expr(when)?, self.expr(then)?));
-                }
-                Expr::Case {
-                    base,
-                    branches: resolved,
-                    otherwise: self.optional(otherwise)?,
-                }
+            } => self.case(base, branches, otherwise),
+            Expr::Raise { action, message } => {
+                let message = self.optional(message)?;
+                Ok(Expr::Raise {
+                    action: *action,
+                    message,
+                })
             }
-            Expr::Raise { action, message } => Expr::Raise {
-                action: *action,
-                message: self.optional(message)?,
+            Expr::Function { name, args } => self.function(name, args),
+        }
+    }
+
+    #[inline(never)]
+    fn unary(&mut self, inner: &Expr, make: impl FnOnce(Box<Expr>) -> Expr) -> Result<Expr> {
+        Ok(make(self.boxed(inner)?))
+    }
+
+    #[inline(never)]
+    fn pair(
+        &mut self,
+        left: &Expr,
+        right: &Expr,
+        make: impl FnOnce(Box<Expr>, Box<Expr>) -> Expr,
+    ) -> Result<Expr> {
+        let left = self.boxed(left)?;
+        let right = self.boxed(right)?;
+        Ok(make(left, right))
+    }
+
+    #[inline(never)]
+    fn compare(&mut self, op: CompareOp, left: &Expr, right: &Expr) -> Result<Expr> {
+        Ok(Expr::Compare(op, self.operand(left)?, self.operand(right)?))
+    }
+
+    #[inline(never)]
+    fn subquery(&mut self, inner: &Select) -> Result<Expr> {
+        let probe = self.probe(inner)?;
+        one_column(&probe.result)?;
+        Ok(self.scalar(inner, probe))
+    }
+
+    #[inline(never)]
+    fn exists(&mut self, inner: &Select) -> Result<Expr> {
+        refuse_unread_raise(inner)?;
+        let inner = &exists_select(inner);
+        let probe = self.probe(inner)?;
+        Ok(match probe.correlated {
+            true => Expr::Inner {
+                test: SubqueryTest::Exists,
+                affinity: None,
+                select: inner.clone(),
             },
-            Expr::Function { name, args } => {
-                let mut resolved = Vec::with_capacity(args.len());
-                for arg in args {
-                    resolved.push(self.expr(arg)?);
-                }
-                Expr::Function {
-                    name: name.clone(),
-                    args: resolved,
-                }
+            false => {
+                let found = !probe.result.rows.is_empty();
+                let found = Expr::Literal(Value::Integer(i64::from(found)));
+                Expr::Plus(Box::new(found))
             }
+        })
+    }
+
+    #[inline(never)]
+    fn in_select(&mut self, negated: bool, value: &Expr, select: &Select) -> Result<Expr> {
+        let probe = self.probe(select)?;
+        one_column(&probe.result)?;
+        let first = |row: Vec<Value>| row.into_iter().next().unwrap_or(Value::Null);
+        let list = (!probe.correlated).then(|| probe.result.rows.into_iter().map(first).collect());
+        Ok(Expr::Inner {
+            test: SubqueryTest::In {
+                negated,
+                value: self.boxed(value)?,
+                list,
+            },
+            affinity: probe.affinity,
+            select: Box::new(select.clone()),
+        })
+    }
+
+    #[inline(never)]
+    fn pattern(
+        &mut self,
+        op: PatternOp,
+        negated: bool,
+        value: &Expr,
+        pattern: &Expr,
+        escape: &Option<Box<Expr>>,
+    ) -> Result<Expr> {
+        Ok(Expr::Pattern {
+            op,
+            negated,
+            value: self.boxed(value)?,
+            pattern: self.boxed(pattern)?,
+            escape: self.optional(escape)?,
+        })
+    }
+
+    #[inline(never)]
+    fn aggregate(
+        &mut self,
+        func: AggregateFunc,
+        arg: &Option<Box<Expr>>,
+        distinct: bool,
+        separator: &Option<Box<Expr>>,
+    ) -> Result<Expr> {
+        let (own, outside) = (self.own, self.outside);
+        let arg = self.optional(arg)?;
+        let separator = self.optional(separator)?;
+        // An aggregate whose arguments name only columns of an outer
+        // query is an aggregate of that query, as in SQLite.
+        if self.outside > outside && self.own == own {
+            let what = "an aggregate of an outer query in a subquery";
+            return Err(Error::Unsupported(what.to_string()));
+        }
+        Ok(Expr::Aggregate {
+            func,
+            arg,
+            distinct,
+            separator,
+        })
+    }
+
+    #[inline(never)]
+    fn between(&mut self, negated: bool, value: &Expr, low: &Expr, high: &Expr) -> Result<Expr> {
+        Ok(Expr::Between {
+            negated,
+            value: self.operand(value)?,
+            low: self.operand(low)?,
+            high: self.operand(high)?,
+        })
+    }
+
+    #[inline(never)]
+    fn in_list(&mut self, negated: bool, value: &Expr, list: &[Expr]) -> Result<Expr> {
+        let mut items = Vec::with_capacity(list.len());
+        for item in list {
+            items.push(self.expr(item)?);
+        }
+        Ok(Expr::InList {
+            negated,
+            value: self.boxed(value)?,
+            list: items,
+        })
+    }
+
+    #[inline(never)]
+    fn case(
+        &mut self,
+        base: &Option<Box<Expr>>,
+        branches: &[(Expr, Expr)],
+        otherwise: &Option<Box<Expr>>,
+    ) -> Result<Expr> {
+        let base = self.optional(base)?;
+        let mut resolved = Vec::with_capacity(branches.len());
+        for (when, then) in branches {
+            resolved.push((self.expr(when)?, self.expr(then)?));
+        }
+        Ok(Expr::Case {
+            base,
+            branches: resolved,
+            otherwise: self.optional(otherwise)?,
+        })
+    }
+
+    #[inline(never)]
+    fn function(&mut self, name: &str, args: &[Expr]) -> Result<Expr> {
+        let mut resolved = Vec::with_capacity(args.len());
+        for arg in args {
+            resolved.push(self.expr(arg)?);
+        }
+        Ok(Expr::Function {
+            name: name.to_string(),
+            args: resolved,
         })
     }
 

@@ -390,6 +390,10 @@ pub struct CommonTable {
     /// then the columns have the names of the result columns of `query`.
     pub columns: Vec<String>,
     pub query: Query,
+    /// True when the parser made the table, to put a compound in a place for
+    /// one `SELECT`. The name does not show this: SQL text can write the same
+    /// name in quotes.
+    pub wrapper: bool,
 }
 
 /// A query that can be a compound: the body of a common table expression.

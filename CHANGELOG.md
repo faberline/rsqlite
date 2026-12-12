@@ -45,6 +45,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A long chain of views, common table expressions or triggers stopped the
+  program with a stack overflow (a chain of 1702 views, 2094 common table
+  expressions, 878 views in subqueries or 3616 triggers). The executor now
+  counts the levels. More than 100 levels (views, common tables that a query
+  reads, subqueries in `FROM` and subqueries in expressions, one inside the
+  other; the outer statement and the parts of a compound are no levels) give
+  the error "VIEWs and/or subqueries nested too deep". The heights of the
+  expressions on the way down add up to 500 at most ("Expression tree is
+  too large (maximum depth 500)"), and more than 100 triggers one inside the
+  other give "triggers nested too deep". The reference program gives the same
+  errors at 999 levels, at the height 1000 and at 1000 triggers. A statement
+  over a limit changes no data. A view that reads a common table of its own
+  `WITH`, or a subquery in `FROM`, is two levels, so such a chain stops at 50
+  views. The functions that bind, evaluate and resolve an expression, and the
+  run of a query, have a smaller stack frame: a chain of the height 499
+  needs a stack of 341 KiB at most in a release build (948 KiB before for a
+  chain of `+`) and 1.5 MiB in a debug build (5.9 MiB before).
+- A join of many sources (a thousand or more, comma, `JOIN`, `LEFT JOIN`,
+  `RIGHT JOIN` or `FULL JOIN`) used one stack frame for each source and
+  stopped the program with a stack overflow at about 5000 sources. The join
+  is now a loop. The rows, their order and the errors are the same.
 - A journal with a header that is shorter than its sector, and that says
   that the database had no page, cut the database file to no bytes. Such a
   journal is not a whole journal, so now it changes nothing and is removed

@@ -183,6 +183,7 @@ impl Parser<'_> {
                 name,
                 columns,
                 query,
+                wrapper: false,
             });
             if !self.symbol(",") {
                 return Ok(Rc::new(With { recursive, tables }));
@@ -773,6 +774,7 @@ fn wrap(query: Query) -> Select {
         name: SUBQUERY_NAME.to_string(),
         columns: Vec::new(),
         query: compound,
+        wrapper: true,
     };
     Select {
         with: Some(Rc::new(With {

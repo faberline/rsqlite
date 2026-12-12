@@ -9,6 +9,7 @@ mod compare;
 mod compound;
 mod condition;
 mod create;
+mod depth;
 mod drop;
 mod expr;
 pub(crate) mod function;

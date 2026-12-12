@@ -1,5 +1,11 @@
 //! The bytes of a database file go to the reader: the schema, each table,
 //! some keys of each index and, when the schema has no trigger and no view, the writer.
+//! The target does not read a view and does not change a file that has a view
+//! or a trigger: the SQL of such a file can run without end. A view that
+//! reads the view before it many times takes a time that is a power of the
+//! length of the chain. The stack is safe now, because the executor limits
+//! the levels of views and triggers, so such a file gives an error or a long
+//! run, and not a stack overflow.
 //! A statement gives rows or an error, and both are a correct result. A
 //! panic, a stack overflow, a run over the memory limit and a run without
 //! end are faults.

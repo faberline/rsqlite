@@ -15,8 +15,8 @@ use super::with::{common_table, ColumnType, Context};
 use crate::btree::TableCursor;
 use crate::error::{Error, Result};
 use crate::format::decode_record;
-use crate::schema::{read_schema, ObjectKind};
-use crate::sql::{AggregateFunc, Expr, JoinKind, OrderTerm, ResultColumn, Select};
+use crate::schema::{read_schema, ObjectKind, SchemaEntry};
+use crate::sql::{AggregateFunc, Expr, JoinKind, OrderTerm, ResultColumn, Select, TableRef};
 use crate::storage::Pager;
 use crate::value::Value;
 use std::cell::{Cell, RefCell};
@@ -452,31 +452,102 @@ impl Combined<'_> {
         }
     }
 
-    /// Call `keep` with each combination of the sources from `index` on. A
-    /// left join with no match gives one row, with NULLs for its source.
-    fn combine(&mut self, index: usize, keep: &mut dyn FnMut(&Row) -> Result<()>) -> Result<()> {
-        let sources = self.sources;
-        let Some(rows) = sources.get(index) else {
-            return keep(&self.row());
-        };
+    /// Call `keep` for each row of the last source `index`, with the rows
+    /// that the sources before it have now.
+    fn last_source(
+        &mut self,
+        index: usize,
+        keep: &mut dyn FnMut(&Row) -> Result<()>,
+    ) -> Result<()> {
+        let rows = &self.sources[index];
         let link = &self.links[index];
+        let columns = self.columns[index].clone();
         let mut matched = false;
-        for (position, row) in rows.iter().enumerate() {
-            self.put(index, Some(row));
-            if self.matches(index)? {
+        for (position, (rowid, values)) in rows.iter().enumerate() {
+            // The same as `put`, with what does not change kept outside.
+            self.rowids[index] = Some(*rowid);
+            self.values[columns.clone()].clone_from_slice(values);
+            let keeps = match &link.on {
+                None => true,
+                Some(on) => holds(on, &self.row())?,
+            };
+            if keeps {
                 matched = true;
                 if link.keep_right {
                     self.matched[index][position] = true;
                 }
-                self.combine(index + 1, keep)?;
+                keep(&self.row())?;
             }
         }
         if !matched && link.keep_left {
             self.put(index, None);
-            self.combine(index + 1, keep)?;
+            keep(&self.row())?;
         }
-        self.put(index, None);
         Ok(())
+    }
+
+    /// Call `keep` with each combination of the sources from `start` on. A
+    /// left join with no match gives one row, with NULLs for its source.
+    ///
+    /// This is a loop and not a recursion, so a join of many sources uses no
+    /// stack. For each source it keeps the position of the next row and
+    /// whether a row matched, in the place of a frame.
+    fn combine(&mut self, start: usize, keep: &mut dyn FnMut(&Row) -> Result<()>) -> Result<()> {
+        let sources = self.sources;
+        let count = sources.len();
+        if start >= count {
+            return keep(&self.row());
+        }
+        let mut positions = vec![0usize; count - start];
+        let mut matched = vec![false; count - start];
+        let mut index = start;
+        loop {
+            if index + 1 == count {
+                // The last source: all its rows in one loop.
+                self.last_source(index, keep)?;
+                self.put(index, None);
+                if index == start {
+                    return Ok(());
+                }
+                index -= 1;
+                continue;
+            }
+            let slot = index - start;
+            let rows = &sources[index];
+            let link = &self.links[index];
+            let mut found = false;
+            while positions[slot] < rows.len() {
+                let position = positions[slot];
+                positions[slot] += 1;
+                self.put(index, Some(&rows[position]));
+                if self.matches(index)? {
+                    matched[slot] = true;
+                    if link.keep_right {
+                        self.matched[index][position] = true;
+                    }
+                    found = true;
+                    break;
+                }
+            }
+            if !found && !matched[slot] && link.keep_left {
+                // The source has no match: one row with NULLs. Marking it
+                // as matched makes this happen one time.
+                matched[slot] = true;
+                self.put(index, None);
+                found = true;
+            }
+            if !found {
+                self.put(index, None);
+                if index == start {
+                    return Ok(());
+                }
+                index -= 1;
+            } else {
+                index += 1;
+                positions[slot + 1] = 0;
+                matched[slot + 1] = false;
+            }
+        }
     }
 }
 
@@ -771,6 +842,10 @@ pub(super) fn numbered(rows: Vec<Vec<Value>>) -> Rows {
 }
 
 /// [`run_select_typed`] with the common tables of `select` in scope.
+///
+/// A chain of views has one frame of each function on the way down for each
+/// level. So the part that runs a query is a function of its own, and the
+/// frames of the functions on the way down stay small (see `depth`).
 fn select_body(
     pager: &mut Pager,
     select: &Select,
@@ -779,6 +854,29 @@ fn select_body(
 ) -> Result<(QueryResult, Vec<ColumnType>)> {
     // Only this select is a recursive select, not the queries in it.
     let recursive = std::mem::take(&mut cx.recursive_select);
+    let (tables, view_sources) = open_sources(pager, select, cx, outer)?;
+    // The subqueries run first, so the rest sees each one as its value.
+    let resolved = super::subquery::resolve_subqueries(pager, select, &tables, outer, cx)?;
+    run_resolved(
+        pager,
+        &resolved,
+        &tables,
+        view_sources,
+        recursive,
+        cx,
+        outer,
+    )
+}
+
+/// The tables of the `FROM` of `select`, and for each the rows of a view, a
+/// common table or a subquery, which a table reads from its pages.
+#[inline(never)]
+fn open_sources(
+    pager: &mut Pager,
+    select: &Select,
+    cx: &mut Context,
+    outer: Option<&Outer>,
+) -> Result<(Vec<Table>, Vec<Option<Rows>>)> {
     let mut tables = Vec::new();
     // For each source: the rows of a view, which a table reads from its pages.
     let mut view_sources: Vec<Option<Rows>> = Vec::new();
@@ -786,30 +884,7 @@ fn select_body(
         let schema = read_schema(pager)?;
         let refs = std::iter::once(&from.first).chain(from.joins.iter().map(|join| &join.table));
         for table_ref in refs {
-            let view = schema.iter().find(|entry| {
-                entry.kind == ObjectKind::View && entry.name.eq_ignore_ascii_case(&table_ref.name)
-            });
-            let derived = match &table_ref.subquery {
-                // A subquery in `FROM` runs first. Its rows are an in-memory
-                // table. It sees the queries outside this one, but not the
-                // other sources of this `FROM`.
-                Some(inner) => {
-                    let (result, types) = run_select_typed(pager, inner, cx, outer)?;
-                    let affinities: Vec<_> = types.iter().map(|column| column.affinity).collect();
-                    let table = Table::view(&table_ref.name, &result.columns, &affinities);
-                    Some((table, numbered(result.rows)))
-                }
-                // A common table hides a table or a view with its name.
-                None => common_table(pager, cx, table_ref, outer)?,
-            };
-            let (mut table, rows) = match (derived, view) {
-                (Some((table, rows)), _) => (table, Some(rows)),
-                (None, Some(entry)) => {
-                    let (names, affinities, rows) = view_rows(pager, entry, cx)?;
-                    (Table::view(&entry.name, &names, &affinities), Some(rows))
-                }
-                (None, None) => (Table::find(&schema, &table_ref.name)?, None),
-            };
+            let (mut table, rows) = open_source(pager, &schema, table_ref, cx, outer)?;
             // The other name of the table is the qualifier of its columns.
             if let Some(alias) = &table_ref.alias {
                 table.name = alias.clone();
@@ -818,10 +893,78 @@ fn select_body(
             view_sources.push(rows);
         }
     }
-    let tables = tables.as_slice();
-    // The subqueries run first, so the rest sees each one as its value.
-    let resolved = super::subquery::resolve_subqueries(pager, select, tables, outer, cx)?;
-    let select = &resolved;
+    Ok((tables, view_sources))
+}
+
+/// The table of one source of a `FROM`, and the rows of it when it is a
+/// view, a common table or a subquery. A function of its own for each kind
+/// of source keeps the frames on the way down small.
+#[inline(never)]
+fn open_source(
+    pager: &mut Pager,
+    schema: &[SchemaEntry],
+    table_ref: &TableRef,
+    cx: &mut Context,
+    outer: Option<&Outer>,
+) -> Result<(Table, Option<Rows>)> {
+    let derived = match &table_ref.subquery {
+        // A subquery in `FROM` runs first. Its rows are an in-memory
+        // table. It sees the queries outside this one, but not the
+        // other sources of this `FROM`.
+        Some(inner) => Some(subquery_source(pager, table_ref, inner, cx, outer)?),
+        // A common table hides a table or a view with its name.
+        None => common_table(pager, cx, table_ref, outer)?,
+    };
+    if let Some((table, rows)) = derived {
+        return Ok((table, Some(rows)));
+    }
+    let view = schema.iter().find(|entry| {
+        entry.kind == ObjectKind::View && entry.name.eq_ignore_ascii_case(&table_ref.name)
+    });
+    match view {
+        Some(entry) => view_source(pager, entry, cx),
+        None => Ok((Table::find(schema, &table_ref.name)?, None)),
+    }
+}
+
+/// The table of a subquery in `FROM`, and its rows.
+#[inline(never)]
+fn subquery_source(
+    pager: &mut Pager,
+    table_ref: &TableRef,
+    inner: &Select,
+    cx: &mut Context,
+    outer: Option<&Outer>,
+) -> Result<(Table, Rows)> {
+    let (result, types) = cx.level(|cx| run_select_typed(pager, inner, cx, outer))?;
+    let affinities: Vec<_> = types.iter().map(|column| column.affinity).collect();
+    let table = Table::view(&table_ref.name, &result.columns, &affinities);
+    Ok((table, numbered(result.rows)))
+}
+
+/// The table of a view, and its rows.
+#[inline(never)]
+fn view_source(
+    pager: &mut Pager,
+    entry: &SchemaEntry,
+    cx: &mut Context,
+) -> Result<(Table, Option<Rows>)> {
+    let (names, affinities, rows) = view_rows(pager, entry, cx)?;
+    Ok((Table::view(&entry.name, &names, &affinities), Some(rows)))
+}
+
+/// Run `select`, whose subqueries are resolved, on the tables `tables`
+/// and their `view_sources` (see `open_sources`).
+#[inline(never)]
+fn run_resolved(
+    pager: &mut Pager,
+    select: &Select,
+    tables: &[Table],
+    mut view_sources: Vec<Option<Rows>>,
+    recursive: bool,
+    cx: &mut Context,
+    outer: Option<&Outer>,
+) -> Result<(QueryResult, Vec<ColumnType>)> {
     let mut aggregates = Some(Vec::new());
     let (columns, mut exprs) = result_columns(select, tables, &mut aggregates)?;
     let types = exprs
@@ -972,7 +1115,10 @@ fn select_body(
             parent: outer,
         };
         let (pager, cx) = &mut *context.borrow_mut();
-        run_select_in(pager, inner, cx, Some(&frame))
+        // The sum of the heights is not charged here: the probe of each
+        // subquery ran it before, in the same state and with a larger or
+        // equal height, and it passed (see `Resolver::probe`).
+        cx.level(|cx| run_select_in(pager, inner, cx, Some(&frame)))
     };
     let inner: Option<RunInner> = Some(&run_inner);
     // Each kept row: its sort values, then its result values.

@@ -17,6 +17,7 @@ use crate::value::Value;
 
 use super::change::{run_delete_in, run_update_in};
 use super::compound::run_compound;
+use super::depth::{triggers_too_deep, MAX_TRIGGER_LEVELS};
 use super::insert::{fail, run_insert_in};
 use super::pseudo::{Pseudo, PseudoRow};
 use super::select::run_select;
@@ -183,6 +184,10 @@ fn run_trigger(
     conflict: Option<ConflictAction>,
     running: &[String],
 ) -> Result<()> {
+    // The check comes before the triggers of the body can run.
+    if running.len() >= MAX_TRIGGER_LEVELS {
+        return Err(triggers_too_deep());
+    }
     if let Some(when) = &trigger.when {
         // `SELECT 1 WHERE <when>` runs the condition, so it can have a
         // subquery, and its `AND` and `OR` stop as in SQLite.
