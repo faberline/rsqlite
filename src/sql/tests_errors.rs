@@ -381,3 +381,179 @@ fn vacuum_into_and_a_schema_name_are_unsupported() {
         Error::Unsupported("VACUUM with a schema name".into())
     );
 }
+
+/// `text` `count` times.
+fn times(text: &str, count: usize) -> String {
+    text.repeat(count)
+}
+
+/// Parse on a thread with a large stack: a debug build of the parser uses
+/// much stack for each level.
+fn on_a_large_stack(sql: String) -> crate::error::Result<usize> {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || parse(&sql).map(|statements| statements.len()))
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// A statement with `count` levels.
+type Shape = fn(usize) -> String;
+
+const RECURSION: &str = "Recursion limit";
+const TOO_LARGE: &str = "Expression tree is too large (maximum depth 500)";
+
+/// The first count of `shape` that the parser refuses, and its message.
+/// The counts below it parse.
+fn first_refused(shape: Shape, from: usize) -> (usize, String) {
+    let refused = |count| Some((count, on_a_large_stack(shape(count)).err()?));
+    let (count, error): (usize, Error) = (from..).find_map(refused).unwrap();
+    assert!(matches!(error, Error::Syntax(_)), "{count}: {error:?}");
+    (count, error.to_string())
+}
+
+#[test]
+fn nesting_has_a_limit() {
+    let shapes: [(Shape, usize); 7] = [
+        (
+            |n| format!("SELECT {}1{}", times("(", n), times(")", n)),
+            100,
+        ),
+        (
+            |n| format!("SELECT {}1{}", times("abs(", n), times(")", n)),
+            100,
+        ),
+        (
+            |n| format!("SELECT {}1{}", times("1+(", n), times(")", n)),
+            100,
+        ),
+        (
+            |n| format!("SELECT {}1{}", times("1 IN (", n), times(")", n)),
+            100,
+        ),
+        (
+            |n| format!("SELECT {}1{}", times("CAST(", n), times(" AS INT)", n)),
+            100,
+        ),
+        (
+            |n| {
+                format!(
+                    "SELECT {}1{}",
+                    times("CASE WHEN 1 THEN ", n),
+                    times(" END", n)
+                )
+            },
+            100,
+        ),
+        (
+            |n| format!("SELECT {}1{}", times("(SELECT ", n), times(")", n)),
+            50,
+        ),
+    ];
+    for (shape, limit) in shapes {
+        let refused = first_refused(shape, limit - 2);
+        assert_eq!(refused, (limit, RECURSION.to_string()), "{}", shape(1));
+    }
+    // A query in FROM is a level, and so is the statement.
+    let from = |n| {
+        format!(
+            "SELECT * FROM {}(SELECT 1){}",
+            times("(SELECT * FROM ", n),
+            times(")", n)
+        )
+    };
+    assert_eq!(first_refused(from, 96), (99, RECURSION.to_string()));
+    let with = |n| {
+        format!(
+            "{}SELECT 1{}",
+            times("WITH c AS (", n),
+            times(") SELECT 1", n)
+        )
+    };
+    assert_eq!(first_refused(with, 96), (100, RECURSION.to_string()));
+    // The limit is for the depth, not for the count.
+    let wide = format!("SELECT {}1", times("(1)+abs(1)+", 200));
+    assert_eq!(on_a_large_stack(wide).unwrap(), 1);
+    let after = format!("SELECT {}1{}; SELECT (1)", times("(", 99), times(")", 99));
+    assert_eq!(on_a_large_stack(after).unwrap(), 2);
+}
+
+#[test]
+fn the_height_of_an_expression_has_a_limit() {
+    let shapes: [Shape; 13] = [
+        |n| format!("SELECT {}1", times("NOT ", n)),
+        |n| format!("SELECT {}1", times("- ", n)),
+        |n| format!("SELECT {}1", times("+", n)),
+        |n| format!("SELECT {}1", times("~", n)),
+        |n| format!("SELECT 1{}", times(" OR 1", n)),
+        |n| format!("SELECT 1{}", times(" AND 1", n)),
+        |n| format!("SELECT 1{}", times(" = 1", n)),
+        |n| format!("SELECT 1{}", times(" < 1", n)),
+        |n| format!("SELECT 1{}", times(" & 1", n)),
+        |n| format!("SELECT 1{}", times(" + 1", n)),
+        |n| format!("SELECT 1{}", times(" * 1", n)),
+        |n| format!("SELECT 1{}", times(" || 1", n)),
+        |n| format!("SELECT 1{}", times(" ISNULL", n)),
+    ];
+    for shape in shapes {
+        let (count, message) = first_refused(shape, 490);
+        assert_eq!((count, message.as_str()), (500, TOO_LARGE), "{}", shape(1));
+    }
+    // A long row of signs or of `NOT` gives the error and does not use the
+    // stack.
+    for sign in ["NOT ", "- ", "~", "+"] {
+        let error = parse(&format!("SELECT {}1", times(sign, 200_000))).unwrap_err();
+        assert_eq!(error.to_string(), TOO_LARGE, "{sign}");
+    }
+    assert_eq!(
+        parse("SELECT -~+a, ~-9223372036854775808").unwrap().len(),
+        1
+    );
+    let error = parse(&format!("SELECT 1{}", times("+1", 200_000))).unwrap_err();
+    assert_eq!(error.to_string(), TOO_LARGE);
+    let error = parse(&format!("SELECT {}1", times("(", 200_000))).unwrap_err();
+    assert_eq!(error.to_string(), RECURSION);
+}
+
+#[test]
+fn the_height_counts_the_tallest_child() {
+    // The height of each operand is 498: the node over them is 499.
+    let tall = format!("1{}", times("+1", 497));
+    let pairs = [
+        format!("SELECT ({tall}) * 2"),
+        format!("SELECT 2 * ({tall})"),
+        format!("SELECT abs({tall})"),
+    ];
+    for sql in pairs {
+        assert_eq!(on_a_large_stack(sql.clone()).unwrap(), 1, "{}", &sql[..20]);
+    }
+    // One more level in a child at any place is too much.
+    let taller = format!("1{}", times("+1", 499));
+    let places = [
+        format!("SELECT 1 BETWEEN ({taller}) AND 2"),
+        format!("SELECT 1 BETWEEN 2 AND ({taller})"),
+        format!("SELECT 'a' LIKE ({taller}) ESCAPE 'b'"),
+        format!("SELECT 'a' LIKE 'b' ESCAPE ({taller})"),
+        format!("SELECT 1 IN (1, ({taller}), 2)"),
+        format!("SELECT CASE WHEN ({taller}) THEN 1 ELSE 2 END"),
+        format!("SELECT coalesce(1, ({taller}), 2)"),
+        format!("SELECT (SELECT 1 FROM t WHERE {taller})"),
+        format!("SELECT 1 IN (SELECT a FROM t ORDER BY {taller})"),
+        format!("SELECT -9223372036854775808{}", times("+1", 500)),
+    ];
+    for sql in places {
+        let error = on_a_large_stack(sql.clone()).unwrap_err();
+        assert_eq!(error.to_string(), TOO_LARGE, "{}", &sql[..30]);
+    }
+    // Brackets make a level of nesting and a level of height.
+    let brackets = |n| {
+        format!(
+            "SELECT {}{}1{}",
+            times("NOT ", 420),
+            times("(", n),
+            times(")", n)
+        )
+    };
+    assert_eq!(first_refused(brackets, 70), (80, TOO_LARGE.to_string()));
+}

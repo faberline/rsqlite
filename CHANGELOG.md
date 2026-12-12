@@ -3,6 +3,20 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- A fuzz target for the SQL parser (`fuzz/`, cargo-fuzz). CI runs it for 60
+  seconds on each change.
+
+### Fixed
+
+- A statement with deep nesting, or a long row of operators, made the program
+  stop with a stack overflow. Now it gives an error: "Recursion limit" over 100
+  levels of expressions and queries, and "Expression tree is too large
+  (maximum depth 500)" for an expression whose tree is higher than 500.
+
 ## [0.4.0] - 2026-12-12
 
 Writes: the conflict clauses (`OR REPLACE` and the others, `ON CONFLICT` in

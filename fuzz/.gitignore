@@ -1,0 +1,7 @@
+# Output of a fuzz run. The seed corpus in corpus/ is in git; a run adds
+# files with a hash as the name, and those stay out.
+/target/
+/artifacts/
+/coverage/
+/corpus/*/*
+!/corpus/*/*.sql

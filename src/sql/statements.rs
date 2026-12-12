@@ -39,6 +39,10 @@ impl Parser<'_> {
     /// compound of them with one `ORDER BY` and one `LIMIT` for the whole
     /// result. The next token is `WITH`, `SELECT` or `VALUES`.
     pub(super) fn query(&mut self) -> Result<Query> {
+        self.nested(Self::query_from_with)
+    }
+
+    fn query_from_with(&mut self) -> Result<Query> {
         let with = match self.keyword("WITH") {
             true => Some(self.with_clause()?),
             false => None,

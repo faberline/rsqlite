@@ -13,6 +13,7 @@ mod check_default;
 mod cli;
 mod compound;
 mod delete_merge;
+mod depth;
 mod differential;
 mod distinct;
 mod drop;

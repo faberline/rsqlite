@@ -80,6 +80,16 @@ const OTHER_STATEMENTS: [&str; 9] = [
     "SAVEPOINT",
 ];
 
+/// The most levels of expressions and queries, one in the other. A deeper
+/// statement gives the error "Recursion limit", as the reference does at a
+/// depth that changes with the statement. The limit keeps the stack of the
+/// parser and of the executor small.
+pub(super) const MAX_NESTING: usize = 100;
+
+/// The largest height of the tree of one expression. The reference has
+/// the same error at the height 1000.
+pub(super) const MAX_HEIGHT: usize = 500;
+
 pub(super) fn unsupported(feature: &str) -> Error {
     Error::Unsupported(feature.to_string())
 }
@@ -102,6 +112,12 @@ pub(super) struct Parser<'a> {
     pub(super) names: Vec<(String, usize)>,
     /// The statement names the temp database.
     pub(super) temp: bool,
+    /// The count of expressions and queries that the parser is in.
+    pub(super) nesting: usize,
+    /// The height of the expression that the parser made last.
+    pub(super) height: usize,
+    /// The largest height of an expression since the last `open`.
+    pub(super) tallest: usize,
     /// The parser reads the `WHEN` or the body of a trigger: `RAISE` is allowed.
     pub(super) in_trigger: bool,
 }
@@ -155,6 +171,36 @@ impl Parser<'_> {
     }
 
     /// The error for the next token, with the words of SQLite.
+    /// Run `parse` one level deeper. Each expression and each query is a
+    /// level.
+    pub(super) fn nested<T>(&mut self, parse: fn(&mut Self) -> Result<T>) -> Result<T> {
+        if self.nesting == MAX_NESTING {
+            return Err(Error::Syntax("Recursion limit".to_string()));
+        }
+        self.nesting += 1;
+        let parsed = parse(self);
+        self.nesting -= 1;
+        parsed
+    }
+
+    /// Start a node of an expression that has a child of the height
+    /// `child`, or 0 for no child. Gives the value for `close`.
+    pub(super) fn open(&mut self, child: usize) -> usize {
+        std::mem::replace(&mut self.tallest, child)
+    }
+
+    /// End the node that `open` started: its height is one more than its
+    /// tallest child, where a child is each expression since the `open`.
+    pub(super) fn close(&mut self, outer: usize) -> Result<()> {
+        self.height = self.tallest + 1;
+        self.tallest = outer.max(self.height);
+        if self.height > MAX_HEIGHT {
+            let message = format!("Expression tree is too large (maximum depth {MAX_HEIGHT})");
+            return Err(Error::Syntax(message));
+        }
+        Ok(())
+    }
+
     pub(super) fn syntax_error(&self) -> Error {
         if self.at < self.tokens.len() {
             let text = self.token_text(self.at);
@@ -369,6 +415,9 @@ pub fn parse_statement_temp(
             next_number: 0,
             names: Vec::new(),
             temp: false,
+            nesting: 0,
+            height: 0,
+            tallest: 0,
             in_trigger: false,
         };
         let statement = parser.statement()?;

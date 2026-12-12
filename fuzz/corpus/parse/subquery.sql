@@ -1,0 +1,1 @@
+SELECT (SELECT max(a) FROM t), EXISTS (SELECT 1 FROM u WHERE u.a = t.a) FROM t WHERE a IN (SELECT a FROM u);

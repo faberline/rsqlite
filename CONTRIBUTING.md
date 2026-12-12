@@ -15,4 +15,5 @@ cargo deny check
 cargo test --workspace --locked
 ```
 
-CI runs the same commands (see `.github/workflows/ci.yml`).
+CI runs the same commands (see `.github/workflows/ci.yml`). CI also runs the
+fuzz targets of `fuzz/` for a fixed time (see "Develop" in the README).
