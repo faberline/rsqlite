@@ -23,6 +23,8 @@ mod tests_crash;
 mod tests_faulty;
 #[cfg(test)]
 mod tests_file;
+#[cfg(all(test, unix))]
+mod tests_folder;
 #[cfg(test)]
 mod tests_journal_it;
 #[cfg(all(test, unix))]

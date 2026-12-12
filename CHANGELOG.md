@@ -10,9 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A property test for the rollback journal (`src/storage/tests_crash.rs`). It
   makes random transactions (page sizes 512, 1024 and 4096, tables with
   indexes, `CREATE`, `DROP`, `VACUUM`, a file of no bytes) and stops the
-  commit at each step. For each stop it opens three images of the database and
-  the journal (all writes, the writes up to the last sync, and some of the
-  later writes, also cut in the middle of a page). rsqlite must give the old
+  commit at each step. For each stop it opens four images of the database and
+  the journal (all writes, the writes up to the last sync, some of the
+  later writes, also cut in the middle of a page, and all writes of the
+  database with only the synced part of the journal). rsqlite must give the old
   file or the new file, and the reference program must read the same rows. It
   also checks a second crash while the old pages are put back, `ROLLBACK`, a
   failed statement, the hot journals of the
@@ -44,6 +45,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   new start seed, and `RSQLITE_PROPERTY_SEED=<seed>` runs one case again.
 
 ### Fixed
+
+- A loss of power in a commit could lose the new journal file, while the
+  database was already changed in part: the old pages were then gone.
+  `Storage::sync` now also makes the name of a new file safe. A journal, a
+  WAL file and a new database file get a sync of their folder (on unix, with
+  the same order as the reference program: write the journal, sync it, sync
+  the folder, then write the database). In journal mode each commit syncs the
+  folder once; in WAL mode only the first commit of a connection does. A
+  folder that cannot be opened and a file system with no sync of a folder give
+  no error; any other error of this sync fails the commit before the database
+  changes. A database file that is a link to a file that does not exist gets
+  the sync of the folder of the target too. On one macOS machine 1,000
+  commits of one row took about 20 s before and after in journal mode, and
+  about 8 s in WAL mode (4 alternating runs; see the pull request).
+- A journal took any bytes at its end as the name of a master journal. Now
+  only the form that the reference program makes is a name (ends in `-mj`, 6
+  hexadecimal digits, `9` and 2 hexadecimal digits; 12 to 512 bytes; ASCII,
+  no byte 0). A journal with another end is a normal journal, and its old
+  pages are put back. A test runs both programs on 26 names.
+- The crash test did not cut a journal inside its header, so the fixed seeds
+  did not find a fault in the check of a short header. `damages` now cuts
+  inside the first header and inside a later one, and a fixed seed with a
+  file of no bytes finds the fault. The crash test has a fourth image: all
+  writes of the database and only the synced part of the journal.
+  `src/storage/tests_folder.rs` records the calls of the file storages and
+  checks the order of the sync of the folder.
 
 - A long chain of views, common table expressions or triggers stopped the
   program with a stack overflow (a chain of 1702 views, 2094 common table

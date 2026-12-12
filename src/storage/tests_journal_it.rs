@@ -281,7 +281,7 @@ fn crashed_database(dir: &TempDir) -> (std::path::PathBuf, Vec<u8>, Vec<u8>) {
 fn a_journal_with_a_missing_master_is_removed_without_a_rollback() {
     let dir = TempDir::new("journal-master-missing");
     let (db, base, changed) = crashed_database(&dir);
-    let master = dir.file("a.db-master");
+    let master = dir.file("a.db-mj0123459AB");
     let journal = dir.file("a.db-journal");
     let name = master.to_str().unwrap();
     let bytes = journal_bytes(2, &base[512..1024], (base.len() / 512) as u32, Some(name));
@@ -300,7 +300,7 @@ fn a_journal_with_an_existing_master_is_put_back() {
     let before = dir.file("before.db");
     std::fs::write(&before, &base).unwrap();
     let old_state = reference_state(&before);
-    let master = dir.file("a.db-master");
+    let master = dir.file("a.db-mj0123459AB");
     std::fs::write(&master, b"x").unwrap();
     let journal = dir.file("a.db-journal");
     let name = master.to_str().unwrap();
@@ -324,4 +324,73 @@ fn a_journal_without_a_master_is_put_back() {
     Pager::open(&db).unwrap();
     assert!(!journal.exists());
     assert!(std::fs::read(&db).unwrap() == base);
+}
+
+/// What a journal with the master name `name` does when the master journal
+/// is missing: `true` when the journal is taken as the journal of a
+/// transaction that was committed (the pages stay), `false` when it is a
+/// normal journal (the old pages are put back). The two programs open a copy
+/// each, and they must do the same.
+fn master_name_is_taken(name: &str) -> bool {
+    let dir = TempDir::new("journal-master-name");
+    let (db, base, changed) = crashed_database(&dir);
+    let journal = journal_bytes(2, &base[512..1024], (base.len() / 512) as u32, Some(name));
+    let theirs = dir.file("theirs.db");
+    std::fs::write(&theirs, &changed).unwrap();
+    std::fs::write(dir.file("theirs.db-journal"), &journal).unwrap();
+    std::fs::write(dir.file("a.db-journal"), &journal).unwrap();
+    // The pages that stay can make the table unreadable: only the file counts.
+    let _ = reference::query(&theirs, "SELECT count(*) FROM t;");
+    Pager::open(&db).unwrap();
+    let mine = std::fs::read(&db).unwrap();
+    let their_file = std::fs::read(&theirs).unwrap();
+    assert!(mine == their_file, "{name:?}: the two programs differ");
+    assert!(!dir.file("a.db-journal").exists());
+    assert!(mine == changed || mine == base);
+    mine == changed
+}
+
+#[test]
+fn the_reference_program_and_rsqlite_take_the_same_master_names() {
+    let hex = "0123459AB";
+    let long = |len: usize| format!("{}-mj{hex}", "a".repeat(len - 12));
+    // (name, taken as a master journal that is missing)
+    let names: Vec<(String, bool)> = vec![
+        (format!("/m/a.db-mj{hex}"), true),
+        ("/m/a.db-mjabcdef9ab".into(), true),
+        ("/m/a.db-mjAbCdEf9aB".into(), true),
+        (format!("a.db-mj{hex}"), true),
+        (format!("-mj{hex}"), true),
+        (format!("a\u{1}b-mj{hex}"), true),
+        (format!("a b\n-mj{hex}"), true),
+        (long(512), true),
+        (long(513), false),
+        (long(2000), false),
+        ("/m/a.db-master".into(), false),
+        ("/m/a.db-mj0123459A".into(), false),
+        ("/m/a.db-mj0123459ABC".into(), false),
+        ("/m/a.db-mj0123458AB".into(), false),
+        ("/m/a.db-mj0123459AG".into(), false),
+        ("/m/a.db-mj0123459GA".into(), false),
+        ("/m/a.db-mk0123459AB".into(), false),
+        ("/m/a.db-nj0123459AB".into(), false),
+        ("/m/a.db-mj01234G9AB".into(), false),
+        ("/m/a.db-MJ0123459AB".into(), false),
+        ("/m/a.db_mj0123459AB".into(), false),
+        (format!("/m/a.dbmj{hex}"), false),
+        (format!("mj{hex}"), false),
+        (format!("caf\u{e9}-mj{hex}"), false),
+        (format!("a\0b-mj{hex}"), false),
+        (format!("/m/a.db-mj{hex}-"), false),
+    ];
+    assert_eq!(names.len(), 26);
+    for (name, taken) in &names {
+        let shown = if name.len() > 40 {
+            &name[name.len() - 20..]
+        } else {
+            name
+        };
+        let note = format!("{shown:?} ({} bytes)", name.len());
+        assert_eq!(master_name_is_taken(name), *taken, "{note}");
+    }
 }

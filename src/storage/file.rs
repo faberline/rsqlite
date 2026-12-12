@@ -28,7 +28,11 @@ pub trait Storage {
     /// Set the number of bytes. New bytes are zero.
     fn set_size(&mut self, size: u64) -> Result<()>;
 
-    /// Make the earlier writes safe from a loss of power.
+    /// Make the earlier writes safe from a loss of power. This also makes
+    /// the file itself safe: after the call, a loss of power cannot lose the
+    /// name of a file that is new. So the order "write the journal, sync it,
+    /// then write the database" is enough: the database never changes
+    /// while the name of the journal can still be lost.
     fn sync(&mut self) -> Result<()>;
 
     /// Take a SHARED lock: a reader. No other user can write the storage
@@ -97,6 +101,28 @@ pub struct FileStorage {
     remove_when_empty: bool,
     /// A database file: it has locks.
     database: bool,
+    /// The name of the file is not safe from a loss of power yet: the next
+    /// sync also syncs the folder. A journal or a WAL file starts with the
+    /// mark, because another program can have made the file and not synced
+    /// it. A database file has the mark only after this storage made it. A
+    /// removal of the file sets the mark again.
+    name_unsafe: bool,
+    /// What a test looks at: the calls, and a result for the sync of the
+    /// folder.
+    #[cfg(test)]
+    trace: Option<Trace>,
+}
+
+/// The calls of a [`FileStorage`] in a test. A clone shares the list, so one
+/// list can hold the calls of the database, the journal and the WAL file.
+#[cfg(test)]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Trace {
+    pub(crate) calls: Rc<RefCell<Vec<String>>>,
+    /// The name of the storage in the list.
+    pub(crate) label: String,
+    /// The result of the sync of the folder, in place of the system call.
+    pub(crate) folder: Rc<std::cell::Cell<Option<ErrorKind>>>,
 }
 
 impl FileStorage {
@@ -107,6 +133,9 @@ impl FileStorage {
             file: None,
             remove_when_empty: false,
             database: true,
+            name_unsafe: false,
+            #[cfg(test)]
+            trace: None,
         };
         storage.handle(false)?;
         Ok(storage)
@@ -119,6 +148,9 @@ impl FileStorage {
             file: None,
             remove_when_empty: true,
             database: false,
+            name_unsafe: true,
+            #[cfg(test)]
+            trace: None,
         }
     }
 
@@ -129,20 +161,55 @@ impl FileStorage {
             file: None,
             remove_when_empty: false,
             database: false,
+            name_unsafe: true,
+            #[cfg(test)]
+            trace: None,
         }
     }
 
+    /// Record the calls of this storage as `<label> <call>` in `trace`.
+    #[cfg(test)]
+    pub(crate) fn traced(mut self, label: &str, trace: &Trace) -> FileStorage {
+        self.trace = Some(Trace {
+            label: label.to_string(),
+            ..trace.clone()
+        });
+        self
+    }
+
+    /// Add a call to the list of the test.
+    #[cfg(test)]
+    fn note(&self, call: &str) {
+        if let Some(trace) = &self.trace {
+            let line = format!("{} {call}", trace.label);
+            trace.calls.borrow_mut().push(line);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn note(&self, _call: &str) {}
+
     /// The open file. `None` when the file does not exist and `create` is
-    /// false. A file that cannot be written is opened for reading only.
+    /// false. A file that cannot be written is opened for reading only. A
+    /// file that this call makes gets the mark "the name is not safe yet".
     fn handle(&mut self, create: bool) -> Result<Option<&mut Handle>> {
         if self.file.is_none() {
-            let mut options = OpenOptions::new();
-            options.read(true).write(true).create(create);
-            let opened = match options.open(&self.path) {
-                Err(e) if e.kind() == ErrorKind::PermissionDenied => File::open(&self.path),
-                other => other,
+            let open = |create: bool| {
+                let mut options = OpenOptions::new();
+                options.read(true).write(true).create(create);
+                match options.open(&self.path) {
+                    Err(e) if e.kind() == ErrorKind::PermissionDenied => File::open(&self.path),
+                    other => other,
+                }
             };
             let name = self.path.display();
+            let opened = match open(false) {
+                Err(e) if create && e.kind() == ErrorKind::NotFound => {
+                    self.name_unsafe = true;
+                    open(true)
+                }
+                other => other,
+            };
             let file = match opened {
                 Ok(file) => file,
                 Err(e) if e.kind() == ErrorKind::NotFound && !create => return Ok(None),
@@ -173,6 +240,25 @@ impl FileStorage {
             Some(Handle::Database(locked)) => Some(locked),
             _ => None,
         })
+    }
+
+    /// Sync the folder of the file, so a loss of power cannot lose its name.
+    /// A folder that cannot be opened (no right to read it) and a file system
+    /// without the sync of a folder give no error, as in the reference
+    /// program. Another error does. There is no sync of a folder outside unix.
+    fn sync_folder(&self) -> Result<()> {
+        #[cfg(unix)]
+        for folder in folders_of(&self.path) {
+            #[cfg(test)]
+            self.note(&format!("sync folder {}", folder.display()));
+            #[cfg(test)]
+            if let Some(kind) = self.trace.as_ref().and_then(|trace| trace.folder.get()) {
+                folder_result(Err(kind.into()), &self.path)?;
+                continue;
+            }
+            folder_result(sync_one_folder(&folder), &self.path)?;
+        }
+        Ok(())
     }
 
     /// Go down to the lock level `to`.
@@ -237,6 +323,57 @@ impl Shm {
     }
 }
 
+/// The folder that holds `path`: its parent, or the current folder when the
+/// path has no parent part. A link is not followed: the name of a new file is
+/// in the folder of the path as it was given.
+#[cfg(unix)]
+pub(super) fn folder_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
+}
+
+/// The folders to sync for the new file at `path`: the folder of the path as
+/// it was given, and, when a link in the path leads to a file in another
+/// folder (a database file that is a link to a file that did not exist), the
+/// folder of that file, because the new name is there.
+#[cfg(unix)]
+pub(super) fn folders_of(path: &Path) -> Vec<PathBuf> {
+    let given = folder_of(path).to_path_buf();
+    let real = std::fs::canonicalize(path).ok();
+    let real = real.as_deref().map(folder_of).map(Path::to_path_buf);
+    match (real, std::fs::canonicalize(&given)) {
+        (Some(real), Ok(known)) if real != known => vec![given, real],
+        _ => vec![given],
+    }
+}
+
+/// Sync one folder.
+#[cfg(unix)]
+fn sync_one_folder(folder: &Path) -> std::io::Result<()> {
+    File::open(folder)?.sync_all()
+}
+
+/// The result of the sync of a folder. These errors are not errors of the
+/// commit: the process has no right to open the folder, or the file system
+/// has no sync of a folder.
+#[cfg(unix)]
+fn folder_result(result: std::io::Result<()>, path: &Path) -> Result<()> {
+    match result {
+        Err(e)
+            if !matches!(
+                e.kind(),
+                ErrorKind::PermissionDenied | ErrorKind::InvalidInput | ErrorKind::Unsupported
+            ) =>
+        {
+            let name = path.display();
+            Err(Error::Io(format!("cannot sync the folder of {name}: {e}")))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Read `buf.len()` bytes at `offset`.
 #[cfg(unix)]
 fn read_exact_at(file: &File, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
@@ -281,26 +418,40 @@ impl Storage for FileStorage {
     }
 
     fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
+        self.note("write");
         let file = self.made()?;
         Ok(write_all_at(file, offset, bytes)?)
     }
 
     fn set_size(&mut self, size: u64) -> Result<()> {
         if size == 0 && self.remove_when_empty {
+            self.note("remove");
             self.file = None;
+            // A new file with this name is not safe until the next sync.
+            self.name_unsafe = true;
             return match std::fs::remove_file(&self.path) {
                 Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
                 _ => Ok(()),
             };
         }
+        self.note("set_size");
         Ok(self.made()?.set_len(size)?)
     }
 
+    /// Sync the file. When the name of the file is not safe yet, sync its
+    /// folder too, and then the mark goes. An error of the sync of the
+    /// folder is an error of this call, and the mark stays.
     fn sync(&mut self) -> Result<()> {
-        match &self.file {
-            Some(handle) => Ok(handle.file().sync_all()?),
-            None => Ok(()),
+        self.note("sync");
+        let Some(handle) = &self.file else {
+            return Ok(());
+        };
+        handle.file().sync_all()?;
+        if self.name_unsafe {
+            self.sync_folder()?;
+            self.name_unsafe = false;
         }
+        Ok(())
     }
 
     fn lock_shared(&mut self) -> Result<()> {

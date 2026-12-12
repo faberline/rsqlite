@@ -533,7 +533,11 @@ fn a_storage_pager_takes_every_master_journal_as_there() {
     let mut changed = old.clone();
     changed[512..1024].fill(0xaa);
     let storage = MemStorage::new(changed);
-    let journal = MemStorage::new(journal_with_master(&old[512..1024], 3, "no-such-master"));
+    let journal = MemStorage::new(journal_with_master(
+        &old[512..1024],
+        3,
+        "no-such.db-mj0123459AB",
+    ));
     let mut pager =
         Pager::with_journal(Box::new(storage.clone()), Box::new(journal.clone())).unwrap();
     assert_eq!(pager.read_page(2).unwrap(), vec![2u8; 512]);
@@ -549,7 +553,7 @@ fn a_file_pager_asks_the_file_system_for_the_master_journal() {
     let old = image(&header(512, 3), 3);
     let mut changed = old.clone();
     changed[512..1024].fill(0xaa);
-    let master = dir.join("a.db-master");
+    let master = dir.join("a.db-mj0123459AB");
     let journal = dir.join("a.db-journal");
     let name = master.to_str().unwrap();
     let journal_bytes = journal_with_master(&old[512..1024], 3, name);
