@@ -24,6 +24,9 @@
 //! program opens a copy of the image (with its journal) and must read the
 //! same rows, and `PRAGMA integrity_check` must give `ok`.
 //!
+//! The open that puts a hot journal back stops at each step in the same way
+//! (a second crash): the next open must still give the old file.
+//!
 //! The case also checks `ROLLBACK`, and a statement that fails in the middle
 //! of many rows (a `UNIQUE` conflict): nothing is written, and the next
 //! transaction works. For some seeds the reference program runs the
@@ -603,6 +606,8 @@ struct Stats {
     interior: usize,
     hot_journals: usize,
     damaged: usize,
+    /// The images of a crash while a hot journal is put back.
+    recoveries: usize,
     rollbacks: usize,
     empty_bases: usize,
 }
@@ -625,6 +630,7 @@ impl Stats {
         self.interior += o.interior;
         self.hot_journals += o.hot_journals;
         self.damaged += o.damaged;
+        self.recoveries += o.recoveries;
         self.rollbacks += o.rollbacks;
         self.empty_bases += o.empty_bases;
     }
@@ -659,6 +665,7 @@ impl Stats {
                 self.hot_journals >= 3,
             ),
             ("damaged journals", self.damaged >= 100),
+            ("images of a second crash", self.recoveries >= 500),
             ("rollbacks", self.rollbacks >= 5),
             ("files with no bytes at the start", self.empty_bases >= 1),
         ];
@@ -914,6 +921,47 @@ fn hot_journal(case: &Case, known: &Known, dir: &TempDir, fault: Fault) -> Check
     Ok((image.1.len() >= sector + case.page_size + 8).then_some(image))
 }
 
+/// A second crash: the pages of the hot journal `image` are put back, and
+/// this stops at each step too. Each image of the two files must still give
+/// the old file, so the journal must stay until the old pages are safe.
+/// Returns the number of images.
+fn check_recovery(
+    known: &Known,
+    image: &Image,
+    oracle: Option<&TempDir>,
+    rng: &mut Rng,
+) -> Check<usize> {
+    let recover = |budget: u32| {
+        let crash = Crash::new(&image.0, &image.1, budget);
+        let (storage, journal) = crash.storages();
+        let done = Pager::with_journal(storage, journal).is_ok();
+        (crash, done)
+    };
+    let trace = recover(u32::MAX).0.trace();
+    let n = trace.len();
+    let (steps, must) = pick_steps(&trace, rng);
+    let mut count = 0;
+    for k in steps {
+        let (crash, done) = recover(k as u32);
+        let message = format!("recovery step {k} of {n}: the open ends with {done}");
+        ensure(done == (k >= n), &message)?;
+        let images = [
+            ("all writes", crash.all()),
+            ("writes up to the last sync", crash.durable()),
+            ("some of the later writes", crash.torn(rng)),
+        ];
+        for (name, image) in images {
+            let place = format!("recovery step {k} of {n}, image: {name}");
+            at(place.clone());
+            let dir = oracle.filter(|_| must.contains(&k));
+            let result = check_image(known, Fault::None, false, false, &image, dir);
+            why(result, &place)?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 // ---------------------------------------------------------------------
 // One case
 
@@ -1071,6 +1119,7 @@ fn run_case(
     let at_sync = run_txn(base, stmts, known.db_sync as u32);
     let image = at_sync.crash.all();
     stats.records = be32(&image.1, 8);
+    stats.recoveries = check_recovery(&known, &image, oracle, &mut rng)?;
     let result = check_damaged(&known, &image, oracle, &mut rng);
     stats.damaged += why(result, "damaged journal of rsqlite")?;
     if let Some(dir) = oracle.filter(|_| case.hot && stmts[0] != "VACUUM") {

@@ -757,7 +757,9 @@ last sync with some of the later ones (the last one can be cut in the middle
 of a page). rsqlite opens each image. It must read the rows from before the
 transaction, and the file must be the old file byte for byte. It may read the
 rows from after the transaction only when the database was synced and the
-journal is gone. The reference program opens a copy of some images and must
+journal is gone. The open that puts the old pages back stops at each step too
+(a second crash), and the next open must still give the old file. The
+reference program opens a copy of some images and must
 read the same rows, and `PRAGMA integrity_check` must give `ok`. The test also
 checks `ROLLBACK`, a statement with a `UNIQUE` conflict in the middle of many
 rows, a hot journal that the reference program leaves (it runs the

@@ -14,7 +14,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the journal (all writes, the writes up to the last sync, and some of the
   later writes, also cut in the middle of a page). rsqlite must give the old
   file or the new file, and the reference program must read the same rows. It
-  also checks `ROLLBACK`, a failed statement, the hot journals of the
+  also checks a second crash while the old pages are put back, `ROLLBACK`, a
+  failed statement, the hot journals of the
   reference program and journals that are damaged. The storage of the test
   moved from `src/storage/tests_journal_it.rs` to
   `src/storage/tests_faulty.rs`. `RSQLITE_PROPERTY_CASES` and
@@ -47,7 +48,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A journal with a header that is shorter than its sector, and that says
   that the database had no page, cut the database file to no bytes. Such a
   journal is not a whole journal, so now it changes nothing and is removed
-  (SQLite does the same). Found by `src/storage/tests_crash.rs`.
+  (SQLite does the same with a sector of 512 bytes). Found by `src/storage/tests_crash.rs`.
 - A free page count of 4294967295 in the header made the first `DROP TABLE` or
   `DELETE` that frees a page overflow the count and panic. Now a count that is
   larger than the file is `Error::Corrupt`.
