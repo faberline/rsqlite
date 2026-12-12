@@ -56,7 +56,8 @@ fn an_expression_walker_reaches_each_kind_of_expression() {
          ELSE (SELECT 1 FROM b4) END, abs((SELECT 1 FROM b5)), \
          group_concat((SELECT 'x' FROM b6), (SELECT ',' FROM b7)) FROM c1 \
          GROUP BY (SELECT 1 FROM b8) \
-         HAVING (SELECT 1 FROM b9) > 0 AND NOT EXISTS (SELECT 1 FROM c2) OR (SELECT 1 FROM c3) = 1",
+         HAVING (SELECT 1 FROM b9) > 0 AND NOT EXISTS (SELECT 1 FROM c2) OR (SELECT 1 FROM c3) = 1 \
+         OR (SELECT 1 FROM c4) BETWEEN (SELECT 1 FROM c5) AND (SELECT 1 FROM c6)",
     );
     let mut want = vec![name(SchemaName::Unspecified, "c1")];
     for i in 1..=9 {
@@ -65,8 +66,9 @@ fn an_expression_walker_reaches_each_kind_of_expression() {
     for i in 1..=9 {
         want.push(name(SchemaName::Unspecified, &format!("b{i}")));
     }
-    want.push(name(SchemaName::Unspecified, "c2"));
-    want.push(name(SchemaName::Unspecified, "c3"));
+    for i in 2..=6 {
+        want.push(name(SchemaName::Unspecified, &format!("c{i}")));
+    }
     assert_eq!(got, want);
 }
 

@@ -446,6 +446,24 @@ These are the differences in the features that `rsqlite` has.
   SQLite gives it when the statement starts, also when the statement changes
   no row.
 
+- **The limits of depth.** `rsqlite` accepts 100 levels of expressions and
+  queries, one in the other (brackets, the arguments of a function, `CASE`,
+  a subquery). A deeper statement gives the error "Recursion limit". The tree
+  of one expression can have the height 500: `1 + 1 + ...` with 499 operators.
+  Brackets and a sign before an operand count one more. A higher one gives
+  "Expression tree is too large (maximum depth 500)".
+  SQLite has the same two errors at larger depths: the height 1000, and a
+  nesting that changes with the statement (for example 2493 brackets). For a
+  subquery in an expression SQLite counts more height: it accepts 43 levels,
+  and `rsqlite` accepts 49. The limits keep the stack small: a statement at
+  the limits needs a stack of 2 MiB in a release build and 8 MiB in a debug
+  build. A view of a file that SQLite wrote, with an expression over these
+  limits, gives the same errors. A table with such a `CHECK`, default value or
+  trigger can be read, and a change to it gives an error. The limits are for
+  one statement: a chain of 1000 and more views, common table expressions or
+  triggers, where each one uses the one before it, can stop the program with a
+  stack overflow.
+
 - **The time of the write to `sqlite_sequence`.** `rsqlite` writes the `seq`
   of an `AUTOINCREMENT` table for each row. SQLite keeps it in memory and
   writes it when the statement ends without an error. The next rowid is the
@@ -659,6 +677,17 @@ cargo test --workspace --locked
 
 CI runs the same commands (see `.github/workflows/ci.yml`). All CI jobs run on
 GitHub-hosted runners.
+
+The fuzz targets are in `fuzz/` (cargo-fuzz). They need a nightly toolchain;
+CI has the date of the one it uses. CI runs each target for 60 seconds.
+
+```bash
+cargo install --locked cargo-fuzz --version 0.13.2
+cargo +nightly fuzz run parse -- -max_total_time=60 -dict=fuzz/dict/sql.dict
+```
+
+A fault writes its input to `fuzz/artifacts/`. Correct the fault and add the
+input to a test.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 Report a vulnerability as described in [SECURITY.md](SECURITY.md).

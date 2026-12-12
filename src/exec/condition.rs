@@ -7,8 +7,9 @@
 //! column of the rows runs once, before the rows are read: see [`Filter`].
 
 use super::compare::truth;
-use super::expr::{eval, Bound, Row};
+use super::expr::{against, eval, Bound, Row};
 use crate::error::Result;
+use crate::sql::CompareOp;
 
 /// Whether the condition `bound` is true for `row`. NULL is not true.
 pub(crate) fn holds(bound: &Bound, row: &Row) -> Result<bool> {
@@ -37,6 +38,22 @@ fn jumps(bound: &Bound, row: &Row, when: bool, null: bool) -> Result<bool> {
         Bound::Or(left, right) => {
             !jumps(left, row, true, !null)? && jumps(right, row, false, null)?
         }
+        // `low <= value AND value <= high`, but the value runs one time.
+        Bound::Between {
+            negated,
+            value,
+            low,
+            high,
+        } => {
+            let value = eval(value, row)?;
+            let least = against(CompareOp::Ge, &value, low, row)?;
+            if when == *negated {
+                least.map_or(null, |least| !least)
+                    || against(CompareOp::Le, &value, high, row)?.map_or(null, |most| !most)
+            } else {
+                least.unwrap_or(null) && against(CompareOp::Le, &value, high, row)?.unwrap_or(null)
+            }
+        }
         _ => truth(&eval(bound, row)?).map_or(null, |value| value == when),
     })
 }
@@ -55,6 +72,9 @@ pub(crate) fn is_constant(bound: &Bound) -> bool {
         | Bound::Or(left, right)
         | Bound::Binary(_, left, right) => is_constant(left) && is_constant(right),
         Bound::Pattern { value, pattern, .. } => is_constant(value) && is_constant(pattern),
+        Bound::Between {
+            value, low, high, ..
+        } => is_constant(value) && is_constant(&low.1) && is_constant(&high.1),
         Bound::InList(_, _, value, items) => is_constant(value) && items.iter().all(is_constant),
         Bound::Case {
             base,
@@ -163,6 +183,12 @@ mod tests {
             value,
             pattern: one(),
         };
+        let between = |value, low, high| Bound::Between {
+            negated: false,
+            value,
+            low: (Conversion::None, low),
+            high: (Conversion::None, high),
+        };
         let case =
             |base: Option<Box<Bound>>, then: Bound, otherwise: Option<Box<Bound>>| Bound::Case {
                 base,
@@ -181,6 +207,7 @@ mod tests {
             Bound::Or(one(), one()),
             Bound::Binary(BinaryOp::Add, one(), one()),
             pattern(one()),
+            between(one(), one(), one()),
             Bound::InList(Conversion::None, false, one(), vec![*one()]),
             case(Some(one()), *one(), Some(one())),
             case(None, *one(), None),
@@ -201,6 +228,9 @@ mod tests {
             Bound::Compare(CompareOp::Eq, Conversion::None, one(), column()),
             Bound::Binary(BinaryOp::Add, column(), one()),
             pattern(column()),
+            between(column(), one(), one()),
+            between(one(), column(), one()),
+            between(one(), one(), column()),
             Bound::InList(Conversion::None, false, one(), vec![*column()]),
             case(Some(column()), *one(), None),
             case(None, *column(), None),

@@ -191,6 +191,13 @@ impl<'a> Walk<'a> {
                     self.expr(inner);
                 }
             }
+            Expr::Between {
+                value, low, high, ..
+            } => {
+                self.expr(value);
+                self.expr(low);
+                self.expr(high);
+            }
             Expr::InList { value, list, .. } => {
                 self.expr(value);
                 for inner in list {

@@ -180,6 +180,17 @@ fn expand_aliases(expr: &Expr, select: &Select, tables: &[Table]) -> Expr {
             pattern: expand(pattern),
             escape: escape.as_deref().map(expand),
         },
+        Expr::Between {
+            negated,
+            value,
+            low,
+            high,
+        } => Expr::Between {
+            negated: *negated,
+            value: expand(value),
+            low: expand(low),
+            high: expand(high),
+        },
         Expr::InList {
             negated,
             value,
@@ -283,6 +294,9 @@ fn has_aggregate(bound: &Bound) -> bool {
         | Bound::Or(left, right)
         | Bound::Binary(_, left, right) => has_aggregate(left) || has_aggregate(right),
         Bound::Pattern { value, pattern, .. } => has_aggregate(value) || has_aggregate(pattern),
+        Bound::Between {
+            value, low, high, ..
+        } => has_aggregate(value) || has_aggregate(&low.1) || has_aggregate(&high.1),
         Bound::InList(_, _, value, items) => {
             has_aggregate(value) || items.iter().any(has_aggregate)
         }
@@ -601,6 +615,17 @@ fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
             escape: *escape,
             value: sub(value),
             pattern: sub(pattern),
+        },
+        Bound::Between {
+            negated,
+            value,
+            low,
+            high,
+        } => Bound::Between {
+            negated: *negated,
+            value: sub(value),
+            low: (low.0, sub(&low.1)),
+            high: (high.0, sub(&high.1)),
         },
         Bound::InList(convert, negated, value, items) => Bound::InList(
             *convert,
@@ -1278,6 +1303,22 @@ mod tests {
                 ],
             )
         );
+        let literal = |value| Box::new(Bound::Literal(Value::Integer(value)));
+        let between = |value, low, high| Bound::Between {
+            negated: true,
+            value,
+            low: (Conversion::None, low),
+            high: (Conversion::None, high),
+        };
+        let aggregate = |index| Box::new(Bound::Aggregate(index));
+        assert_eq!(
+            substitute(
+                &between(aggregate(0), aggregate(1), aggregate(0)),
+                &results,
+                false
+            ),
+            between(literal(7), literal(8), literal(7))
+        );
         let case = Bound::Case {
             base: Some(Box::new(Bound::Aggregate(0))),
             branches: vec![(
@@ -1530,7 +1571,7 @@ mod tests {
             database("CREATE TABLE m(t, i); INSERT INTO m VALUES ('x',1),('x',2),('y',3);");
         let sql = "SELECT t, count(*) AS c, sum(i) AS s FROM m GROUP BY t \
             HAVING NOT (c > 5 OR -s < 0 AND ~c = 0) AND CAST(c AS TEXT) LIKE '%' \
-            AND c + 0 IN (2, c) AND CASE c WHEN 2 THEN 1 ELSE 0 END = 1 \
+            AND c + 0 IN (2, c) AND c BETWEEN c - 1 AND c + 1 AND CASE c WHEN 2 THEN 1 ELSE 0 END = 1 \
             AND t <> 'z' AND count(*) = c";
         assert_eq!(
             rows(&mut db, sql),
@@ -1610,6 +1651,9 @@ mod tests {
             "SELECT count(*) OR 1 FROM g GROUP BY 1",
             "SELECT count(*) LIKE 'x' FROM g GROUP BY 1",
             "SELECT count(*) IN (1, 2) FROM g GROUP BY 1",
+            "SELECT count(*) BETWEEN 1 AND 2 FROM g GROUP BY 1",
+            "SELECT 1 BETWEEN count(*) AND 2 FROM g GROUP BY 1",
+            "SELECT 1 NOT BETWEEN 1 AND count(*) FROM g GROUP BY 1",
             "SELECT CASE count(*) WHEN 1 THEN 1 ELSE 0 END FROM g GROUP BY 1",
             "SELECT CASE WHEN 1 THEN count(*) END FROM g GROUP BY 1",
             "SELECT CASE WHEN 0 THEN 1 ELSE count(*) END FROM g GROUP BY 1",
@@ -1724,7 +1768,7 @@ mod tests {
             rows(
                 &mut db,
                 "SELECT t AS k, i AS j FROM m GROUP BY NOT (j > 5 OR -j < 0 AND ~j = 0), \
-                 CAST(j AS TEXT) LIKE '%' ESCAPE '!', j + 0 IN (2, j), \
+                 CAST(j AS TEXT) LIKE '%' ESCAPE '!', j + 0 IN (2, j), j BETWEEN j - 1 AND j + 1, \
                  CASE j WHEN 2 THEN 1 ELSE 0 END, abs(j), m.t, 'c'"
             ),
             vec![

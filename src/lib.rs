@@ -8,6 +8,8 @@ mod db;
 mod error;
 mod exec;
 mod format;
+#[cfg(fuzzing)]
+pub mod fuzzing;
 mod number;
 mod schema;
 mod sql;

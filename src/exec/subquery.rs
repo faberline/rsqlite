@@ -279,6 +279,17 @@ impl Resolver<'_> {
                     separator,
                 }
             }
+            Expr::Between {
+                negated,
+                value,
+                low,
+                high,
+            } => Expr::Between {
+                negated: *negated,
+                value: self.operand(value)?,
+                low: self.operand(low)?,
+                high: self.operand(high)?,
+            },
             Expr::InList {
                 negated,
                 value,
@@ -513,6 +524,9 @@ fn any_node(expr: &Expr, is: &dyn Fn(&Expr) -> bool) -> bool {
             escape,
             ..
         } => one(value) || one(pattern) || boxed(escape),
+        Expr::Between {
+            value, low, high, ..
+        } => one(value) || one(low) || one(high),
         Expr::InList { value, list, .. } => one(value) || list.iter().any(one),
         Expr::Case {
             base,
@@ -815,6 +829,8 @@ mod tests {
              CAST(RAISE(IGNORE) AS INT), RAISE(IGNORE) IN (SELECT 1), 1 = RAISE(IGNORE), \
              0 AND RAISE(IGNORE), 0 OR RAISE(IGNORE), 1 + RAISE(IGNORE), \
              'a' LIKE 'b' ESCAPE RAISE(IGNORE), 1 IN (2, RAISE(IGNORE)), \
+             RAISE(IGNORE) BETWEEN 1 AND 2, 1 BETWEEN RAISE(IGNORE) AND 2, \
+             1 BETWEEN 1 AND RAISE(IGNORE), \
              CASE RAISE(IGNORE) WHEN 1 THEN 2 END, CASE WHEN 1 THEN RAISE(IGNORE) END, \
              CASE WHEN 1 THEN 2 ELSE RAISE(IGNORE) END, abs(RAISE(IGNORE)), \
              count(RAISE(IGNORE)), group_concat(1, RAISE(IGNORE)), RAISE(IGNORE)",

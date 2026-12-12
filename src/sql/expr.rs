@@ -22,9 +22,22 @@ fn compare(op: CompareOp, left: Expr, right: Expr) -> Expr {
 
 impl Parser<'_> {
     pub(super) fn expr(&mut self) -> Result<Expr> {
+        self.nested(Self::or_expr)
+    }
+
+    /// The right operand of an operator whose left operand the parser made
+    /// last. `operand` reads it.
+    fn right(&mut self, operand: fn(&mut Self) -> Result<Expr>) -> Result<Box<Expr>> {
+        let outer = self.open(self.height);
+        let right = operand(self)?;
+        self.close(outer)?;
+        Ok(Box::new(right))
+    }
+
+    fn or_expr(&mut self) -> Result<Expr> {
         let mut left = self.and_expr()?;
         while self.keyword("OR") {
-            left = Expr::Or(Box::new(left), Box::new(self.and_expr()?));
+            left = Expr::Or(Box::new(left), self.right(Self::and_expr)?);
         }
         Ok(left)
     }
@@ -32,21 +45,38 @@ impl Parser<'_> {
     fn and_expr(&mut self) -> Result<Expr> {
         let mut left = self.not_expr()?;
         while self.keyword("AND") {
-            left = Expr::And(Box::new(left), Box::new(self.not_expr()?));
+            left = Expr::And(Box::new(left), self.right(Self::not_expr)?);
         }
         Ok(left)
     }
 
+    /// `NOT`, any number of times, before an equality expression. A loop
+    /// reads the words, so a long row of them does not use the stack.
     fn not_expr(&mut self) -> Result<Expr> {
-        if self.keyword("NOT") {
-            return Ok(Expr::Not(Box::new(self.not_expr()?)));
+        let mut count = 0;
+        while self.keyword("NOT") {
+            count += 1;
         }
-        self.equality()
+        let mut expr = self.equality()?;
+        for _ in 0..count {
+            self.wrap()?;
+            expr = Expr::Not(Box::new(expr));
+        }
+        Ok(expr)
+    }
+
+    /// Count a node with one child: the expression that the parser made
+    /// last.
+    fn wrap(&mut self) -> Result<()> {
+        let outer = self.open(self.height);
+        self.close(outer)
     }
 
     fn equality(&mut self) -> Result<Expr> {
         let mut left = self.relational()?;
         loop {
+            let below = self.height;
+            let outer = self.open(below);
             let null = Expr::Literal(Value::Null);
             if self.keyword("ISNULL") {
                 left = compare(CompareOp::Is, left, null);
@@ -87,8 +117,11 @@ impl Parser<'_> {
                     self.in_list(left, negated)?
                 };
             } else {
+                self.height = below;
+                self.tallest = outer;
                 return Ok(left);
             }
+            self.close(outer)?;
         }
     }
 
@@ -128,14 +161,11 @@ impl Parser<'_> {
         let low = self.relational()?;
         self.expect_keyword("AND")?;
         let high = self.relational()?;
-        let range = Expr::And(
-            Box::new(compare(CompareOp::Ge, value.clone(), low)),
-            Box::new(compare(CompareOp::Le, value, high)),
-        );
-        Ok(if negated {
-            Expr::Not(Box::new(range))
-        } else {
-            range
+        Ok(Expr::Between {
+            negated,
+            value: Box::new(value),
+            low: Box::new(low),
+            high: Box::new(high),
         })
     }
 
@@ -216,7 +246,7 @@ impl Parser<'_> {
             } else {
                 return Ok(left);
             };
-            left = compare(op, left, self.bits()?);
+            left = Expr::Compare(op, Box::new(left), self.right(Self::bits)?);
         }
     }
 
@@ -235,8 +265,7 @@ impl Parser<'_> {
             } else {
                 return Ok(left);
             };
-            let right = self.additive()?;
-            left = Expr::Binary(op, Box::new(left), Box::new(right));
+            left = Expr::Binary(op, Box::new(left), self.right(Self::additive)?);
         }
     }
 
@@ -251,8 +280,7 @@ impl Parser<'_> {
             } else {
                 return Ok(left);
             };
-            let right = self.multiplicative()?;
-            left = Expr::Binary(op, Box::new(left), Box::new(right));
+            left = Expr::Binary(op, Box::new(left), self.right(Self::multiplicative)?);
         }
     }
 
@@ -269,8 +297,7 @@ impl Parser<'_> {
             } else {
                 return Ok(left);
             };
-            let right = self.concat()?;
-            left = Expr::Binary(op, Box::new(left), Box::new(right));
+            left = Expr::Binary(op, Box::new(left), self.right(Self::concat)?);
         }
     }
 
@@ -278,8 +305,7 @@ impl Parser<'_> {
     fn concat(&mut self) -> Result<Expr> {
         let mut left = self.operand()?;
         while self.symbol("||") {
-            let right = self.operand()?;
-            left = Expr::Binary(BinaryOp::Concat, Box::new(left), Box::new(right));
+            left = Expr::Binary(BinaryOp::Concat, Box::new(left), self.right(Self::operand)?);
         }
         Ok(left)
     }
@@ -300,56 +326,60 @@ impl Parser<'_> {
         }
     }
 
-    /// A primary expression, or a number with a sign.
+    /// A primary expression after any number of the signs `-`, `+` and `~`.
+    /// A loop reads the signs, so a long row of them does not use the stack.
     pub(super) fn unary(&mut self) -> Result<Expr> {
-        if self.at_keyword("NOT") {
-            return self.not_expr();
-        }
-        if self.symbol("~") {
-            return Ok(Expr::BitNot(Box::new(self.unary()?)));
-        }
-        let minus = self.symbol("-");
-        if !minus && !self.symbol("+") {
-            return self.primary();
+        let mut signs = Vec::new();
+        while let Some(sign) = ["~", "-", "+"].into_iter().find(|s| self.symbol(s)) {
+            signs.push(sign);
         }
         // The smallest integer has no positive form, so the literal after
         // the minus sign is a real. SQLite makes the integer from the text.
         // SQLite folds the sign into the literal even when brackets are
         // between them: `-(9223372036854775808)` is the integer too.
-        if minus {
-            const SMALLEST: &str = "9223372036854775808";
-            let text = |i: usize| self.tokens.get(i).map(|_| self.token_text(i));
-            if text(self.at) == Some(SMALLEST) {
-                self.advance(1);
-                return Ok(Expr::Literal(Value::Integer(i64::MIN)));
-            }
-            let bracketed = self
-                .tokens
-                .get(self.at)
-                .is_some_and(|t| t.token == Token::Symbol("("))
-                && text(self.at + 1) == Some(SMALLEST)
-                && self
-                    .tokens
-                    .get(self.at + 2)
-                    .is_some_and(|t| t.token == Token::Symbol(")"));
-            if bracketed {
-                self.advance(3);
-                return Ok(Expr::Literal(Value::Integer(i64::MIN)));
-            }
+        const SMALLEST: &str = "9223372036854775808";
+        let text = |i: usize| self.tokens.get(i).map(|_| self.token_text(i));
+        let symbol = |i: usize, s| self.tokens.get(i).map(|t| &t.token) == Some(&Token::Symbol(s));
+        let minus = signs.last() == Some(&"-");
+        let bracketed =
+            symbol(self.at, "(") && text(self.at + 1) == Some(SMALLEST) && symbol(self.at + 2, ")");
+        let mut expr = if minus && (bracketed || text(self.at) == Some(SMALLEST)) {
+            signs.pop();
+            self.advance(if bracketed { 3 } else { 1 });
+            self.height = 0;
+            self.wrap()?;
+            Expr::Literal(Value::Integer(i64::MIN))
+        } else if self.at_keyword("NOT") {
+            self.not_expr()?
+        } else {
+            self.primary()?
+        };
+        while let Some(sign) = signs.pop() {
+            self.wrap()?;
+            expr = match (sign, expr) {
+                ("~", inner) => Expr::BitNot(Box::new(inner)),
+                ("+", inner) => inner,
+                (_, Expr::Literal(Value::Integer(i))) => match i.checked_neg() {
+                    Some(negative) => Expr::Literal(Value::Integer(negative)),
+                    None => Expr::Literal(Value::Real(-(i as f64))),
+                },
+                (_, Expr::Literal(Value::Real(r))) => Expr::Literal(Value::Real(-r)),
+                (_, inner) => Expr::Negate(Box::new(inner)),
+            };
         }
-        let inner = self.unary()?;
-        Ok(match inner {
-            Expr::Literal(Value::Integer(i)) if minus => match i.checked_neg() {
-                Some(negative) => Expr::Literal(Value::Integer(negative)),
-                None => Expr::Literal(Value::Real(-(i as f64))),
-            },
-            Expr::Literal(Value::Real(r)) if minus => Expr::Literal(Value::Real(-r)),
-            other if minus => Expr::Negate(Box::new(other)),
-            other => other,
-        })
+        Ok(expr)
     }
 
+    /// A primary expression: a literal, a name, a call, or an expression or
+    /// a query in brackets.
     fn primary(&mut self) -> Result<Expr> {
+        let outer = self.open(0);
+        let primary = self.primary_parts()?;
+        self.close(outer)?;
+        Ok(primary)
+    }
+
+    fn primary_parts(&mut self) -> Result<Expr> {
         let value = match self.peek() {
             Some(Token::Integer(i)) => Value::Integer(*i),
             Some(Token::Real(r)) => Value::Real(*r),

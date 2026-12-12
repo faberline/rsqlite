@@ -30,6 +30,8 @@ path = "tests/it/main.rs"
 
 [lints.rust]
 unsafe_code = "forbid"
+# cargo-fuzz builds with `--cfg fuzzing` (src/fuzzing.rs, fuzz/).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [lints.clippy]
 mod_module_files = "deny"
