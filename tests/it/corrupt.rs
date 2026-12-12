@@ -8,28 +8,13 @@
 //! statement must not run for a long time. The changes come from a
 //! generator with a constant seed, so each run is the same.
 
+use crate::random::Rng;
 use crate::reference::{self, to_val, TempDir, Val};
 use rsqlite::{Database, Error, MemStorage};
 use std::path::PathBuf;
 
 /// The number of changed files that a seed file makes with bytes changed.
 const CHANGES_PER_SEED: usize = 120;
-
-/// A generator of numbers with a constant seed (xorshift64).
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-}
 
 /// The seed files: name and bytes, in the order of the names.
 fn seeds() -> Vec<(String, Vec<u8>)> {
