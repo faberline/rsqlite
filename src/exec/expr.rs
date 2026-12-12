@@ -11,6 +11,7 @@ use super::cast::cast;
 use super::compare::{and, compare, conversion, from_truth, or, truth, Conversion};
 use super::condition::holds;
 use super::function;
+use super::lookup::constant;
 use super::pattern::{escape_of, pattern_value, Escape};
 use super::select::QueryResult;
 use super::table::{Column, Table};
@@ -41,6 +42,11 @@ pub(crate) enum Bound {
     Binary(BinaryOp, Box<Bound>, Box<Bound>),
     Negate(Box<Bound>),
     BitNot(Box<Bound>),
+    /// `+value`: the value, with no affinity.
+    Plus(Box<Bound>),
+    /// An `AND` or an `OR` that one side decided: see `fold`. It has the
+    /// value, and the whole `AND` or `OR` that does not run.
+    Folded(Value, Box<Bound>),
     /// CAST(value AS type), with the affinity of the type.
     Cast(Affinity, Box<Bound>),
     /// `value [NOT] LIKE pattern [ESCAPE c]` or `value [NOT] GLOB pattern`.
@@ -61,6 +67,12 @@ pub(crate) enum Bound {
         low: (Conversion, Box<Bound>),
         high: (Conversion, Box<Bound>),
     },
+    /// `value IS [NOT] TRUE` or `value IS [NOT] FALSE`: see `Expr::IsTruth`.
+    IsTruth {
+        negated: bool,
+        value: Box<Bound>,
+        truth: bool,
+    },
     /// `value [NOT] IN (items)`. The conversion is the one of the affinity of
     /// the value.
     InList(Conversion, bool, Box<Bound>, Vec<Bound>),
@@ -73,9 +85,9 @@ pub(crate) enum Bound {
     },
     /// `name(args)` of a scalar function. The name is in lower case.
     Function(String, Vec<Bound>),
-    /// A value with an affinity, and the name of the column it comes from:
+    /// A value, its affinity, and the name of the column it comes from:
     /// see `Expr::Outer`.
-    Outer(Value, Affinity, Option<String>),
+    Outer(Value, Option<Affinity>, Option<String>),
     /// A subquery that runs for each row: see `Expr::Inner`.
     Subquery(Test, Box<Select>),
     /// `RAISE` in a trigger: see `Expr::Raise`. Its value is an error.
@@ -148,7 +160,7 @@ pub(crate) fn outer_column(
                 let value = eval(&bound, &row)?;
                 return Ok(Some(Expr::Outer {
                     value,
-                    affinity: affinity(&bound, frame.tables).unwrap_or(Affinity::Blob),
+                    affinity: affinity(&bound, frame.tables),
                     name: column_name(&bound, frame.tables),
                 }));
             }
@@ -205,6 +217,25 @@ pub(crate) fn column_at(tables: &[Table], index: usize) -> &Column {
 /// error here.
 pub(crate) fn bind(expr: &Expr, tables: &[Table]) -> Result<Bound> {
     bind_with(expr, tables, &mut None)
+}
+
+/// Bind the names in a `WHERE`, an `ON` or a `HAVING`. The terms of the
+/// `AND` chain at its top do not fold: the reference splits that chain and
+/// runs each term, the terms that read no row first, in order. Each term
+/// binds as `bind_with` does, so a fold below the chain is the same.
+pub(crate) fn bind_condition(
+    expr: &Expr,
+    tables: &[Table],
+    aggregates: &mut Option<Vec<AggregateSpec>>,
+) -> Result<Bound> {
+    match expr {
+        Expr::And(left, right) => {
+            let left = bind_condition(left, tables, aggregates)?;
+            let right = bind_condition(right, tables, aggregates)?;
+            Ok(Bound::And(Box::new(left), Box::new(right)))
+        }
+        other => bind_with(other, tables, aggregates),
+    }
 }
 
 /// Bind the names in `expr`. An aggregate call is added to `aggregates`, and
@@ -272,11 +303,11 @@ pub(crate) fn bind_with(
         }
         Expr::And(left, right) => {
             let (left, right) = bind_pair(left, right, tables, aggregates)?;
-            Bound::And(left, right)
+            fold(true, left, right)
         }
         Expr::Or(left, right) => {
             let (left, right) = bind_pair(left, right, tables, aggregates)?;
-            Bound::Or(left, right)
+            fold(false, left, right)
         }
         Expr::Binary(op, left, right) => {
             let (left, right) = bind_pair(left, right, tables, aggregates)?;
@@ -284,6 +315,7 @@ pub(crate) fn bind_with(
         }
         Expr::Negate(inner) => Bound::Negate(Box::new(bind_with(inner, tables, aggregates)?)),
         Expr::BitNot(inner) => Bound::BitNot(Box::new(bind_with(inner, tables, aggregates)?)),
+        Expr::Plus(inner) => Bound::Plus(Box::new(bind_with(inner, tables, aggregates)?)),
         Expr::Cast { value, affinity } => {
             Bound::Cast(*affinity, Box::new(bind_with(value, tables, aggregates)?))
         }
@@ -295,10 +327,10 @@ pub(crate) fn bind_with(
             escape,
         } => {
             let (value, pattern) = bind_pair(value, pattern, tables, aggregates)?;
-            let escape = match escape.as_deref() {
+            let escape = match escape.as_deref().map(constant) {
                 None => Escape::None,
-                Some(Expr::Literal(literal)) => escape_of(literal)?,
-                Some(_) => {
+                Some(Some(literal)) => escape_of(literal)?,
+                Some(None) => {
                     return Err(Error::Unsupported(
                         "an ESCAPE that is not a constant".into(),
                     ))
@@ -328,6 +360,15 @@ pub(crate) fn bind_with(
                 high: (conversion(own, affinity(&high, tables)), high),
             }
         }
+        Expr::IsTruth {
+            negated,
+            value,
+            truth,
+        } => Bound::IsTruth {
+            negated: *negated,
+            value: Box::new(bind_with(value, tables, aggregates)?),
+            truth: *truth,
+        },
         Expr::InList {
             negated,
             value,
@@ -401,6 +442,37 @@ pub(crate) fn bind_with(
     })
 }
 
+/// `left AND right` (`and`) or `left OR right`. A side that is an integer
+/// literal can decide the value, and then the other side does not run: `0`
+/// makes `AND` 0, and a number from 1 to 2147483647 makes `OR` 1. A side
+/// that folded is such a literal too. The other side is bound before, so its
+/// errors and its aggregates stay.
+fn fold(and: bool, left: Box<Bound>, right: Box<Bound>) -> Bound {
+    // SQLite reads only a number of 32 bits as such a literal.
+    let truth = |bound: &Bound| match bound {
+        Bound::Literal(Value::Integer(i)) | Bound::Folded(Value::Integer(i), _) => match *i {
+            0 => Some(false),
+            1..=0x7fff_ffff => Some(true),
+            _ => None,
+        },
+        _ => None,
+    };
+    let decided = match (truth(&left), truth(&right)) {
+        (Some(side), _) | (_, Some(side)) if side != and => Some(side),
+        (Some(side), Some(_)) => Some(side),
+        _ => None,
+    };
+    let whole = if and {
+        Bound::And(left, right)
+    } else {
+        Bound::Or(left, right)
+    };
+    match decided {
+        Some(value) => Bound::Folded(Value::Integer(i64::from(value)), Box::new(whole)),
+        None => whole,
+    }
+}
+
 fn bind_pair(
     left: &Expr,
     right: &Expr,
@@ -460,10 +532,13 @@ fn resolve(qualifier: &Option<String>, name: &str, tables: &[Table]) -> Result<B
 /// The affinity of an expression: a column has one, other expressions do not.
 pub(crate) fn affinity(bound: &Bound, tables: &[Table]) -> Option<Affinity> {
     match bound {
-        Bound::Column(index) => Some(column_at(tables, *index).affinity),
+        Bound::Column(index) => {
+            let column = column_at(tables, *index);
+            (!column.no_affinity).then_some(column.affinity)
+        }
         Bound::Rowid(_) => Some(Affinity::Integer),
-        Bound::Cast(affinity, _) | Bound::Outer(_, affinity, _) => Some(*affinity),
-        Bound::Subquery(Test::Scalar(affinity), _) => *affinity,
+        Bound::Cast(affinity, _) => Some(*affinity),
+        Bound::Outer(_, affinity, _) | Bound::Subquery(Test::Scalar(affinity), _) => *affinity,
         _ => None,
     }
 }
@@ -509,6 +584,8 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Result<Value> {
         Bound::Negate(inner) => Ok(negate(eval(inner, row)?)),
         Bound::Cast(affinity, inner) => Ok(cast(eval(inner, row)?, *affinity)),
         Bound::BitNot(inner) => Ok(bit_not(eval(inner, row)?)),
+        Bound::Plus(inner) => eval(inner, row),
+        Bound::Folded(value, _) => Ok(value.clone()),
         Bound::Pattern {
             op,
             negated,
@@ -539,6 +616,14 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Result<Value> {
             } else {
                 inside
             }))
+        }
+        Bound::IsTruth {
+            negated,
+            value,
+            truth: wanted,
+        } => {
+            let is = truth(&eval(value, row)?) == Some(*wanted);
+            Ok(Value::Integer(i64::from(is != *negated)))
         }
         Bound::InList(convert, negated, value, items) => {
             eval_in(*convert, *negated, value, items, row)

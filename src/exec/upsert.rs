@@ -1,7 +1,7 @@
 //! The `ON CONFLICT` clauses of an `INSERT` (upsert).
 
 use super::change::set_target;
-use super::expr::{bind, Bound, ROWID_NAMES};
+use super::expr::{bind, bind_condition, Bound, ROWID_NAMES};
 use super::insert::Conflict;
 use super::table::Table;
 use crate::error::{Error, Result};
@@ -122,7 +122,7 @@ pub(super) fn upsert_clauses(table: &Table, upserts: &[Upsert]) -> Result<Vec<Up
                     sets.push((set_target(table, name)?, bound));
                 }
                 let where_clause = match where_clause {
-                    Some(expr) => Some(bind(expr, &tables)?),
+                    Some(expr) => Some(bind_condition(expr, &tables, &mut None)?),
                     None => None,
                 };
                 Action::Update { sets, where_clause }

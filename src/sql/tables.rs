@@ -165,7 +165,9 @@ impl<'a> Walk<'a> {
     fn expr(&mut self, expr: &Expr) {
         match expr {
             Expr::Literal(_) | Expr::Column { .. } | Expr::Outer { .. } | Expr::Inner { .. } => {}
-            Expr::Not(inner) | Expr::Negate(inner) | Expr::BitNot(inner) => self.expr(inner),
+            Expr::Not(inner) | Expr::Negate(inner) | Expr::BitNot(inner) | Expr::Plus(inner) => {
+                self.expr(inner)
+            }
             Expr::Compare(_, left, right)
             | Expr::And(left, right)
             | Expr::Or(left, right)
@@ -198,6 +200,7 @@ impl<'a> Walk<'a> {
                 self.expr(low);
                 self.expr(high);
             }
+            Expr::IsTruth { value, .. } => self.expr(value),
             Expr::InList { value, list, .. } => {
                 self.expr(value);
                 for inner in list {

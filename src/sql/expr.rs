@@ -20,6 +20,16 @@ fn compare(op: CompareOp, left: Expr, right: Expr) -> Expr {
     Expr::Compare(op, Box::new(left), Box::new(right))
 }
 
+/// `+inner`. A `+` changes no value, and it takes the affinity away from a
+/// column, a `CAST` and a subquery. Before another expression it has no
+/// effect.
+fn plus(inner: Expr) -> Expr {
+    match inner {
+        Expr::Column { .. } | Expr::Cast { .. } | Expr::Subquery(_) => Expr::Plus(Box::new(inner)),
+        other => other,
+    }
+}
+
 impl Parser<'_> {
     pub(super) fn expr(&mut self) -> Result<Expr> {
         self.nested(Self::or_expr)
@@ -36,18 +46,43 @@ impl Parser<'_> {
 
     fn or_expr(&mut self) -> Result<Expr> {
         let mut left = self.and_expr()?;
-        while self.keyword("OR") {
-            left = Expr::Or(Box::new(left), self.right(Self::and_expr)?);
+        while self.at_keyword("OR") {
+            left = self.not_folded(left)?;
+            self.advance(1);
+            left = Expr::Or(Box::new(left), self.right(Self::or_operand)?);
         }
         Ok(left)
     }
 
+    fn or_operand(&mut self) -> Result<Expr> {
+        let operand = self.and_expr()?;
+        self.not_folded(operand)
+    }
+
     fn and_expr(&mut self) -> Result<Expr> {
         let mut left = self.not_expr()?;
-        while self.keyword("AND") {
-            left = Expr::And(Box::new(left), self.right(Self::not_expr)?);
+        while self.at_keyword("AND") {
+            left = self.not_folded(left)?;
+            self.advance(1);
+            left = Expr::And(Box::new(left), self.right(Self::and_operand)?);
         }
         Ok(left)
+    }
+
+    fn and_operand(&mut self) -> Result<Expr> {
+        let operand = self.not_expr()?;
+        self.not_folded(operand)
+    }
+
+    /// An operand of `AND` or `OR`. `AND` and `OR` fold an integer that the
+    /// text has as a plain number, but not one that a sign or a parameter
+    /// made. So the tree has `+` before such an integer.
+    fn not_folded(&mut self, operand: Expr) -> Result<Expr> {
+        if matches!(operand, Expr::Literal(Value::Integer(_))) && self.not_folded_end == self.at {
+            self.wrap()?;
+            return Ok(Expr::Plus(Box::new(operand)));
+        }
+        Ok(operand)
     }
 
     /// `NOT`, any number of times, before an equality expression. A loop
@@ -95,7 +130,16 @@ impl Parser<'_> {
                     false => CompareOp::Is,
                 };
                 self.reject(&["DISTINCT"], "IS DISTINCT FROM")?;
-                left = compare(op, left, self.relational()?);
+                let first = self.at;
+                let right = self.relational()?;
+                left = match self.truth_word(first) {
+                    Some(truth) => Expr::IsTruth {
+                        negated: op == CompareOp::IsNot,
+                        value: Box::new(left),
+                        truth,
+                    },
+                    None => compare(op, left, right),
+                };
             } else if let Some((op, negated)) = self.pattern_operator() {
                 let pattern = Box::new(self.relational()?);
                 let escape = if op == PatternOp::Like && self.keyword("ESCAPE") {
@@ -123,6 +167,26 @@ impl Parser<'_> {
             }
             self.close(outer)?;
         }
+    }
+
+    /// Whether the tokens from `first` to the next one are only `TRUE` or
+    /// only `FALSE`, with brackets around it. Then `IS` tests the truth.
+    /// Gives the word: `true` for `TRUE`.
+    fn truth_word(&self, first: usize) -> Option<bool> {
+        let symbol =
+            |at: usize, text| self.tokens.get(at).map(|t| &t.token) == Some(&Token::Symbol(text));
+        let mut word = first;
+        while symbol(word, "(") {
+            word += 1;
+        }
+        let truth = match self.tokens.get(word).map(|t| &t.token) {
+            Some(Token::Word(_)) if self.token_text(word).eq_ignore_ascii_case("TRUE") => true,
+            Some(Token::Word(_)) if self.token_text(word).eq_ignore_ascii_case("FALSE") => false,
+            _ => return None,
+        };
+        let opened = word - first;
+        let bare = self.at == word + 1 + opened && (0..opened).all(|i| symbol(word + 1 + i, ")"));
+        bare.then_some(truth)
     }
 
     /// `LIKE` or `GLOB`, with `NOT` before it. Takes the tokens when they are
@@ -333,19 +397,17 @@ impl Parser<'_> {
         while let Some(sign) = ["~", "-", "+"].into_iter().find(|s| self.symbol(s)) {
             signs.push(sign);
         }
-        // The smallest integer has no positive form, so the literal after
-        // the minus sign is a real. SQLite makes the integer from the text.
-        // SQLite folds the sign into the literal even when brackets are
-        // between them: `-(9223372036854775808)` is the integer too.
-        const SMALLEST: &str = "9223372036854775808";
-        let text = |i: usize| self.tokens.get(i).map(|_| self.token_text(i));
-        let symbol = |i: usize, s| self.tokens.get(i).map(|t| &t.token) == Some(&Token::Symbol(s));
-        let minus = signs.last() == Some(&"-");
-        let bracketed =
-            symbol(self.at, "(") && text(self.at + 1) == Some(SMALLEST) && symbol(self.at + 2, ")");
-        let mut expr = if minus && (bracketed || text(self.at) == Some(SMALLEST)) {
-            signs.pop();
-            self.advance(if bracketed { 3 } else { 1 });
+        let signed = !signs.is_empty();
+        // A `+` has no effect on a number, so only the sign before the `+`
+        // signs counts here.
+        let last = signs.iter().rposition(|sign| *sign != "+");
+        let smallest = match last {
+            Some(last) if signs[last] == "-" => self.smallest_integer()?,
+            _ => None,
+        };
+        let mut expr = if let Some(end) = smallest {
+            signs.truncate(last.unwrap_or(0));
+            self.at = end;
             self.height = 0;
             self.wrap()?;
             Expr::Literal(Value::Integer(i64::MIN))
@@ -358,7 +420,7 @@ impl Parser<'_> {
             self.wrap()?;
             expr = match (sign, expr) {
                 ("~", inner) => Expr::BitNot(Box::new(inner)),
-                ("+", inner) => inner,
+                ("+", inner) => plus(inner),
                 (_, Expr::Literal(Value::Integer(i))) => match i.checked_neg() {
                     Some(negative) => Expr::Literal(Value::Integer(negative)),
                     None => Expr::Literal(Value::Real(-(i as f64))),
@@ -367,7 +429,48 @@ impl Parser<'_> {
                 (_, inner) => Expr::Negate(Box::new(inner)),
             };
         }
+        if signed && matches!(expr, Expr::Literal(Value::Integer(_))) {
+            self.not_folded_end = self.at;
+        }
         Ok(expr)
+    }
+
+    /// The smallest integer, after a `-` sign that the parser read. It is
+    /// the number `9223372036854775808` or the hex number `0x8000000000000000`
+    /// with any number of `+` signs and of brackets around it. SQLite folds
+    /// the sign into the number, so the result is an integer, and for the hex
+    /// number an error. Gives the index of the token after the number and its
+    /// closing brackets, or `None` when this is not the text.
+    fn smallest_integer(&mut self) -> Result<Option<usize>> {
+        const SMALLEST: &str = "9223372036854775808";
+        let mut at = self.at;
+        let mut opened = 0;
+        while let Some(token) = self.tokens.get(at) {
+            match token.token {
+                Token::Symbol("(") => opened += 1,
+                Token::Symbol("+") => {}
+                _ => break,
+            }
+            at += 1;
+        }
+        let hex = match self.tokens.get(at).map(|token| &token.token) {
+            Some(Token::Real(_)) if self.token_text(at) == SMALLEST => false,
+            Some(Token::Integer(i64::MIN)) => true,
+            _ => return Ok(None),
+        };
+        let number = at;
+        at += 1;
+        for _ in 0..opened {
+            if self.tokens.get(at).map(|token| &token.token) != Some(&Token::Symbol(")")) {
+                return Ok(None);
+            }
+            at += 1;
+        }
+        if hex {
+            let text = self.token_text(number);
+            return Err(Error::Syntax(format!("hex literal too big: -{text}")));
+        }
+        Ok(Some(at))
     }
 
     /// A primary expression: a literal, a name, a call, or an expression or
@@ -389,7 +492,9 @@ impl Parser<'_> {
             Some(Token::Param(text)) => {
                 let text = text.clone();
                 self.advance(1);
-                return self.param(&text);
+                let param = self.param(&text)?;
+                self.not_folded_end = self.at;
+                return Ok(param);
             }
             Some(Token::Word(_)) | Some(Token::Quoted(_)) => return self.word(),
             _ => return Err(self.syntax_error()),
@@ -409,7 +514,11 @@ impl Parser<'_> {
         if self.at_symbol(",") {
             return Err(unsupported("a row value"));
         }
+        let inside = self.at;
         self.expect_symbol(")")?;
+        if self.not_folded_end == inside {
+            self.not_folded_end = self.at;
+        }
         Ok(expr)
     }
 

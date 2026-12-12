@@ -120,6 +120,8 @@ pub(super) struct Parser<'a> {
     pub(super) tallest: usize,
     /// The parser reads the `WHEN` or the body of a trigger: `RAISE` is allowed.
     pub(super) in_trigger: bool,
+    /// The token after the last integer that a sign or a parameter made.
+    pub(super) not_folded_end: usize,
 }
 
 impl Parser<'_> {
@@ -419,6 +421,7 @@ pub fn parse_statement_temp(
             height: 0,
             tallest: 0,
             in_trigger: false,
+            not_folded_end: usize::MAX,
         };
         let statement = parser.statement()?;
         if parser.peek().is_some() {

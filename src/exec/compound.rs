@@ -199,22 +199,54 @@ fn sort_index(
         Expr::Column { table, name } => names
             .iter()
             .zip(selects)
-            .find_map(|(names, select)| part_column(names, select, table.as_deref(), name))
+            .find_map(|(names, select)| part_column(names, select, table.as_deref(), name, false))
             .ok_or_else(no_match),
+        // `+name` has to be the same text as a result column: `SELECT +a ...
+        // ORDER BY +a`.
+        Expr::Plus(inner) => match inner.as_ref() {
+            Expr::Column { table, name } => names
+                .iter()
+                .zip(selects)
+                .find_map(|(names, select)| {
+                    part_column(names, select, table.as_deref(), name, true)
+                })
+                .ok_or_else(no_match),
+            _ => Err(no_match()),
+        },
         _ => Err(no_match()),
     }
 }
 
+/// Whether the column `column_table.column_name` of a result column is the
+/// name `table.name` of an `ORDER BY` term.
+fn same_column(
+    select: &Select,
+    table: Option<&str>,
+    name: &str,
+    column_table: &Option<String>,
+    column_name: &str,
+) -> bool {
+    column_name.eq_ignore_ascii_case(name)
+        && match (table, column_table) {
+            (None, _) => true,
+            (Some(qualifier), Some(column_table)) => column_table.eq_ignore_ascii_case(qualifier),
+            (Some(qualifier), None) => from_has(select, qualifier),
+        }
+}
+
 /// The index of the column of one part that a name in `ORDER BY` means: a
 /// result name (when the name is not qualified), or else a plain column of
-/// the part. A result name wins over a column of the same name.
+/// the part. A result name wins over a column of the same name. With `plus`
+/// the name has a `+` before it, and the column of the part must have it
+/// too: there is no result name.
 fn part_column(
     names: &[String],
     select: &Select,
     table: Option<&str>,
     name: &str,
+    plus: bool,
 ) -> Option<usize> {
-    if table.is_none() {
+    if table.is_none() && !plus {
         if let Some(index) = names.iter().position(|n| n.eq_ignore_ascii_case(name)) {
             return Some(index);
         }
@@ -228,26 +260,36 @@ fn part_column(
     {
         return None;
     }
-    select.columns.iter().position(|column| match column {
-        ResultColumn::Expr {
-            expr:
+    select
+        .columns
+        .iter()
+        .position(|column| match (plus, column) {
+            (
+                false,
+                ResultColumn::Expr {
+                    expr:
+                        Expr::Column {
+                            table: column_table,
+                            name: column_name,
+                        },
+                    ..
+                },
+            ) => same_column(select, table, name, column_table, column_name),
+            (
+                true,
+                ResultColumn::Expr {
+                    expr: Expr::Plus(inner),
+                    ..
+                },
+            ) => match inner.as_ref() {
                 Expr::Column {
                     table: column_table,
                     name: column_name,
-                },
-            ..
-        } => {
-            column_name.eq_ignore_ascii_case(name)
-                && match (table, column_table) {
-                    (None, _) => true,
-                    (Some(qualifier), Some(column_table)) => {
-                        column_table.eq_ignore_ascii_case(qualifier)
-                    }
-                    (Some(qualifier), None) => from_has(select, qualifier),
-                }
-        }
-        _ => false,
-    })
+                } => same_column(select, table, name, column_table, column_name),
+                _ => false,
+            },
+            _ => false,
+        })
 }
 
 /// True when a table of `FROM` has this name or alias.

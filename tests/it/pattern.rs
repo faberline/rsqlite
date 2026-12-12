@@ -1,6 +1,6 @@
 //! `LIKE` and `GLOB`, compared with the reference program.
 
-use crate::differential::{same_all, same_error};
+use crate::differential::{rsqlite_rows, same_all, same_error};
 use crate::reference::{self, TempDir};
 use crate::write::Twins;
 
@@ -124,4 +124,24 @@ fn a_change_with_a_pattern_matches_the_reference() {
     assert!(twins.step("DELETE FROM t WHERE a LIKE 'a%'"));
     assert!(twins.step("UPDATE t SET b = 0 WHERE a GLOB '[A-Z]*'"));
     twins.compare(&["t"]);
+}
+
+#[test]
+fn an_escape_can_come_from_a_subquery_or_a_trigger_row() {
+    let setup = "CREATE TABLE t(a, e); CREATE TABLE log(x); \
+        CREATE TRIGGER r AFTER INSERT ON t BEGIN \
+        INSERT INTO log SELECT '50%' LIKE new.a ESCAPE new.e; END;";
+    let twins = Twins::new("escape_source", setup);
+    twins.step("INSERT INTO t VALUES('50!%', '!'), ('50%', NULL), ('5011', 1), ('50#%', '!')");
+    twins.compare(&["t", "log"]);
+    for escape in [
+        "(SELECT '!')",
+        "(SELECT NULL)",
+        "(SELECT 1)",
+        "+(SELECT '!')",
+    ] {
+        let sql = format!("SELECT a LIKE '50!!!%' ESCAPE {escape} FROM t");
+        let want = reference::query(&twins.theirs, &sql).unwrap();
+        assert_eq!(rsqlite_rows(&twins.ours, &sql).unwrap(), want, "{sql}");
+    }
 }

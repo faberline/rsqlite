@@ -54,6 +54,12 @@ fn jumps(bound: &Bound, row: &Row, when: bool, null: bool) -> Result<bool> {
                 least.unwrap_or(null) && against(CompareOp::Le, &value, high, row)?.unwrap_or(null)
             }
         }
+        // `a IS TRUE` is never NULL; its operand runs as a condition too.
+        Bound::IsTruth {
+            negated,
+            value,
+            truth,
+        } => (jumps(value, row, *truth, false)? != *negated) == when,
         _ => truth(&eval(bound, row)?).map_or(null, |value| value == when),
     })
 }
@@ -62,11 +68,13 @@ fn jumps(bound: &Bound, row: &Row, when: bool, null: bool) -> Result<bool> {
 /// aggregate and no subquery that runs for each row.
 pub(crate) fn is_constant(bound: &Bound) -> bool {
     match bound {
-        Bound::Literal(_) | Bound::Outer(..) => true,
+        Bound::Literal(_) | Bound::Outer(..) | Bound::Folded(..) => true,
         Bound::Column(_) | Bound::Rowid(_) | Bound::Aggregate(_) | Bound::Subquery(..) => false,
-        Bound::Not(inner) | Bound::Negate(inner) | Bound::BitNot(inner) | Bound::Cast(_, inner) => {
-            is_constant(inner)
-        }
+        Bound::Not(inner)
+        | Bound::Negate(inner)
+        | Bound::BitNot(inner)
+        | Bound::Plus(inner)
+        | Bound::Cast(_, inner) => is_constant(inner),
         Bound::Compare(_, _, left, right)
         | Bound::And(left, right)
         | Bound::Or(left, right)
@@ -75,6 +83,7 @@ pub(crate) fn is_constant(bound: &Bound) -> bool {
         Bound::Between {
             value, low, high, ..
         } => is_constant(value) && is_constant(&low.1) && is_constant(&high.1),
+        Bound::IsTruth { value, .. } => is_constant(value),
         Bound::InList(_, _, value, items) => is_constant(value) && items.iter().all(is_constant),
         Bound::Case {
             base,
@@ -175,7 +184,7 @@ mod tests {
 
     #[test]
     fn each_kind_of_expression_is_constant_only_without_the_row() {
-        let outer = Bound::Outer(Value::Null, Affinity::Blob, None);
+        let outer = Bound::Outer(Value::Null, None, None);
         let pattern = |value: Box<Bound>| Bound::Pattern {
             op: PatternOp::Like,
             negated: false,
@@ -201,6 +210,13 @@ mod tests {
             Bound::Not(one()),
             Bound::Negate(one()),
             Bound::BitNot(one()),
+            Bound::Plus(one()),
+            Bound::IsTruth {
+                negated: false,
+                value: one(),
+                truth: true,
+            },
+            Bound::Folded(Value::Integer(0), Box::new(Bound::And(one(), column()))),
             Bound::Cast(Affinity::Text, one()),
             Bound::Compare(CompareOp::Eq, Conversion::None, one(), one()),
             Bound::And(one(), one()),
@@ -225,6 +241,12 @@ mod tests {
             Bound::Aggregate(0),
             Bound::Subquery(Test::Exists, select),
             Bound::Not(column()),
+            Bound::Plus(column()),
+            Bound::IsTruth {
+                negated: true,
+                value: column(),
+                truth: false,
+            },
             Bound::Compare(CompareOp::Eq, Conversion::None, one(), column()),
             Bound::Binary(BinaryOp::Add, column(), one()),
             pattern(column()),

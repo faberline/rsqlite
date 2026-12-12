@@ -12,6 +12,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `x IS TRUE`, `x IS NOT TRUE`, `x IS FALSE` and `x IS NOT FALSE` with a
+  real, text or blob value compared the value with 1 or 0. Now the word gives
+  the truth of the value, and the result is never NULL. `2 IS +TRUE` and
+  `2 = TRUE` still compare numbers.
+- A `+` before a column, a `CAST` or a subquery gave the value the affinity of
+  the operand. Now the value has no affinity, as in the reference version, so
+  `+a = '1'` compares as the reference version does. `ORDER BY +1` is a
+  position, `ORDER BY +name` is the result alias only when no column has the
+  name, and the name of the result column of `+a` is `+a`.
+- A column of a view, a subquery in `FROM` or a common table expression with no
+  affinity (`SELECT a + 0 AS x`) did not compare as text with a text column.
+- `-9223372036854775808` behind brackets or `+` signs (`-(9223372036854775808)`,
+  `-+9223372036854775808`) was a real. Now it is the smallest integer.
+  `-0x8000000000000000` (also with brackets) gives the error "hex literal too
+  big".
+- `x AND 0` and `x OR 1` ran `x`, so an error in `x` came out. Now the
+  literal decides, as in the reference version. See "Known differences".
 - A statement with deep nesting, or a long row of operators, made the program
   stop with a stack overflow. Now it gives an error: "Recursion limit" over 100
   levels of expressions and queries, and "Expression tree is too large

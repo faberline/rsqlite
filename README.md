@@ -192,9 +192,12 @@ A statement text can have more than one statement, with `;` between them.
   - Another name for the one table in `FROM`: `FROM t AS x` or `FROM t x`.
     The qualifier of a column is then `x`, and `t.a` is an error.
   - `WHERE` with `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NOT`,
-    `IS NULL`, `IS NOT NULL`, `AND`, `OR`, `NOT` and parentheses. The
+    `IS NULL`, `IS NOT NULL`, `IS [NOT] TRUE`, `IS [NOT] FALSE`, `AND`, `OR`,
+    `NOT` and parentheses. `x IS TRUE` and `x IS FALSE` are never NULL. The
     comparison of values of different types and the column affinity rules
-    are the rules of the reference version.
+    are the rules of the reference version. A `+` before a column, a `CAST`
+    or a subquery gives the value no affinity, as in the reference version.
+    `IS NOT DISTINCT FROM` is not supported.
   - `LIKE` and `GLOB`, also with `NOT`, in every expression. `LIKE` has
     `ESCAPE` with a constant of one character. `LIKE` ignores the case of
     ASCII letters only; `GLOB` is case-sensitive and has `*`, `?`, `[...]`
@@ -440,6 +443,18 @@ expression) is read-only. `SELECT` on one table uses an index for `WHERE col = l
 ## Known differences from SQLite 3.54.1
 
 These are the differences in the features that `rsqlite` has.
+
+- **`AND` with 0 and `OR` with a number.** As in the reference version,
+  `x AND 0` and `x OR 1` do not run `x` when the 0 or the number is a literal
+  (also `FALSE`, `TRUE`, `0x0` and brackets). Only the whole numbers 1 to
+  2147483647 fold in `OR`; `+0`, `0.0`, `NULL` and `(1 = 2)` do not fold.
+  `rsqlite` folds when it binds the names, so `nosuch AND 0` gives the error
+  "no such column" and the reference version gives 0. The terms of the
+  top-level `AND` chain of a `WHERE`, an `ON` or a `HAVING` do not fold, as in
+  the reference version. A subquery that reads no column of the outer row
+  runs before the fold, so an error in `(SELECT ...) AND 0` comes out in
+  `rsqlite` only. `-0x8000000000000000 AND 0` gives the error "hex literal too
+  big" in `rsqlite`, and the reference version gives 0.
 
 - **Errors in a trigger body.** An error in a trigger body other than a `NEW`
   or `OLD` name (for example a missing table) comes when the trigger fires.

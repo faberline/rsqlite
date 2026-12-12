@@ -3,7 +3,7 @@
 
 use super::compare::apply_affinity;
 use super::condition::Filter;
-use super::expr::{bind, eval, Row, ROWID_NAMES};
+use super::expr::{bind, bind_condition, eval, Row, ROWID_NAMES};
 use super::insert::{
     action_for, check_constraints, conflicts, fail, resolve_conflicts, stored_row,
 };
@@ -31,7 +31,7 @@ fn matching(
     let filter = Filter::new(
         filter
             .as_ref()
-            .map(|expr| bind(expr, std::slice::from_ref(table)))
+            .map(|expr| bind_condition(expr, std::slice::from_ref(table), &mut None))
             .transpose()?,
     );
     // The terms that read nothing of the rows run once, before the rows.
