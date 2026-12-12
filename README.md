@@ -450,14 +450,18 @@ These are the differences in the features that `rsqlite` has.
   queries, one in the other (brackets, the arguments of a function, `CASE`,
   a subquery). A deeper statement gives the error "Recursion limit". The tree
   of one expression can have the height 500: `1 + 1 + ...` with 499 operators.
-  A higher one gives "Expression tree is too large (maximum depth 500)".
+  Brackets and a sign before an operand count one more. A higher one gives "Expression tree is too large (maximum depth 500)".
   SQLite has the same two errors at larger depths: the height 1000, and a
   nesting that changes with the statement (for example 2493 brackets). For a
   subquery in an expression SQLite counts more height: it accepts 43 levels,
   and `rsqlite` accepts 49. The limits keep the stack small: a statement at
   the limits needs a stack of 2 MiB in a release build and 8 MiB in a debug
-  build. A table, a view or a trigger of a file that SQLite wrote, with an
-  expression over these limits, gives the same errors.
+  build. A view of a file that SQLite wrote, with an expression over these
+  limits, gives the same errors. A table with such a `CHECK`, default value or
+  trigger can be read, and a change to it gives an error. The limits are for
+  one statement: a chain of 1000 and more views, common table expressions or
+  triggers, where each one uses the one before it, can stop the program with a
+  stack overflow.
 
 - **The time of the write to `sqlite_sequence`.** `rsqlite` writes the `seq`
   of an `AUTOINCREMENT` table for each row. SQLite keeps it in memory and

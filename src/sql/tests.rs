@@ -1027,11 +1027,13 @@ fn in_list(items: Vec<Expr>, negated: bool) -> Expr {
     }
 }
 
-fn between_range() -> Expr {
-    Expr::And(
-        Box::new(cmp(CompareOp::Ge, col("a"), int(1))),
-        Box::new(cmp(CompareOp::Le, col("a"), int(2))),
-    )
+fn between(negated: bool, low: Expr, high: Expr) -> Expr {
+    Expr::Between {
+        negated,
+        value: Box::new(col("a")),
+        low: Box::new(low),
+        high: Box::new(high),
+    }
 }
 
 #[test]
@@ -1054,28 +1056,17 @@ fn in_list_parses() {
 
 #[test]
 fn between_parses() {
-    assert_eq!(expr("a BETWEEN 1 AND 2"), between_range());
-    assert_eq!(
-        expr("a NOT BETWEEN 1 AND 2"),
-        Expr::Not(Box::new(between_range()))
-    );
+    let range = || between(false, int(1), int(2));
+    assert_eq!(expr("a BETWEEN 1 AND 2"), range());
+    assert_eq!(expr("a NOT BETWEEN 1 AND 2"), between(true, int(1), int(2)));
     // The `AND` of `BETWEEN` is not the `AND` operator.
     assert_eq!(
         expr("a BETWEEN 1 AND 2 AND b"),
-        Expr::And(Box::new(between_range()), Box::new(col("b")))
+        Expr::And(Box::new(range()), Box::new(col("b")))
     );
     let sum = Expr::Binary(BinaryOp::Add, Box::new(int(1)), Box::new(int(1)));
-    assert_eq!(
-        expr("a BETWEEN 1 + 1 AND 3 < 4"),
-        Expr::And(
-            Box::new(cmp(CompareOp::Ge, col("a"), sum)),
-            Box::new(cmp(
-                CompareOp::Le,
-                col("a"),
-                cmp(CompareOp::Lt, int(3), int(4))
-            )),
-        )
-    );
+    let less = cmp(CompareOp::Lt, int(3), int(4));
+    assert_eq!(expr("a BETWEEN 1 + 1 AND 3 < 4"), between(false, sum, less));
 }
 
 #[test]

@@ -7,6 +7,7 @@ mod alter;
 mod alter_local;
 mod arith;
 mod autoincrement;
+mod between;
 mod cast;
 mod change;
 mod check_default;

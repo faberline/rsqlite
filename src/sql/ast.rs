@@ -72,6 +72,14 @@ pub enum Expr {
         distinct: bool,
         separator: Option<Box<Expr>>,
     },
+    /// `value [NOT] BETWEEN low AND high`. `value` is here one time: a tree
+    /// with a copy for each bound doubles with each link of a chain.
+    Between {
+        negated: bool,
+        value: Box<Expr>,
+        low: Box<Expr>,
+        high: Box<Expr>,
+    },
     /// `value [NOT] IN (list)`.
     InList {
         negated: bool,

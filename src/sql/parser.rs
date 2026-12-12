@@ -170,7 +170,6 @@ impl Parser<'_> {
         &self.sql[token.start..token.end]
     }
 
-    /// The error for the next token, with the words of SQLite.
     /// Run `parse` one level deeper. Each expression and each query is a
     /// level.
     pub(super) fn nested<T>(&mut self, parse: fn(&mut Self) -> Result<T>) -> Result<T> {
@@ -201,6 +200,7 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// The error for the next token, with the words of SQLite.
     pub(super) fn syntax_error(&self) -> Error {
         if self.at < self.tokens.len() {
             let text = self.token_text(self.at);

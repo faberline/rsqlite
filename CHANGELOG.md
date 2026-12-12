@@ -16,6 +16,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stop with a stack overflow. Now it gives an error: "Recursion limit" over 100
   levels of expressions and queries, and "Expression tree is too large
   (maximum depth 500)" for an expression whose tree is higher than 500.
+- A chain of `BETWEEN` (`a BETWEEN 1 AND 2 BETWEEN ...`) used two times more
+  memory and time for each link. The value of `BETWEEN` now runs one time.
 
 ## [0.4.0] - 2026-12-12
 

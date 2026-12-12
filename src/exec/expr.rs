@@ -53,6 +53,14 @@ pub(crate) enum Bound {
     },
     /// The result of the aggregate call with this index in the `SELECT`.
     Aggregate(usize),
+    /// `value [NOT] BETWEEN low AND high`. Each bound has the conversion of
+    /// its comparison with the value.
+    Between {
+        negated: bool,
+        value: Box<Bound>,
+        low: (Conversion, Box<Bound>),
+        high: (Conversion, Box<Bound>),
+    },
     /// `value [NOT] IN (items)`. The conversion is the one of the affinity of
     /// the value.
     InList(Conversion, bool, Box<Bound>, Vec<Bound>),
@@ -304,6 +312,22 @@ pub(crate) fn bind_with(
                 pattern,
             }
         }
+        Expr::Between {
+            negated,
+            value,
+            low,
+            high,
+        } => {
+            let value = bind_with(value, tables, aggregates)?;
+            let (low, high) = bind_pair(low, high, tables, aggregates)?;
+            let own = affinity(&value, tables);
+            Bound::Between {
+                negated: *negated,
+                value: Box::new(value),
+                low: (conversion(own, affinity(&low, tables)), low),
+                high: (conversion(own, affinity(&high, tables)), high),
+            }
+        }
         Expr::InList {
             negated,
             value,
@@ -500,6 +524,22 @@ pub(crate) fn eval(bound: &Bound, row: &Row) -> Result<Value> {
         )),
         // The executor replaces each aggregate by its result before this.
         Bound::Aggregate(_) => Ok(Value::Null),
+        Bound::Between {
+            negated,
+            value,
+            low,
+            high,
+        } => {
+            let value = eval(value, row)?;
+            let least = against(CompareOp::Ge, &value, low, row)?;
+            let most = against(CompareOp::Le, &value, high, row)?;
+            let inside = and(least, most);
+            Ok(from_truth(if *negated {
+                inside.map(|t| !t)
+            } else {
+                inside
+            }))
+        }
         Bound::InList(convert, negated, value, items) => {
             eval_in(*convert, *negated, value, items, row)
         }
@@ -553,6 +593,21 @@ fn eval_subquery(test: &Test, select: &Select, row: &Row) -> Result<Value> {
             eval_in(*convert, *negated, value, &items, row)
         }
     }
+}
+
+/// The comparison of `value` with a bound of `BETWEEN`.
+pub(super) fn against(
+    op: CompareOp,
+    value: &Value,
+    (convert, bound): &(Conversion, Box<Bound>),
+    row: &Row,
+) -> Result<Option<bool>> {
+    Ok(truth(&compare(
+        op,
+        value.clone(),
+        eval(bound, row)?,
+        *convert,
+    )))
 }
 
 /// `value [NOT] IN (items)`. The items are read in order, and the first
@@ -1020,6 +1075,7 @@ mod tests {
         assert_eq!(run(&t, "a NOT BETWEEN 1 AND 5", &values), Value::Integer(0));
         assert_eq!(run(&t, "a BETWEEN NULL AND 9", &values), Value::Null);
         assert_eq!(run(&t, "a BETWEEN 6 AND NULL", &values), Value::Integer(0));
+        assert_eq!(run(&t, "a NOT BETWEEN NULL AND 9", &values), Value::Null);
     }
 
     #[test]

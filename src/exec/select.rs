@@ -180,6 +180,17 @@ fn expand_aliases(expr: &Expr, select: &Select, tables: &[Table]) -> Expr {
             pattern: expand(pattern),
             escape: escape.as_deref().map(expand),
         },
+        Expr::Between {
+            negated,
+            value,
+            low,
+            high,
+        } => Expr::Between {
+            negated: *negated,
+            value: expand(value),
+            low: expand(low),
+            high: expand(high),
+        },
         Expr::InList {
             negated,
             value,
@@ -283,6 +294,9 @@ fn has_aggregate(bound: &Bound) -> bool {
         | Bound::Or(left, right)
         | Bound::Binary(_, left, right) => has_aggregate(left) || has_aggregate(right),
         Bound::Pattern { value, pattern, .. } => has_aggregate(value) || has_aggregate(pattern),
+        Bound::Between {
+            value, low, high, ..
+        } => has_aggregate(value) || has_aggregate(&low.1) || has_aggregate(&high.1),
         Bound::InList(_, _, value, items) => {
             has_aggregate(value) || items.iter().any(has_aggregate)
         }
@@ -601,6 +615,17 @@ fn substitute(bound: &Bound, results: &[Value], has_row: bool) -> Bound {
             escape: *escape,
             value: sub(value),
             pattern: sub(pattern),
+        },
+        Bound::Between {
+            negated,
+            value,
+            low,
+            high,
+        } => Bound::Between {
+            negated: *negated,
+            value: sub(value),
+            low: (low.0, sub(&low.1)),
+            high: (high.0, sub(&high.1)),
         },
         Bound::InList(convert, negated, value, items) => Bound::InList(
             *convert,

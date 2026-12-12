@@ -557,3 +557,9 @@ fn the_height_counts_the_tallest_child() {
     };
     assert_eq!(first_refused(brackets, 70), (80, TOO_LARGE.to_string()));
 }
+
+#[test]
+fn a_chain_of_between_does_not_copy_its_value() {
+    let chain = format!("SELECT a{} FROM t", " NOT BETWEEN b AND c".repeat(400));
+    assert!(on_a_large_stack(chain).is_ok());
+}

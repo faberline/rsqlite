@@ -161,14 +161,11 @@ impl Parser<'_> {
         let low = self.relational()?;
         self.expect_keyword("AND")?;
         let high = self.relational()?;
-        let range = Expr::And(
-            Box::new(compare(CompareOp::Ge, value.clone(), low)),
-            Box::new(compare(CompareOp::Le, value, high)),
-        );
-        Ok(if negated {
-            Expr::Not(Box::new(range))
-        } else {
-            range
+        Ok(Expr::Between {
+            negated,
+            value: Box::new(value),
+            low: Box::new(low),
+            high: Box::new(high),
         })
     }
 
