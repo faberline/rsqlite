@@ -366,3 +366,98 @@ fn many_upserts_with_triggers_keep_the_file_correct() {
     }
     twins.compare(&["t", "log"]);
 }
+
+#[test]
+fn a_clause_that_cannot_take_a_row_is_not_checked() {
+    let bad =
+        "CREATE TRIGGER g AFTER UPDATE OF d ON t BEGIN INSERT INTO log VALUES(new.nosuch); END";
+    let message = "no such column: new.nosuch";
+    // (the table, the statement, whether the name check runs)
+    let key_b = "CREATE TABLE t(a INTEGER PRIMARY KEY, b UNIQUE, c, d)";
+    let key_b_d = "CREATE TABLE t(a INTEGER PRIMARY KEY, b UNIQUE, c, d UNIQUE)";
+    let no_key = "CREATE TABLE t(a INTEGER PRIMARY KEY, c, d)";
+    let no_alias = "CREATE TABLE t(b UNIQUE, c, d)";
+    let cases = [
+        // The statement gives no rowid: the rowid has no conflict.
+        (key_b, "INSERT INTO t(b) VALUES(98) ON CONFLICT(a) DO UPDATE SET d=1", false),
+        (key_b, "INSERT INTO t(b) SELECT 5 WHERE true ON CONFLICT(a) DO UPDATE SET d=1", false),
+        (key_b, "INSERT INTO t(a,b) VALUES(NULL,98) ON CONFLICT(a) DO UPDATE SET d=1", true),
+        (key_b, "INSERT INTO t VALUES(NULL,98,1,1) ON CONFLICT(a) DO UPDATE SET d=1", true),
+        (key_b, "INSERT INTO t(rowid,b) VALUES(7,98) ON CONFLICT(a) DO UPDATE SET d=1", true),
+        (no_alias, "INSERT INTO t VALUES(98,1,1) ON CONFLICT(rowid) DO UPDATE SET d=1", false),
+        (no_alias, "INSERT INTO t(rowid,b) VALUES(5,1) ON CONFLICT(rowid) DO UPDATE SET d=1", true),
+        // A clause without a target takes the keys that are left.
+        (key_b, "INSERT INTO t(b) VALUES(98) ON CONFLICT DO UPDATE SET d=1", true),
+        (no_key, "INSERT INTO t(d) VALUES(98) ON CONFLICT DO UPDATE SET d=1", false),
+        (no_key, "INSERT INTO t(a,d) VALUES(1,2) ON CONFLICT DO UPDATE SET d=1", true),
+        (
+            key_b,
+            "INSERT INTO t(b) VALUES(98) ON CONFLICT(b) DO UPDATE SET b=1 ON CONFLICT DO UPDATE SET d=1",
+            false,
+        ),
+        (
+            key_b,
+            "INSERT INTO t(b) VALUES(98) ON CONFLICT(b) DO NOTHING ON CONFLICT DO UPDATE SET d=1",
+            false,
+        ),
+        (
+            key_b_d,
+            "INSERT INTO t(b) VALUES(98) ON CONFLICT(b) DO UPDATE SET b=1 ON CONFLICT DO UPDATE SET d=1",
+            true,
+        ),
+        (
+            no_key,
+            "INSERT INTO t(a,d) VALUES(1,2) ON CONFLICT(a) DO UPDATE SET c=1 ON CONFLICT DO UPDATE SET d=1",
+            false,
+        ),
+        (
+            key_b,
+            "INSERT INTO t(a,b) VALUES(1,2) ON CONFLICT(b) DO UPDATE SET b=1 ON CONFLICT DO UPDATE SET d=1",
+            true,
+        ),
+        // An earlier clause has the same key.
+        (
+            key_b,
+            "INSERT INTO t(a,b) VALUES(1,2) ON CONFLICT(b) DO UPDATE SET b=1 ON CONFLICT(b) DO UPDATE SET d=1",
+            false,
+        ),
+    ];
+    for (index, (table, sql, checked)) in cases.into_iter().enumerate() {
+        let setup = format!("{table}; CREATE TABLE log(x);");
+        let twins = Twins::new(&format!("upsert-trigger-reach-{index}"), &setup);
+        assert!(twins.step(bad));
+        assert_eq!(twins.step(sql), !checked, "{sql}");
+        if checked {
+            let got = crate::write::run(&twins.ours, sql).unwrap_err().to_string();
+            assert!(got.contains(message), "{sql}: {got}");
+        }
+        twins.compare(&["t", "log"]);
+    }
+}
+
+#[test]
+fn a_trigger_that_inserts_gets_the_rowids_after_the_row() {
+    let setup = "CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT, b UNIQUE, c); \
+        INSERT INTO t VALUES(1,10,'x'),(2,20,'y');";
+    for time in ["BEFORE", "AFTER"] {
+        let twins = Twins::new(&format!("upsert-trigger-sequence-{time}"), setup);
+        assert!(twins.step(&format!(
+            "CREATE TRIGGER g {time} UPDATE ON t BEGIN \
+                INSERT INTO t(b) VALUES(old.b*100); INSERT INTO t(b) VALUES(old.b*1000); END"
+        )));
+        assert!(
+            twins.step("INSERT INTO t(b,c) VALUES(10,1) ON CONFLICT(b) DO UPDATE SET c=excluded.c")
+        );
+        twins.compare(&["t", "sqlite_sequence"]);
+        // The sequence did not go back: no rowid is used again.
+        assert!(twins.step("DELETE FROM t WHERE a > 2"));
+        assert!(twins.step("INSERT INTO t(b) VALUES(99)"));
+        twins.compare(&["t", "sqlite_sequence"]);
+        // A rowid of the statement counts too, and so do several rows.
+        assert!(twins.step(
+            "INSERT INTO t(a,b,c) VALUES(50,20,1),(NULL,99,2),(NULL,7,3) \
+             ON CONFLICT(b) DO UPDATE SET c=excluded.c"
+        ));
+        twins.compare(&["t", "sqlite_sequence"]);
+    }
+}

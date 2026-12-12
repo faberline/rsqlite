@@ -12,7 +12,7 @@ use super::returning::returning_rows;
 use super::select::{run_select, QueryResult};
 use super::table::Table;
 use super::trigger::{check_triggers, fire_triggers, row_triggers, Change, RowTrigger};
-use super::upsert::{choose, upsert_clauses, Action, UpsertClause};
+use super::upsert::{choose, upsert_clauses, Action, UpsertClause, UpsertKey};
 use crate::btree::{delete_row, insert_row, max_rowid, TableCursor};
 use crate::error::{Error, Result};
 use crate::format::{decode_record, encode_record};
@@ -124,7 +124,13 @@ pub(crate) fn run_insert_in(
     if let Some(items) = &insert.returning {
         returning_rows(&table, items, &[])?;
     }
-    let triggers = update_triggers(&entries, &table, insert, running)?;
+    // The rowid key can have a conflict only when the statement gives the
+    // rowid, also as NULL.
+    let rowid_given = targets.iter().any(|target| match target {
+        Target::Rowid => true,
+        Target::Column(index) => table.rowid_alias == Some(*index),
+    });
+    let triggers = update_triggers(&entries, &table, insert, &clauses, rowid_given, running)?;
     let upsert = Upserts {
         clauses: &clauses,
         triggers: &triggers,
@@ -241,17 +247,38 @@ struct Upserts<'a> {
 /// The `UPDATE` triggers that each `ON CONFLICT` clause of `insert` fires for
 /// a row that it changes. `UPDATE OF <columns>` looks at the `SET` list of
 /// its own clause. As in SQLite, the names of NEW and OLD are checked here,
-/// before the first row, also for a clause that then takes no row.
+/// before the first row, for each clause of `clauses` that can take a row,
+/// also when it then takes none. A clause cannot take a row when no key is
+/// left for it: the rowid has a conflict only when the statement gives the
+/// rowid (`rowid_given`), and an earlier clause with the same key takes the
+/// rows of that key.
 fn update_triggers(
     entries: &[crate::schema::SchemaEntry],
     table: &Table,
     insert: &Insert,
+    clauses: &[UpsertClause],
+    rowid_given: bool,
     running: &[String],
 ) -> Result<Vec<UpdateTriggers>> {
     let change = Change::Update;
+    // The keys that can have a conflict and that no earlier clause names.
+    let unique = table.indexes.iter().filter(|index| index.unique);
+    let mut free: Vec<Option<Vec<usize>>> =
+        unique.map(|index| Some(index.columns.clone())).collect();
+    if rowid_given {
+        free.push(None);
+    }
     let mut all = Vec::with_capacity(insert.upserts.len());
-    for upsert in &insert.upserts {
-        let UpsertAction::Update { assignments, .. } = &upsert.action else {
+    for (upsert, clause) in insert.upserts.iter().zip(clauses) {
+        let can_take = match &clause.key {
+            UpsertKey::Any => !free.is_empty(),
+            UpsertKey::Key(key) => {
+                let named = free.contains(key);
+                free.retain(|other| other != key);
+                named
+            }
+        };
+        let (UpsertAction::Update { assignments, .. }, true) = (&upsert.action, can_take) else {
             all.push((Vec::new(), Vec::new()));
             continue;
         };
@@ -459,13 +486,14 @@ fn insert_values(
             Some(max) => max + 1,
         },
     };
-    let written = place_row(pager, table, conflict, rowid, values, upsert)?;
     // As in SQLite, a row that got a rowid moves the sequence, also when
-    // an `ON CONFLICT` clause or `OR IGNORE` skips it.
+    // an `ON CONFLICT` clause or `OR IGNORE` skips it. The sequence moves
+    // before the row is placed: an `UPDATE` trigger of `DO UPDATE` that
+    // inserts into this table gets the rowids after this one.
     if table.autoincrement && rowid > seq_before {
         set_sequence(pager, &table.name, rowid)?;
     }
-    Ok(written)
+    place_row(pager, table, conflict, rowid, values, upsert)
 }
 
 /// Check the new row `record` of rowid `rowid` and write it, or let an
