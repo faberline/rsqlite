@@ -450,7 +450,8 @@ These are the differences in the features that `rsqlite` has.
   queries, one in the other (brackets, the arguments of a function, `CASE`,
   a subquery). A deeper statement gives the error "Recursion limit". The tree
   of one expression can have the height 500: `1 + 1 + ...` with 499 operators.
-  Brackets and a sign before an operand count one more. A higher one gives "Expression tree is too large (maximum depth 500)".
+  Brackets and a sign before an operand count one more. A higher one gives
+  "Expression tree is too large (maximum depth 500)".
   SQLite has the same two errors at larger depths: the height 1000, and a
   nesting that changes with the statement (for example 2493 brackets). For a
   subquery in an expression SQLite counts more height: it accepts 43 levels,
