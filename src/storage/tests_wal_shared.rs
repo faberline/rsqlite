@@ -2136,6 +2136,10 @@ fn a_loss_of_power_keeps_each_commit_with_any_shm_file() {
 
 /// A connection to the files of `path` that counts its steps.
 fn stepped_pager(path: &Path, steps: &Steps) -> Pager {
+    try_stepped_pager(path, steps).unwrap()
+}
+
+fn try_stepped_pager(path: &Path, steps: &Steps) -> Result<Pager> {
     let beside = |suffix: &str| PathBuf::from(format!("{}{suffix}", path.display()));
     let file = |storage: FileStorage| Box::new(SteppedFile(Box::new(storage), steps.clone()));
     let for_shm = steps.clone();
@@ -2151,7 +2155,6 @@ fn stepped_pager(path: &Path, steps: &Steps) -> Pager {
             }),
         },
     )
-    .unwrap()
 }
 
 fn rows(path: &Path) -> Vec<Vec<Val>> {
@@ -2229,6 +2232,101 @@ fn a_stop_at_each_write_of_a_new_start_beside_a_reader_of_sqlite3() {
 #[test]
 fn a_stop_at_each_write_of_a_checkpoint_beside_a_reader_of_sqlite3() {
     stops_beside_sqlite3("INSERT INTO t VALUES (0);", "INSERT INTO t VALUES (2)", 1);
+}
+
+/// The state of the files before rsqlite starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Before {
+    /// Frames that no checkpoint copied, with a good index.
+    Frames,
+    /// The same, and a writer stopped between the two copies of the header.
+    BadIndex,
+    /// The same, and no `-shm` file.
+    NoIndex,
+}
+
+/// rsqlite stops at each write of `sql` and of its close. `sqlite3` made the
+/// frames before and was killed. Then sqlite3 has all rows, and both programs
+/// can write.
+fn sqlite3_after_stops(before: Before, sql: &str, half: bool) {
+    let dir = TempDir::new("wal-stop-alone");
+    let first = dir.file("first.db");
+    let beside = |path: &Path, suffix: &str| format!("{}{suffix}", path.display());
+    let mut other = Sqlite3::open(&first);
+    other.run("PRAGMA journal_mode = wal; CREATE TABLE t(a, b);");
+    other.run("INSERT INTO t VALUES (1, zeroblob(9000)); UPDATE t SET b = 'x';");
+    other.kill();
+    let writes_row = sql.starts_with("INSERT");
+    for writes in 0.. {
+        let path = dir.file(&format!("{writes}.db"));
+        std::fs::copy(&first, &path).unwrap();
+        std::fs::copy(beside(&first, "-wal"), beside(&path, "-wal")).unwrap();
+        let shm = beside(&path, "-shm");
+        if before != Before::NoIndex {
+            std::fs::copy(beside(&first, "-shm"), &shm).unwrap();
+        }
+        let steps = Steps {
+            half,
+            ..Steps::default()
+        };
+        steps.writes.set(Some(writes));
+        // The open builds the index, so it can stop too.
+        let pager = try_stepped_pager(&path, &steps);
+        let opened = pager.is_ok();
+        let result = pager.and_then(|pager| {
+            if before == Before::BadIndex {
+                let mut bytes = std::fs::read(&shm).unwrap();
+                bytes[48 + 16] ^= 1;
+                std::fs::write(&shm, bytes).unwrap();
+            }
+            crate::db::Database::with_pager(pager)
+                .query(sql)
+                .map(|_| ())
+        });
+        let stopped = steps.stopped();
+        let name = format!("{before:?}, {sql}, {writes} writes, half {half}");
+        assert!(opened || stopped, "{name}");
+
+        let mut after = Sqlite3::open(&path);
+        let seen = after.run("SELECT sum(a), max(b) FROM t;");
+        let (old, new) = ("1|x\n", "3|x\n");
+        assert!(seen == old || (writes_row && seen == new), "{name}: {seen}");
+        assert!(result.is_err() || !writes_row || seen == new, "{name}");
+        assert_eq!(after.run("INSERT INTO t(a) VALUES (10);"), "", "{name}");
+        assert_eq!(after.run("PRAGMA integrity_check;"), "ok\n", "{name}");
+        let mut mine = crate::db::Database::open(&path).unwrap();
+        mine.query("INSERT INTO t(a) VALUES (20)").unwrap();
+        drop((after, mine));
+        let want = if seen == new { "33|x" } else { "31|x" };
+        let rows = reference::run_script(&path, "SELECT sum(a), max(b) FROM t;").unwrap();
+        assert_eq!(rows.trim_end(), want, "{name}");
+        if !stopped {
+            result.unwrap();
+            assert!(writes > 8, "{name}");
+            return;
+        }
+    }
+}
+
+#[test]
+fn sqlite3_has_all_rows_after_a_stop_at_each_write_of_rsqlite() {
+    let insert = "INSERT INTO t(a) VALUES (2)";
+    let passive = "PRAGMA wal_checkpoint(PASSIVE)";
+    let cases = [
+        (Before::Frames, insert, false),
+        (Before::Frames, passive, true),
+        (Before::Frames, "PRAGMA wal_checkpoint(TRUNCATE)", false),
+        (Before::Frames, "PRAGMA journal_mode = delete", false),
+        (Before::Frames, "PRAGMA journal_mode = delete", true),
+        (Before::BadIndex, insert, true),
+        (Before::BadIndex, passive, false),
+        (Before::NoIndex, insert, false),
+    ];
+    std::thread::scope(|scope| {
+        for (before, sql, half) in cases {
+            scope.spawn(move || sqlite3_after_stops(before, sql, half));
+        }
+    });
 }
 
 // The snapshot of a reader in rare orders of the steps.

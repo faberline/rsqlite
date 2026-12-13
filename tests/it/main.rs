@@ -64,6 +64,8 @@ mod vacuum;
 mod view;
 mod wal_checkpoint;
 mod wal_modes;
+#[cfg(unix)]
+mod wal_programs;
 mod wal_read;
 #[cfg(unix)]
 mod wal_shared;

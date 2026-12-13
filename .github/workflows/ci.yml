@@ -68,6 +68,12 @@ jobs:
       - uses: faberline/aw/.github/actions/coverage@97fafc5129c631f7fed1cbb238901493e869e3b7 # main
         with:
           summary: target/coverage.json
+      # A longer run of the processes that share one WAL. It prints its counts
+      # and the CPU.
+      - name: Two programs on one WAL, three minutes
+        env:
+          RSQLITE_WAL_SECONDS: "180"
+        run: cargo test --locked --test it wal_programs -- --nocapture
       - name: Uncovered lines
         if: always()
         run: cargo llvm-cov report --show-missing-lines
