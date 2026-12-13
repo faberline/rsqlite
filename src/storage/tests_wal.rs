@@ -7,7 +7,7 @@ use super::wal::{append_commit, checkpoint, checksum, WalIndex};
 use crate::error::{Error, Result};
 use crate::format::{Header, HEADER_SIZE};
 
-const PAGE: u32 = 512;
+pub(super) const PAGE: u32 = 512;
 /// The WAL header is 32 bytes, and a frame header is 24 bytes.
 const WAL_HEADER: u64 = 32;
 const FRAME: u64 = 24 + PAGE as u64;
@@ -16,14 +16,14 @@ const SALTS: (u32, u32) = (7, 9);
 
 /// A frame to write: page number, database size after commit (0 when the
 /// frame is not a commit), page content and salts.
-type Frame = (u32, u32, Vec<u8>, (u32, u32));
+pub(super) type Frame = (u32, u32, Vec<u8>, (u32, u32));
 
 fn fill(byte: u8) -> Vec<u8> {
     vec![byte; PAGE as usize]
 }
 
 /// A commit frame, or a frame that is not one when `commit` is 0.
-fn frame(page: u32, commit: u32, byte: u8) -> Frame {
+pub(super) fn frame(page: u32, commit: u32, byte: u8) -> Frame {
     (page, commit, fill(byte), SALTS)
 }
 
@@ -34,7 +34,7 @@ fn content_at(k: u64) -> u64 {
 
 /// A WAL file that has `frames`. Each frame has the checksum that follows
 /// from the frame before, so each one is valid unless a test changes it.
-fn wal(big_endian: bool, frames: &[Frame]) -> Vec<u8> {
+pub(super) fn wal(big_endian: bool, frames: &[Frame]) -> Vec<u8> {
     let magic: u32 = if big_endian { 0x377f_0683 } else { 0x377f_0682 };
     let mut bytes = Vec::new();
     for word in [magic, 3_007_000, PAGE, 0, SALTS.0, SALTS.1] {
