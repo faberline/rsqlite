@@ -278,3 +278,21 @@ fn wal_checkpoint_without_the_reference() {
         vec![vec![text("x")]]
     );
 }
+
+#[test]
+fn a_checkpoint_after_a_read_in_a_transaction_of_a_rollback_journal_is_an_error() {
+    let dir = TempDir::new("wal-checkpoint-delete");
+    let db = dir.file("a.db");
+    reference::exec(&db, "CREATE TABLE t(a); INSERT INTO t VALUES (1);").unwrap();
+    let script = "BEGIN; SELECT a FROM t; PRAGMA wal_checkpoint;";
+    let error = reference::run_script(&db, script).unwrap_err();
+    assert!(error.contains("database table is locked"), "{error}");
+    let mut database = Database::open(&db).unwrap();
+    database.query("BEGIN").unwrap();
+    database.query("SELECT a FROM t").unwrap();
+    let error = database.query("PRAGMA wal_checkpoint").unwrap_err();
+    assert!(
+        error.to_string().contains("database table is locked"),
+        "{error}"
+    );
+}

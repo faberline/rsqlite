@@ -1105,3 +1105,106 @@ fn connections_that_open_and_close_at_the_same_moment_lose_no_commit() {
     );
     assert_eq!(wal_len(&path), 0);
 }
+
+/// The sides of a test: rsqlite or sqlite3.
+const SIDES: [u64; 2] = [0, 1];
+
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    PathBuf::from(format!("{}{suffix}", path.display()))
+}
+
+/// rsqlite has a database open whose file, WAL and index go away, and a new
+/// database comes to the same path. `act` is the last work of rsqlite, and
+/// the program `side` uses the new database. No row of it is lost.
+fn replaced(side: u64, rename: bool, act: &str) {
+    let context = format!("side {side}, rename {rename}, {act}");
+    let (dir, path) = make("shared-replaced");
+    let mut old = Database::open(&path).unwrap();
+    assert_eq!(list(&mut old), "1");
+    old.query("INSERT INTO t VALUES (2)").unwrap();
+
+    let new = if rename {
+        dir.file("new.db")
+    } else {
+        path.clone()
+    };
+    for suffix in ["-wal", "-shm"] {
+        std::fs::rename(beside(&path, suffix), dir.file(&format!("old{suffix}"))).unwrap();
+    }
+    if !rename {
+        std::fs::rename(&path, dir.file("old")).unwrap();
+    }
+    let sql = "PRAGMA journal_mode = wal; CREATE TABLE t(a); INSERT INTO t VALUES (50);";
+    reference::exec(&new, sql).unwrap();
+    if rename {
+        std::fs::rename(&new, &path).unwrap();
+    }
+    let mut user = Program::open(side, &path);
+    assert!(user.run("INSERT INTO t VALUES (51)"), "{context}");
+
+    if act.is_empty() {
+        drop(old);
+    } else {
+        let result = old.query(act);
+        if act.contains("journal_mode") {
+            assert!(matches!(result, Err(Error::Io(_))), "{context}: {result:?}");
+        } else {
+            result.unwrap();
+        }
+        drop(old);
+    }
+    assert!(wal_len(&path) > 0, "{context}");
+    assert!(beside(&path, "-shm").exists(), "{context}");
+    assert!(user.run("INSERT INTO t VALUES (52)"), "{context}");
+    // The user is still there when the next program comes.
+    let rows = reference::query(&path, "SELECT a FROM t; PRAGMA integrity_check;").unwrap();
+    let mut want: Vec<Vec<Val>> = (50..=52).map(|a| vec![Val::Int(a)]).collect();
+    want.push(vec![Val::Text("ok".into())]);
+    assert_eq!(rows, want, "{context}");
+}
+
+#[test]
+fn a_close_does_not_touch_the_files_of_a_new_database_at_the_path() {
+    for side in SIDES {
+        for rename in [false, true] {
+            replaced(side, rename, "");
+        }
+    }
+}
+
+#[test]
+fn a_statement_does_not_touch_the_files_of_a_new_database_at_the_path() {
+    for side in SIDES {
+        for act in [
+            "PRAGMA wal_checkpoint(TRUNCATE)",
+            "PRAGMA journal_mode = delete",
+            "INSERT INTO t VALUES (3)",
+        ] {
+            replaced(side, true, act);
+        }
+    }
+}
+
+#[test]
+fn a_database_file_that_is_gone_keeps_its_wal_at_the_close() {
+    let (dir, path) = make("shared-gone");
+    let mut db = Database::open(&path).unwrap();
+    db.query("INSERT INTO t VALUES (2)").unwrap();
+    std::fs::rename(&path, dir.file("moved")).unwrap();
+    drop(db);
+    assert!(wal_len(&path) > 0);
+    std::fs::rename(dir.file("moved"), &path).unwrap();
+    assert_end(&path, "1,2");
+}
+
+#[test]
+fn a_wal_file_that_moves_away_loses_no_commit() {
+    let (dir, path) = make("shared-wal-moved");
+    let mut db = Database::open(&path).unwrap();
+    db.query("INSERT INTO t VALUES (2)").unwrap();
+    std::fs::rename(beside(&path, "-wal"), dir.file("moved")).unwrap();
+    db.query("INSERT INTO t VALUES (3)").unwrap();
+    assert_eq!(list(&mut db), "1,2,3");
+    drop(db);
+    assert_end(&path, "1,2,3");
+}

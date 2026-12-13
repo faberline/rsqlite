@@ -34,6 +34,8 @@ struct Steps {
     /// The number of calls of `lock` that still work, then one gives an
     /// error of the file. `None` for no limit.
     locks: Rc<Cell<Option<u32>>>,
+    /// The removal of a file gives an error.
+    keep_files: Rc<Cell<bool>>,
     /// The number of the next call, and the action that runs before a call.
     calls: Rc<Cell<u32>>,
     action: Rc<RefCell<Option<(u32, Action)>>>,
@@ -113,6 +115,14 @@ impl Storage for SteppedFile {
     fn set_size(&mut self, size: u64) -> Result<()> {
         self.1.write(0).1?;
         self.0.set_size(size)
+    }
+
+    fn remove(&mut self) -> Result<()> {
+        self.1.write(0).1?;
+        if self.1.keep_files.get() {
+            return Err(Error::Io("the file stays".into()));
+        }
+        self.0.remove()
     }
 
     fn sync(&mut self) -> Result<()> {
@@ -1547,6 +1557,132 @@ fn a_lock_on_a_read_mark_stops_the_end_of_wal_mode() {
     assert!(!world.wal.bytes().is_empty());
     drop(other);
     assert_closes(&world, &[5, 6], "the mark is free");
+}
+
+#[test]
+fn a_wal_that_cannot_be_removed_keeps_the_database_in_wal_mode() {
+    let world = closing(&[5, 6]);
+    let steps = Steps::default();
+    let mut one = world.try_pager(&steps).unwrap();
+    steps.keep_files.set(true);
+    let result = one.set_journal_mode(false);
+    assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
+    assert_eq!(world.db.bytes()[18], 2);
+    assert_eq!(read(&mut one).unwrap(), [5, 6]);
+    steps.keep_files.set(false);
+    one.set_journal_mode(false).unwrap();
+    assert_eq!(world.db.bytes()[18], 1);
+    assert!(world.wal.bytes().is_empty());
+    assert_eq!(read(&mut one).unwrap(), [5, 6]);
+}
+
+#[test]
+fn a_truncate_never_leaves_an_index_that_names_frames_of_an_empty_wal() {
+    let mut looks = 0;
+    for at in 0.. {
+        let world = World::new(3);
+        let steps = Steps::default();
+        let mut one = world.try_pager(&steps).unwrap();
+        write(&mut one, &[5, 6]).unwrap();
+        let (files, ran) = (world.clone(), Rc::new(Cell::new(false)));
+        let seen = ran.clone();
+        let look = move || {
+            seen.set(true);
+            if files.wal.bytes().is_empty() {
+                assert_eq!(files.header().last_frame, 0);
+            }
+        };
+        steps.before_call(at, Box::new(look));
+        one.checkpoint(CheckpointMode::Truncate).unwrap();
+        // The last write is the cut of the file.
+        if !ran.get() {
+            break;
+        }
+        looks += 1;
+    }
+    assert!(looks > 10, "{looks}");
+    // A stop before the cut: the index has no frame, and the file has some.
+    let world = World::new(3);
+    write(&mut world.pager(), &[5, 6]).unwrap();
+    for writes in 0.. {
+        let steps = Steps::stop_after(writes, false);
+        let Ok(mut one) = world.try_pager(&steps) else {
+            continue;
+        };
+        let result = one.checkpoint(CheckpointMode::Truncate);
+        // A stop between the two copies of the header leaves none.
+        let header = world.index().read_header().unwrap();
+        let frames = header.map(|header| header.last_frame);
+        assert!(
+            frames == Some(0) || !world.wal.bytes().is_empty(),
+            "{writes}"
+        );
+        if result.is_ok() {
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_passive_checkpoint_does_not_build_the_index_of_a_writer() {
+    let world = World::new(3);
+    write(&mut world.pager(), &[5, 6]).unwrap();
+    let mut shared = SharedWal::open(Box::new(world.shm()), PAGE).unwrap();
+    let mut writer = world.shm();
+    writer.lock(ShmByte::WRITE, true).unwrap();
+    world.shm.borrow_mut()[48 + 16] ^= 1;
+    let before = world.shm.borrow().clone();
+    let (mut wal, mut db) = (world.wal.clone(), world.db.clone());
+    let result = shared.checkpoint(CheckpointMode::Passive, &mut wal, &mut db, 1);
+    assert!(is_busy(&result), "{result:?}");
+    assert_eq!(*world.shm.borrow(), before);
+    drop(writer);
+    let result = shared.checkpoint(CheckpointMode::Passive, &mut wal, &mut db, 1);
+    assert_eq!(result.unwrap().frames, Some((3, 3)));
+}
+
+#[test]
+fn a_writer_that_starts_the_wal_again_during_a_passive_checkpoint() {
+    // sqlite3 does not take the checkpoint lock for a new start. The files
+    // change to the ones of a new start with a commit, before each call.
+    let mut changes = 0;
+    for at in 0.. {
+        let world = World::new(5);
+        all_copied(&world, &[5, 6, 7, 8]);
+        let old = (world.wal.bytes(), world.shm.borrow().clone());
+        write(&mut world.pager(), &[9, 6, 7, 8]).unwrap();
+        let new = (world.wal.bytes(), world.shm.borrow().clone());
+        let put = |world: &World, files: &(Vec<u8>, Vec<u8>)| {
+            let mut wal = world.wal.clone();
+            wal.set_size(0).unwrap();
+            wal.write_at(0, &files.0).unwrap();
+            *world.shm.borrow_mut() = files.1.clone();
+        };
+        put(&world, &old);
+        let steps = Steps::default();
+        let stepped = SteppedShm(Box::new(world.shm()), steps.clone());
+        let mut shared = SharedWal::open(Box::new(stepped), PAGE).unwrap();
+        let (files, ran) = (world.clone(), Rc::new(Cell::new(false)));
+        let seen = ran.clone();
+        let change = move || {
+            put(&files, &new);
+            seen.set(true);
+        };
+        steps.before_call(at, Box::new(change));
+        let (mut wal, mut db) = (world.wal.clone(), world.db.clone());
+        let result = shared.checkpoint(CheckpointMode::Passive, &mut wal, &mut db, 1);
+        assert!(result.is_ok(), "{at}: {result:?}");
+        drop(shared);
+        if !ran.get() {
+            break;
+        }
+        changes += 1;
+        let mut next = world.pager();
+        assert_eq!(read(&mut next).unwrap(), [9, 6, 7, 8], "{at}");
+        next.checkpoint_all().unwrap();
+        assert_eq!(world.file_state(), [9, 6, 7, 8], "{at}");
+    }
+    assert!(changes > 4, "{changes}");
 }
 
 // Another connection between two steps.
