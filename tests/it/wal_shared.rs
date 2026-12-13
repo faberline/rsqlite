@@ -540,6 +540,111 @@ fn a_vacuum_changes_no_row_of_a_reader() {
     assert_end(&path, &rows);
 }
 
+/// What rsqlite does in its transaction before sqlite3 makes the file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Before {
+    Nothing,
+    Read,
+    Change,
+}
+
+#[test]
+fn a_database_that_appears_in_a_transaction_is_not_overwritten() {
+    for mode in ["wal", "delete"] {
+        // sqlite3 stays open, or it closes and can leave its WAL.
+        for (stays, config) in [
+            (true, ""),
+            (false, ""),
+            (false, ".dbconfig no_ckpt_on_close on\n"),
+        ] {
+            for before in [Before::Nothing, Before::Read, Before::Change] {
+                let context = format!("{mode}, {stays}, {config}, {before:?}");
+                let dir = TempDir::new("shared-appears");
+                let path = dir.file("a.db");
+                let mut mine = Database::open(&path).unwrap();
+                mine.query("BEGIN").unwrap();
+                match before {
+                    Before::Nothing => {}
+                    Before::Read => {
+                        mine.query("SELECT count(*) FROM sqlite_schema").unwrap();
+                    }
+                    Before::Change => {
+                        mine.query("CREATE TABLE u(x)").unwrap();
+                    }
+                }
+                let mut other = Sqlite3::open(&path);
+                other.run(&format!("{config}PRAGMA journal_mode = {mode};"));
+                quiet(
+                    &mut other,
+                    "CREATE TABLE t(a); INSERT INTO t VALUES (1), (2);",
+                );
+                let mut other = stays.then_some(other);
+                if before == Before::Nothing {
+                    // The transaction sees the new database.
+                    mine.query("CREATE TABLE u(x)").unwrap();
+                } else {
+                    // It has seen an empty database, and it does so still.
+                    let seen = mine.query("SELECT count(*) FROM sqlite_schema");
+                    let tables = i64::from(before == Before::Change);
+                    assert_eq!(seen.unwrap().rows, [[Value::Integer(tables)]], "{context}");
+                    for _ in 0..2 {
+                        let sql = if before == Before::Read {
+                            "CREATE TABLE u(x)"
+                        } else {
+                            "COMMIT"
+                        };
+                        assert_busy(&mut mine, sql);
+                    }
+                    // It stops no other program.
+                    if let Some(other) = other.as_mut() {
+                        quiet(
+                            other,
+                            "INSERT INTO t VALUES (3); DELETE FROM t WHERE a = 3;",
+                        );
+                    }
+                    mine.query("ROLLBACK; BEGIN; CREATE TABLE u(x)").unwrap();
+                }
+                mine.query("INSERT INTO u VALUES (7)").unwrap();
+                mine.query("COMMIT").unwrap();
+                assert_eq!(list(&mut mine), "1,2", "{context}");
+                if let Some(other) = other.as_mut() {
+                    assert_eq!(other.run("SELECT x FROM u;"), "7\n", "{context}");
+                }
+                drop((mine, other));
+                assert_end(&path, "1,2");
+                let rows = reference::query(&path, "SELECT x FROM u").unwrap();
+                assert_eq!(rows, [[Val::Int(7)]], "{context}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_wal_file_is_used_after_a_change_of_the_mode() {
+    let (_dir, path) = make("shared-new-wal");
+    let mut mine = Database::open(&path).unwrap();
+    mine.query("INSERT INTO t VALUES (2)").unwrap();
+    // rsqlite looked at the old WAL file, and it has the file open.
+    mine.query("PRAGMA wal_checkpoint").unwrap();
+    mine.query("PRAGMA journal_mode = delete").unwrap();
+    mine.query("INSERT INTO t VALUES (3)").unwrap();
+    // sqlite3 removes that file and leaves a new one with frames.
+    let mut other = Sqlite3::open(&path);
+    other.run("PRAGMA journal_mode = wal;");
+    quiet(&mut other, "INSERT INTO t VALUES (4);");
+    drop(other);
+    assert!(!PathBuf::from(format!("{}-wal", path.display())).exists());
+    let mut other = Sqlite3::open(&path);
+    other.run(".dbconfig no_ckpt_on_close on");
+    quiet(&mut other, "INSERT INTO t VALUES (5);");
+    drop(other);
+    assert!(wal_len(&path) > 0);
+    assert_eq!(list(&mut mine), "1,2,3,4,5");
+    mine.query("INSERT INTO t VALUES (6)").unwrap();
+    drop(mine);
+    assert_end(&path, "1,2,3,4,5,6");
+}
+
 /// A generator of numbers (xorshift64).
 struct Rng(u64);
 

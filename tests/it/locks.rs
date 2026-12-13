@@ -70,3 +70,34 @@ fn a_wal_database_that_sqlite3_has_open_is_read_and_written() {
     let want = [1, 2, 3].map(|a| vec![Val::Int(a)]);
     assert_eq!(rows, want);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_close_in_another_thread_does_not_drop_a_lock() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = TempDir::new("lock-close");
+    let db = dir.file("a.db");
+    reference::exec(&db, "CREATE TABLE t(a); INSERT INTO t VALUES (1);").unwrap();
+    let mut other = Sqlite3::open(&db);
+    let stop = AtomicBool::new(false);
+    let free = std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    drop(Database::open(&db).unwrap());
+                }
+            });
+        }
+        let mut free = 0;
+        for _ in 0..1500 {
+            let mut mine = Database::open(&db).unwrap();
+            mine.query("BEGIN; SELECT a FROM t").unwrap();
+            // The SHARED lock of the transaction stops this.
+            let out = other.run("BEGIN EXCLUSIVE; ROLLBACK;");
+            free += u32::from(!out.contains("database is locked"));
+        }
+        stop.store(true, Ordering::Relaxed);
+        free
+    });
+    assert_eq!(free, 0, "the lock was gone");
+}
