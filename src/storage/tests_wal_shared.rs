@@ -1758,6 +1758,13 @@ fn a_writer_that_gets_no_mark_keeps_its_read() {
     assert_keeps_its_read(&world, &mut one, stuck);
 }
 
+/// The number of read marks that the connection `id` holds.
+fn marks_of(world: &World, id: u32) -> usize {
+    let first = ShmByte::READ_MARKS[0].number();
+    let mine = |held: &&Held| held.0 == id && (first..first + MARKS).contains(&held.1);
+    world.locks.borrow().iter().filter(mine).count()
+}
+
 #[test]
 fn a_writer_with_a_damaged_index_keeps_its_read() {
     let world = World::new(3);
@@ -1771,12 +1778,87 @@ fn a_writer_with_a_damaged_index_keeps_its_read() {
     let good = world.shm.borrow().clone();
     world.shm.borrow_mut()[136..140].fill(0);
     assert!(matches!(one.begin(), Err(Error::Corrupt(_))));
+    // The connection is the first one of this world.
+    assert_eq!(marks_of(&world, 1), 1);
     world.shm.borrow_mut()[136..140].copy_from_slice(&good[136..140]);
     assert_eq!(pages_of(&mut one).unwrap(), [8, 9]);
     write(&mut world.pager(), &[5, 5]).unwrap();
     one.renew_read(true).unwrap();
     assert_eq!(pages_of(&mut one).unwrap(), [8, 9]);
     assert!(is_busy(&one.begin()));
+}
+
+/// The start of a write after a read of `[8, 9]` with the mark 0. The lock
+/// call `lock` gives an error, and `spoil` is the call before which the index
+/// gets damaged. Returns the writer, its result, and whether the two things
+/// came.
+fn begin_with_a_bad_lock(
+    world: &World,
+    lock: u32,
+    spoil: Option<u32>,
+) -> (Pager, Result<()>, (bool, bool)) {
+    let steps = Steps::default();
+    let mut one = world.try_pager(&steps).unwrap();
+    all_copied(world, &[8, 9]);
+    one.begin_read().unwrap();
+    assert_eq!(pages_of(&mut one).unwrap(), [8, 9]);
+    if let Some(at) = spoil {
+        let files = world.clone();
+        let damage = move || files.shm.borrow_mut()[48 + 16] ^= 1;
+        steps.before_call(at, Box::new(damage));
+    }
+    steps.locks.set(Some(lock));
+    let begun = one.begin();
+    let came = (
+        steps.locks.take().is_none(),
+        steps.action.borrow_mut().take().is_none(),
+    );
+    (one, begun, came)
+}
+
+#[test]
+fn a_write_works_after_an_error_of_a_lock_at_its_start() {
+    for lock in 0.. {
+        let world = World::new(3);
+        let (mut one, begun, (failed, _)) = begin_with_a_bad_lock(&world, lock, None);
+        if !failed {
+            begun.unwrap();
+            // The write lock, five locks of the new start, and the new mark.
+            assert!(lock > 6, "{lock}");
+            return;
+        }
+        assert!(matches!(begun, Err(Error::Io(_))), "{lock}: {begun:?}");
+        assert_eq!(marks_of(&world, 1), 1, "{lock}");
+        assert_eq!(pages_of(&mut one).unwrap(), [8, 9], "{lock}");
+        // No other connection has committed: the transaction can write.
+        one.begin().unwrap();
+        one.write_page(2, fill(7)).unwrap();
+        one.commit().unwrap();
+        one.end_read();
+        assert_eq!(read(&mut world.pager()).unwrap(), [7, 9], "{lock}");
+    }
+}
+
+#[test]
+fn an_error_in_a_build_at_the_start_of_a_write_keeps_the_mark() {
+    let mut builds = 0;
+    for spoil in 0.. {
+        for lock in 0.. {
+            let world = World::new(3);
+            let (mut one, _, (failed, spoiled)) = begin_with_a_bad_lock(&world, lock, Some(spoil));
+            let name = format!("call {spoil}, lock {lock}");
+            assert_eq!(marks_of(&world, 1), 1, "{name}");
+            assert_eq!(pages_of(&mut one).unwrap(), [8, 9], "{name}");
+            builds += u32::from(failed && spoiled);
+            if !failed {
+                if !spoiled {
+                    assert!(builds > 20, "{builds}");
+                    return;
+                }
+                break;
+            }
+        }
+    }
 }
 
 #[test]
@@ -1799,13 +1881,7 @@ fn a_build_in_the_start_of_a_write_keeps_the_mark_of_the_writer() {
         );
         let begun = one.begin();
         assert!(begun.is_ok() || is_busy(&begun), "{at}: {begun:?}");
-        let marks = |id: u32| {
-            let locks = world.locks.borrow();
-            let first = ShmByte::READ_MARKS[0].number();
-            let mine = |held: &&Held| held.0 == id && (first..first + MARKS).contains(&held.1);
-            locks.iter().filter(mine).count()
-        };
-        assert_eq!(marks(1), 1, "{at}");
+        assert_eq!(marks_of(&world, 1), 1, "{at}");
         assert_eq!(pages_of(&mut one).unwrap(), [8, 9], "{at}");
         if !ran.get() {
             assert!(at > 10, "{at}");

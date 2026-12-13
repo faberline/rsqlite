@@ -637,11 +637,12 @@ fn a_new_wal_file_is_used_after_a_change_of_the_mode() {
     let mut other = Sqlite3::open(&path);
     other.run(".dbconfig no_ckpt_on_close on");
     quiet(&mut other, "INSERT INTO t VALUES (5);");
-    drop(other);
     assert!(wal_len(&path) > 0);
+    // sqlite3 stays open, so the index is good, and rsqlite builds none: the
+    // build would open the file again.
     assert_eq!(list(&mut mine), "1,2,3,4,5");
     mine.query("INSERT INTO t VALUES (6)").unwrap();
-    drop(mine);
+    drop((mine, other));
     assert_end(&path, "1,2,3,4,5,6");
 }
 
@@ -669,6 +670,58 @@ fn a_busy_switch_to_wal_mode_changes_nothing() {
     assert_eq!(list_of(&mut other), "1,2,3,4");
     drop((mine, other));
     assert_end(&path, "1,2,3,4");
+}
+
+#[test]
+fn the_end_of_a_transaction_needs_no_lock_for_a_read() {
+    for mode in ["wal", "delete"] {
+        for end in ["ROLLBACK", "COMMIT"] {
+            let dir = TempDir::new("shared-end");
+            let path = dir.file("a.db");
+            let mut mine = Database::open(&path).unwrap();
+            mine.query("BEGIN").unwrap();
+            let mut other = Sqlite3::open(&path);
+            other.run(&format!("PRAGMA journal_mode = {mode};"));
+            quiet(&mut other, "CREATE TABLE t(a); INSERT INTO t VALUES (1);");
+            other.run("PRAGMA locking_mode = exclusive;");
+            quiet(&mut other, "BEGIN EXCLUSIVE; INSERT INTO t VALUES (9);");
+            assert_busy(&mut mine, "CREATE TABLE u(x)");
+            // The transaction has changed nothing: it ends.
+            mine.query(end).unwrap();
+            assert_busy(&mut mine, "SELECT a FROM t");
+            drop(other);
+            mine.query("BEGIN; INSERT INTO t VALUES (2); COMMIT")
+                .unwrap();
+            drop(mine);
+            assert_end(&path, "1,2");
+        }
+    }
+}
+
+#[test]
+fn two_commits_of_a_new_database_do_not_stop_each_other() {
+    let dir = TempDir::new("shared-two-new");
+    let path = dir.file("a.db");
+    let (mut one, mut two) = (
+        Database::open(&path).unwrap(),
+        Database::open(&path).unwrap(),
+    );
+    one.query("BEGIN; CREATE TABLE t(a); INSERT INTO t VALUES (1)")
+        .unwrap();
+    two.query("BEGIN; CREATE TABLE u(a)").unwrap();
+    // A reader of the file with no content stops both commits.
+    std::fs::write(&path, b"").unwrap();
+    let mut reader = Sqlite3::open(&path);
+    quiet(&mut reader, "BEGIN; SELECT * FROM sqlite_schema;");
+    assert_busy(&mut one, "COMMIT");
+    assert_busy(&mut two, "COMMIT");
+    drop(reader);
+    one.query("COMMIT").unwrap();
+    assert_busy(&mut two, "COMMIT");
+    two.query("ROLLBACK").unwrap();
+    assert_eq!(list(&mut two), "1");
+    drop((one, two));
+    assert_end(&path, "1");
 }
 
 /// A generator of numbers (xorshift64).
