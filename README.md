@@ -611,6 +611,11 @@ These are the differences in the features that `rsqlite` has.
     (`Error::Busy`) at once. The caller tries again. A failed `COMMIT` keeps
     the transaction, and a later `COMMIT` can work. A failed statement
     outside `BEGIN` changes nothing.
+  - With a rollback journal, new readers can start after a busy `COMMIT`. So
+    readers that overlap can keep a `COMMIT` busy for a long time. The
+    reference version stops new readers there. When the database file did not
+    exist at the first change, a busy `COMMIT` keeps no lock: when another
+    program makes the database first, only a `ROLLBACK` ends the transaction.
   - With a rollback journal, `BEGIN` takes SHARED at once, and the lock stays
     until `COMMIT` or `ROLLBACK`.
   - On other platforms, a write transaction locks the whole file, and a
