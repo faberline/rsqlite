@@ -724,6 +724,29 @@ fn two_commits_of_a_new_database_do_not_stop_each_other() {
     assert_end(&path, "1");
 }
 
+/// A transaction that has the write lock of a file with no content keeps it
+/// after a busy commit, so no other program can write before the next try.
+#[test]
+fn a_busy_commit_of_an_empty_file_keeps_the_write_lock() {
+    let dir = TempDir::new("shared-empty-file");
+    let path = dir.file("a.db");
+    std::fs::write(&path, b"").unwrap();
+    let mut mine = Database::open(&path).unwrap();
+    mine.query("BEGIN; CREATE TABLE t(a); INSERT INTO t VALUES (1)")
+        .unwrap();
+    let mut reader = Sqlite3::open(&path);
+    quiet(&mut reader, "BEGIN; SELECT * FROM sqlite_schema;");
+    assert_busy(&mut mine, "COMMIT");
+    drop(reader);
+    let mut other = Database::open(&path).unwrap();
+    assert_busy(&mut other, "CREATE TABLE u(a)");
+    let mut program = Sqlite3::open(&path);
+    assert_locked(&mut program, "CREATE TABLE u(a);");
+    mine.query("COMMIT").unwrap();
+    drop((mine, other, program));
+    assert_end(&path, "1");
+}
+
 /// A generator of numbers (xorshift64).
 struct Rng(u64);
 
