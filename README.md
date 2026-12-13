@@ -70,6 +70,7 @@ What exists:
 - `PRAGMA journal_mode`. It reads the mode. `= wal` and `= delete` switch a
   database file between the rollback journal and WAL mode. Leaving WAL mode is
   refused while the `-wal` file has frames; `PRAGMA wal_checkpoint` empties it.
+  It is busy while another connection has the database open.
   The other modes (`truncate`, `persist`, `memory`, `off`) and the other
   `PRAGMA` statements give the error "unsupported".
 - `PRAGMA wal_checkpoint`, with no mode, with a mode in parentheses (`PASSIVE`,
@@ -77,8 +78,13 @@ What exists:
   copies the newest committed version of each page from the `-wal` file to the
   database file, then cuts the `-wal` file to 0 bytes. The result is one row
   with `busy`, `log` and `checkpointed`. Outside WAL mode the row is `0, -1, -1`.
+  On unix, the result is "database is locked" (`Error::Busy`), and nothing
+  changed, while another connection reads, writes or runs a checkpoint.
   A commit in WAL mode that leaves 1000 or more frames in the `-wal` file runs
-  the same checkpoint.
+  an automatic checkpoint. On unix it waits for nobody: it copies the frames
+  that no reader stops, and it cuts the `-wal` file only when no connection
+  uses the WAL at that moment. It never changes the result of the commit. On
+  other platforms it is the full checkpoint.
 - The library: `Database::open`, `Database::query`, `Database::execute`,
   `Database::query_with` and `Database::execute_with`.
   A file that does not exist opens as an empty database. The first commit
@@ -446,8 +452,8 @@ read-only in the same way. In WAL mode a commit appends frames to the `-wal`
 file and does not change the database file. `rsqlite` reads the newest
 committed version of each page from the WAL file. A checkpoint copies the
 committed pages to the database file, as described in `PRAGMA wal_checkpoint`
-above. `rsqlite` does not keep the index of the WAL in the `-shm` file; it
-locks that file (see "The `-shm` file" below).
+above. On unix the index of the WAL is in the `-shm` file, so other programs
+can use the database at the same time (see "The `-shm` file" below).
 
 The library can read an index B-tree (`IndexCursor`), insert a key in it
 (`insert_index_key`) and delete a key from it (`delete_index_key`).
@@ -602,11 +608,8 @@ These are the differences in the features that `rsqlite` has.
     (`Error::Busy`) at once. The caller tries again. A failed `COMMIT` keeps
     the transaction, and a later `COMMIT` can work. A failed statement
     outside `BEGIN` changes nothing.
-  - `BEGIN` takes SHARED at once, and the lock stays until `COMMIT` or
-    `ROLLBACK`.
-  - In WAL mode, `rsqlite` and another program cannot use the WAL at the
-    same time (see the next item). WAL readers of two programs do not run at
-    the same time.
+  - With a rollback journal, `BEGIN` takes SHARED at once, and the lock stays
+    until `COMMIT` or `ROLLBACK`.
   - On other platforms, a write transaction locks the whole file, and a
     reader takes no lock. These locks do not work with the locks of the
     reference version.
@@ -614,19 +617,39 @@ These are the differences in the features that `rsqlite` has.
   The file locks are the reason for the one dependency of the product:
   `nix`, on unix only (the standard library has only locks of the whole
   file).
-- **The `-shm` file.** `rsqlite` keeps the index of the WAL in memory and
-  builds it by a scan of the `-wal` file. On unix, while a statement or a
-  transaction uses a database in WAL mode, `rsqlite` holds the write lock on
-  the DMS byte (byte 128) of `<db>-shm`. So two programs never use the WAL at
-  the same time. While a SQLite connection of another program has the WAL
-  open, `rsqlite` gives "database is locked" (`Error::Busy`). While `rsqlite`
-  holds the lock, the reference version gives the error "locking protocol"
-  after its own retries (some seconds). At each commit in WAL mode, `rsqlite`
-  makes the `-shm` file empty, so the reference version builds its own index
-  again at its next open. `rsqlite` makes the `-shm` file when it does not
-  exist. A `-shm` file that `rsqlite` cannot open for writing gives an error,
-  also for a read. On other platforms `rsqlite` does not lock the `-shm`
-  file.
+- **The `-shm` file.** On unix, `rsqlite` uses the index of the WAL in the
+  `<db>-shm` file, with the locks of the reference version. So some
+  connections of `rsqlite` and of `sqlite3` can use one database in WAL mode
+  at the same time, also two connections in one process:
+  - A transaction sees the state of its first read until its end. A commit or
+    a checkpoint of another connection does not change its rows.
+  - Readers do not stop a writer, and a writer does not stop readers. A
+    second writer gets "database is locked" (`Error::Busy`) at once.
+    The start of a read tries again for some seconds at most, when other
+    programs change the index at that moment.
+  - A transaction that has read, and then changes data after a commit of
+    another connection, gets `Error::Busy` too. It stays open, but only a
+    new transaction can write (`SQLITE_BUSY_SNAPSHOT` in the reference
+    version).
+  - Each connection to a database in WAL mode keeps SHARED on the database
+    file and the DMS byte (byte 128) of the `-shm` file, also between two
+    statements. So another program cannot remove the `-wal` file or leave
+    WAL mode while `rsqlite` has the database open.
+  - `rsqlite` does not remove the `-wal` and the `-shm` file when it closes,
+    and it runs no checkpoint then. The next connection reads them.
+  - A process that is killed in a commit stops no other connection. When its
+    frames were complete in the `-wal` file, but not yet in the index, the
+    other connections do not see the commit, and the next build of the index
+    can find it (as in the reference version). The killed program had no
+    result of that commit.
+
+  `rsqlite` reads and writes the `-shm` file with normal file calls and does
+  not map it in memory. All programs must run on one machine: the WAL does not
+  work on a network file system. `rsqlite` makes the `-shm` file when it does
+  not exist. A `-shm` file that `rsqlite` cannot open for writing gives an
+  error, also for a read. On other platforms, `rsqlite` keeps the index in
+  memory, makes the `-shm` file empty at each commit, and takes no lock on it:
+  there, only one program at a time can use a database in WAL mode.
 - **Page layout.** The pages of a file that `rsqlite` wrote are valid, and
   `PRAGMA integrity_check` of the reference version gives `ok`. They are not
   byte-for-byte the pages that the reference version writes for the same

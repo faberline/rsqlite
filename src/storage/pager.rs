@@ -1,14 +1,21 @@
 //! The pager: it gives the bytes of page N of a database, and it writes
 //! changed pages in a transaction with a rollback journal.
 
-use super::file::{FileStorage, MemStorage, Shm, Storage};
+#[cfg(not(unix))]
+use super::file::Shm;
+use super::file::{FileStorage, MemStorage, Storage};
 use super::journal::{roll_back, write_journal};
 use super::real_path::real_path;
 use super::savepoint::{OnError, Undo};
 use super::wal::{append_commit, checkpoint, WalIndex};
+use super::wal_shared::{SharedWal, ShmAccess};
+#[cfg(unix)]
+use super::wal_shm::ShmFile;
 use crate::error::{Error, Result};
 use crate::format::{Header, TextEncoding, HEADER_SIZE, REFERENCE_VERSION_NUMBER};
+use std::collections::hash_map::RandomState;
 use std::collections::BTreeMap;
+use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,6 +23,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const NEW_PAGE_SIZE: u32 = 4096;
 /// The number of WAL frames at which a commit runs a checkpoint (the default of the reference).
 const AUTO_CHECKPOINT_FRAMES: u32 = 1000;
+
+/// The `-shm` file of a database file: its path, and the function that opens
+/// it. The database uses it when it is in WAL mode.
+pub(super) struct ShmSource {
+    pub(super) path: PathBuf,
+    #[allow(clippy::type_complexity)]
+    pub(super) open: Box<dyn Fn(&Path) -> Result<Box<dyn ShmAccess>>>,
+}
+
+/// The files of a database.
+struct Files {
+    storage: FileStorage,
+    journal: FileStorage,
+    wal: FileStorage,
+    /// The path of the `-shm` file.
+    shm: PathBuf,
+}
 
 /// Access to the pages of one database.
 ///
@@ -25,7 +49,24 @@ const AUTO_CHECKPOINT_FRAMES: u32 = 1000;
 /// the old content back from the journal. In WAL mode, the commit appends the
 /// new pages to the write-ahead log instead, and the database file does not
 /// change.
+///
+/// On unix, a database file in WAL mode has a [`SharedWal`]: other programs
+/// read and write the database at the same time. From the first look at such
+/// a database, the pager keeps SHARED on the database file also between two
+/// reads, so no other program removes the WAL or leaves WAL mode. A database
+/// in another storage has the index of the WAL in memory, and nobody else
+/// uses it.
 pub struct Pager {
+    /// The connection to the WAL. It is the first field: the drop releases
+    /// its locks before the lock of the database file.
+    shared: Option<SharedWal>,
+    /// Where the `-shm` file is. `None` when the pager uses no shared WAL.
+    shm: Option<ShmSource>,
+    /// The number of WAL frames at which a commit runs a checkpoint of the
+    /// shared WAL.
+    pub(super) checkpoint_at: u32,
+    /// The value of `pages_read` at the start of the read.
+    read_from: u64,
     storage: Box<dyn Storage>,
     journal: Box<dyn Storage>,
     pub(super) header: Header,
@@ -34,15 +75,15 @@ pub struct Pager {
     disk_pages: u32,
     /// The write-ahead log, when the database has one.
     wal: Option<Box<dyn Storage>>,
-    /// The newest committed frame of each page in `wal`.
+    /// The newest committed frame of each page in `wal`. It is empty when
+    /// the WAL is a shared one.
     wal_index: WalIndex,
     /// The frame count of the last checkpoint, kept while the WAL is empty
     /// (the reference reports it again until a TRUNCATE checkpoint).
     checkpointed: u32,
-    /// The `-shm` file of the database. In WAL mode each access holds its
-    /// lock, and a WAL commit makes it empty, because rsqlite does not keep
-    /// it correct.
-    shm: Option<Shm>,
+    /// The `-shm` file of the database, on a platform with no shared WAL.
+    #[cfg(not(unix))]
+    cleared_shm: Option<Shm>,
     /// The changed pages of the transaction.
     pub(super) dirty: BTreeMap<u32, Vec<u8>>,
     /// The undo of the statement that runs now.
@@ -63,6 +104,16 @@ pub struct Pager {
     /// [`Pager::begin_read`] took the SHARED lock. It stays until
     /// [`Pager::end_read`], also after the end of a write transaction.
     reading: bool,
+}
+
+/// The error of each operation after a commit that failed.
+fn failed() -> Error {
+    Error::Io("an earlier commit failed: open the database again".to_string())
+}
+
+/// A number that another process does not know.
+fn random() -> u32 {
+    RandomState::new().build_hasher().finish() as u32
 }
 
 /// A master journal is taken as there: a storage has no file names.
@@ -93,14 +144,13 @@ impl Pager {
     }
 
     fn open_path(path: &Path) -> Result<Pager> {
-        let (storage, journal, wal, shm) = Pager::files_of(path)?;
-        Pager::open_files(storage, journal, wal, shm)
+        Pager::open_files(Pager::files_of(path)?)
     }
 
     /// The files of the database at `path`. All of them are beside the real
     /// file, as in the reference. The real path is absolute, so a change of
     /// the current folder cannot move them.
-    fn files_of(path: &Path) -> Result<(FileStorage, FileStorage, FileStorage, Shm)> {
+    fn files_of(path: &Path) -> Result<Files> {
         let real = real_path(path)
             .map_err(|e| Error::Io(format!("cannot open {}: {e}", path.display())))?;
         let storage = FileStorage::open_shown(&real, Some(path))?;
@@ -109,35 +159,62 @@ impl Pager {
             name.push(suffix);
             PathBuf::from(name)
         };
-        let journal = FileStorage::journal(&beside("-journal"));
-        let wal = FileStorage::side(&beside("-wal"));
-        Ok((storage, journal, wal, Shm::new(&beside("-shm"))))
+        Ok(Files {
+            storage,
+            journal: FileStorage::journal(&beside("-journal")),
+            wal: FileStorage::side(&beside("-wal")),
+            shm: beside("-shm"),
+        })
     }
 
-    fn open_files(
-        storage: FileStorage,
-        journal: FileStorage,
-        wal: FileStorage,
-        shm: Shm,
+    #[cfg(unix)]
+    fn open_files(files: Files) -> Result<Pager> {
+        let source = ShmSource {
+            path: files.shm,
+            open: Box::new(|path| Ok(Box::new(ShmFile::open(path)?))),
+        };
+        Pager::open_shared(
+            Box::new(files.storage),
+            Box::new(files.journal),
+            Box::new(files.wal),
+            source,
+        )
+    }
+
+    /// Open a database that other programs can use at the same time in WAL
+    /// mode, with the index of the WAL in the file of `source`.
+    #[cfg(unix)]
+    pub(super) fn open_shared(
+        storage: Box<dyn Storage>,
+        journal: Box<dyn Storage>,
+        wal: Box<dyn Storage>,
+        source: ShmSource,
     ) -> Result<Pager> {
-        let mut pager = Pager::build(
-            Box::new(storage),
-            Box::new(journal),
+        let mut pager = Pager::new(storage, journal, file_exists, Some(wal));
+        pager.shm = Some(source);
+        pager.first_read()
+    }
+
+    #[cfg(not(unix))]
+    fn open_files(files: Files) -> Result<Pager> {
+        let mut pager = Pager::new(
+            Box::new(files.storage),
+            Box::new(files.journal),
             file_exists,
-            Some(Box::new(wal)),
-        )?;
-        pager.shm = Some(shm);
-        Ok(pager)
+            Some(Box::new(files.wal)),
+        );
+        pager.cleared_shm = Some(Shm::new(&files.shm));
+        pager.first_read()
     }
 
     /// Open the database at `path`, and record the files that it opens.
     #[cfg(test)]
     pub(crate) fn open_traced(path: &Path, trace: &super::file::Trace) -> Result<Pager> {
-        let (storage, journal, wal, shm) = Pager::files_of(path)?;
-        let storage = storage.traced("db", trace);
-        let journal = journal.traced("journal", trace);
-        let wal = wal.traced("wal", trace);
-        Pager::open_files(storage, journal, wal, shm)
+        let mut files = Pager::files_of(path)?;
+        files.storage = files.storage.traced("db", trace);
+        files.journal = files.journal.traced("journal", trace);
+        files.wal = files.wal.traced("wal", trace);
+        Pager::open_files(files)
     }
 
     /// The path of the `-shm` file.
@@ -153,7 +230,7 @@ impl Pager {
 
     /// Open a database that is in `storage`, with its journal in `journal`.
     pub fn with_journal(storage: Box<dyn Storage>, journal: Box<dyn Storage>) -> Result<Pager> {
-        Pager::build(storage, journal, always_exists, None)
+        Pager::new(storage, journal, always_exists, None).first_read()
     }
 
     /// Open a database that is in `storage`, with its journal in `journal`
@@ -164,18 +241,22 @@ impl Pager {
         journal: Box<dyn Storage>,
         wal: Box<dyn Storage>,
     ) -> Result<Pager> {
-        Pager::build(storage, journal, always_exists, Some(wal))
+        Pager::new(storage, journal, always_exists, Some(wal)).first_read()
     }
 
-    /// Open a pager. `master_exists` tells whether a master journal that a
+    /// A pager that has read nothing yet. `master_exists` tells whether a master journal that a
     /// journal names is there. `wal` is the write-ahead log, when there is one.
-    fn build(
+    fn new(
         storage: Box<dyn Storage>,
         journal: Box<dyn Storage>,
         master_exists: fn(&str) -> bool,
         wal: Option<Box<dyn Storage>>,
-    ) -> Result<Pager> {
-        let mut pager = Pager {
+    ) -> Pager {
+        Pager {
+            shared: None,
+            shm: None,
+            checkpoint_at: AUTO_CHECKPOINT_FRAMES,
+            read_from: 0,
             storage,
             journal,
             header: Header::new(NEW_PAGE_SIZE, 1),
@@ -184,7 +265,8 @@ impl Pager {
             wal,
             wal_index: WalIndex::empty(),
             checkpointed: 0,
-            shm: None,
+            #[cfg(not(unix))]
+            cleared_shm: None,
             dirty: BTreeMap::new(),
             statement: None,
             on_error: OnError::Undo,
@@ -194,21 +276,25 @@ impl Pager {
             pages_read: 0,
             journal_commit: false,
             reading: false,
-        };
-        // Another user can hold a lock now: then the first statement reads
-        // the state.
-        match pager.begin_read() {
+        }
+    }
+
+    /// Read the state of a new pager. Another user can hold a lock now: then
+    /// the first statement reads the state.
+    fn first_read(mut self) -> Result<Pager> {
+        match self.begin_read() {
             Err(Error::Busy(_)) => {}
             other => other?,
         }
-        pager.end_read();
-        Ok(pager)
+        self.end_read();
+        Ok(self)
     }
 
     /// Take the SHARED lock and read the state of the database, when the
     /// pager does not have the lock yet. The lock stays until
     /// [`Pager::end_read`]: no other program changes the database file in
-    /// that time.
+    /// that time. In WAL mode the lock is a read mark of the WAL: other
+    /// programs can commit, and the pager sees the same state until the end.
     pub fn begin_read(&mut self) -> Result<()> {
         if self.reading || self.saved.is_some() {
             return Ok(());
@@ -216,6 +302,30 @@ impl Pager {
         self.take_read()?;
         self.reading = true;
         Ok(())
+    }
+
+    /// The start of a statement while a read can be active. In WAL mode the
+    /// statement sees the commits of other programs up to now. A statement in
+    /// a transaction (`keep`) does so only when the transaction has read no
+    /// page and changed nothing. With a rollback journal no other program
+    /// commits during a read.
+    pub fn renew_read(&mut self, keep: bool) -> Result<()> {
+        if keep {
+            self.end_unused_read();
+        } else if self.shared.is_some() {
+            self.end_read();
+        }
+        self.begin_read()
+    }
+
+    /// Release the read mark of a transaction that has read no page and
+    /// changed nothing: such a transaction stops no checkpoint of another
+    /// program. The SHARED lock of a rollback-journal database stays.
+    pub fn end_unused_read(&mut self) {
+        let used = self.saved.is_some() || self.pages_read != self.read_from;
+        if self.shared.is_some() && !used {
+            self.end_read();
+        }
     }
 
     /// Release the SHARED lock of [`Pager::begin_read`]. A write transaction
@@ -228,17 +338,70 @@ impl Pager {
     }
 
     /// Take the SHARED lock, put a hot journal back and read the state. On
-    /// an error the lock is released.
+    /// an error the lock is released. With a shared WAL, SHARED is there
+    /// already, the mode cannot change, and the lock is a read mark.
     fn take_read(&mut self) -> Result<()> {
-        self.storage.lock_shared()?;
-        let result = self
-            .recover()
-            .and_then(|()| self.load())
-            .and_then(|()| self.guard_wal());
+        if self.shared.is_none() {
+            if self.failed && self.shm.is_some() {
+                return Err(failed());
+            }
+            self.storage.lock_shared()?;
+            let result = self
+                .recover()
+                .and_then(|()| self.load())
+                .and_then(|()| self.guard_wal())
+                .and_then(|()| self.connect_wal());
+            if result.is_err() {
+                self.unlock_all();
+            }
+            result?;
+        }
+        if self.shared.is_none() {
+            return Ok(());
+        }
+        let result = self.load_shared();
         if result.is_err() {
             self.unlock_all();
         }
         result
+    }
+
+    /// Connect to the shared WAL, when the database is in WAL mode and has
+    /// a `-shm` file. The caller has SHARED, which stays from now on.
+    fn connect_wal(&mut self) -> Result<()> {
+        if !self.wal_mode() {
+            return Ok(());
+        }
+        let (Some(source), Some(wal)) = (&self.shm, self.wal.as_mut()) else {
+            return Ok(());
+        };
+        let shm = (source.open)(&source.path)?;
+        self.shared = Some(SharedWal::open(shm, self.header.page_size)?);
+        self.wal_index = WalIndex::empty();
+        // An open file from before can be one that another program removed.
+        wal.size()?;
+        Ok(())
+    }
+
+    /// Take a read mark of the shared WAL and read the state of the database.
+    fn load_shared(&mut self) -> Result<()> {
+        let shared = self.shared.as_mut().expect("the WAL is a shared one");
+        let wal = self.wal.as_mut().expect("a database in WAL mode has a WAL");
+        shared.begin_read(wal.as_mut())?;
+        let (offset, wal_pages) = (shared.page_offset(1), shared.db_pages());
+        let mut bytes = [0u8; HEADER_SIZE];
+        match offset {
+            Some(offset) => wal.read_at(offset, &mut bytes)?,
+            None => self.storage.read_at(0, &mut bytes)?,
+        }
+        let header = Header::parse(&bytes)?;
+        if header.page_size != self.header.page_size {
+            return Err(Error::Corrupt("the WAL changes the page size".into()));
+        }
+        let size = self.storage.size()?;
+        self.set_state(header, wal_pages, size)?;
+        self.read_from = self.pages_read;
+        Ok(())
     }
 
     /// The caller has the SHARED lock. A journal is hot when no other user
@@ -258,21 +421,35 @@ impl Pager {
         result
     }
 
-    /// In WAL mode, take the lock of the `-shm` file when the access does
-    /// not have it yet, and read the state again under the lock.
+    /// In WAL mode, open the `-shm` file when the access has it not open
+    /// yet, and read the state again.
+    #[cfg(not(unix))]
     fn guard_wal(&mut self) -> Result<()> {
         let wal_mode = self.wal_mode();
-        match self.shm.as_mut() {
+        match self.cleared_shm.as_mut() {
             Some(shm) if wal_mode && !shm.is_held() => shm.hold()?,
             _ => return Ok(()),
         }
         self.load()
     }
 
-    /// Release all locks of the database file and of the `-shm` file.
+    /// The shared WAL has its own locks.
+    #[cfg(unix)]
+    fn guard_wal(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Release all locks of the database file. With a shared WAL, release
+    /// the write lock and the read mark only: the connection stays.
     fn unlock_all(&mut self) {
+        if let Some(shared) = self.shared.as_mut() {
+            shared.end_write();
+            shared.end_read();
+            return;
+        }
         self.storage.unlock();
-        if let Some(shm) = self.shm.as_mut() {
+        #[cfg(not(unix))]
+        if let Some(shm) = self.cleared_shm.as_mut() {
             shm.free();
         }
     }
@@ -281,7 +458,10 @@ impl Pager {
     /// [`Pager::begin_read`] took it.
     fn release(&mut self) {
         if self.reading {
-            self.storage.unlock_to_shared();
+            match self.shared.as_mut() {
+                Some(shared) => shared.end_write(),
+                None => self.storage.unlock_to_shared(),
+            }
         } else {
             self.unlock_all();
         }
@@ -300,6 +480,11 @@ impl Pager {
         let mut first = vec![0u8; HEADER_SIZE.min(size as usize)];
         self.storage.read_at(0, &mut first)?;
         let mut header = Header::parse(&first)?;
+        if self.shm.is_some() && (header.write_version, header.read_version) == (2, 2) {
+            // The index of the WAL is in the `-shm` file.
+            self.header = header;
+            return Ok(());
+        }
         self.wal_index = match self.wal.as_mut() {
             Some(wal) => WalIndex::scan(wal.as_mut(), header.page_size)?,
             None => WalIndex::empty(),
@@ -315,11 +500,17 @@ impl Pager {
             }
             header = newest;
         }
+        self.set_state(header, self.wal_index.db_size(), size)
+    }
+
+    /// Note the state of the database: `wal_pages` is the number of pages
+    /// from the last commit in the WAL, 0 for no commit, and `size` is the
+    /// size of the database file in bytes.
+    fn set_state(&mut self, header: Header, wal_pages: u32, size: u64) -> Result<()> {
         // The size in the header is valid only when the last writer knew the
         // field. An older writer changes the counter and not the size.
         let header_is_valid =
             header.database_size > 0 && header.version_valid_for == header.change_counter;
-        let wal_pages = self.wal_index.db_size();
         let file_pages = || {
             let in_file = size / u64::from(header.page_size);
             u32::try_from(in_file).map_err(|_| Error::Corrupt("too many pages".into()))
@@ -381,8 +572,7 @@ impl Pager {
 
     fn check_page_number(&self, number: u32) -> Result<()> {
         if self.failed {
-            let message = "an earlier commit failed: open the database again";
-            return Err(Error::Io(message.to_string()));
+            return Err(failed());
         }
         if number == 0 || number > self.page_count {
             return Err(Error::Corrupt(format!(
@@ -401,7 +591,11 @@ impl Pager {
             return Ok(page.clone());
         }
         let mut page = vec![0u8; self.header.page_size as usize];
-        if let (Some(offset), Some(wal)) = (self.wal_index.page_offset(number), self.wal.as_mut()) {
+        let offset = match &self.shared {
+            Some(shared) => shared.page_offset(number),
+            None => self.wal_index.page_offset(number),
+        };
+        if let (Some(offset), Some(wal)) = (offset, self.wal.as_mut()) {
             wal.read_at(offset, &mut page).map_err(|e| {
                 Error::Corrupt(format!("cannot read page {number} from the WAL: {e}"))
             })?;
@@ -435,6 +629,11 @@ impl Pager {
     /// as UTF-8. A journal-mode database with a non-empty WAL file is refused
     /// too: the pages of its WAL would not see a change of the file. A
     /// database in WAL mode is accepted, and its commit appends to the WAL.
+    ///
+    /// With a shared WAL, another program can commit after the read of this
+    /// pager started. When the pager has read no page since then, the read
+    /// starts again. Else the result is [`Error::Busy`]: a change that comes
+    /// from an old state would undo the commit.
     pub fn begin(&mut self) -> Result<()> {
         if self.saved.is_some() {
             return Ok(());
@@ -442,18 +641,47 @@ impl Pager {
         if !self.reading {
             self.take_read()?;
         }
-        let result = self
-            .storage
-            .lock()
-            .and_then(|()| self.load())
-            .and_then(|()| self.guard_wal())
+        let locked = if self.shared.is_some() {
+            self.lock_shared_wal()
+        } else {
+            self.storage
+                .lock()
+                .and_then(|()| self.load())
+                .and_then(|()| self.guard_wal())
+        };
+        let result = locked
             .and_then(|()| self.check_not_cut())
             .and_then(|()| self.check_writable());
         match result {
             Ok(()) => self.saved = Some((self.header.clone(), self.page_count)),
             Err(_) => self.release(),
         }
+        self.reading &= self.shared.as_ref().is_none_or(SharedWal::is_reading);
         result
+    }
+
+    /// Take the write lock of the shared WAL, with the newest state.
+    fn lock_shared_wal(&mut self) -> Result<()> {
+        self.storage.check_writable()?;
+        let shared = self.shared.as_mut().expect("the WAL is a shared one");
+        if !shared.begin_write()? {
+            if self.pages_read != self.read_from {
+                return Err(Error::Busy("database is locked".to_string()));
+            }
+            shared.end_read();
+            self.load_shared()?;
+        }
+        let shared = self.shared.as_mut().expect("the WAL is a shared one");
+        let wal = self.wal.as_mut().expect("a database in WAL mode has a WAL");
+        shared.prepare_write(wal.as_mut(), random())
+    }
+
+    /// Read the state again after a step that ended the read. An error is
+    /// not one of that step: the next statement starts a read and gives it.
+    fn resume_read(&mut self) {
+        if self.reading {
+            self.reading = self.take_read().is_ok();
+        }
     }
 
     /// True when the database is in WAL mode and its WAL file is open.
@@ -466,7 +694,11 @@ impl Pager {
     /// and a header with a large count would make a very large file.
     fn check_not_cut(&mut self) -> Result<()> {
         let size = self.storage.size()?;
-        if size == 0 || self.wal_index.db_size() > 0 {
+        let wal_pages = match &self.shared {
+            Some(shared) => shared.db_pages(),
+            None => self.wal_index.db_size(),
+        };
+        if size == 0 || wal_pages > 0 {
             return Ok(());
         }
         let in_file = size.div_ceil(u64::from(self.header.page_size));
@@ -555,9 +787,10 @@ impl Pager {
     /// journal, so the header bytes 18 and 19 change in the database file.
     /// It does nothing when the database is in the mode already.
     ///
-    /// Leaving WAL mode is refused while the WAL file has content, because
-    /// rsqlite cannot checkpoint yet. Entering WAL mode is refused without a
-    /// WAL file. The caller must not have a transaction open.
+    /// Leaving WAL mode is refused while the WAL file has content, and it is
+    /// [`Error::Busy`] while another connection has the database open.
+    /// Entering WAL mode is refused without a WAL file. The caller must not
+    /// have a transaction open.
     pub fn set_journal_mode(&mut self, wal: bool) -> Result<()> {
         if self.in_transaction() {
             return Err(Error::Sql(
@@ -583,11 +816,27 @@ impl Pager {
                 let feature = "leave WAL mode with frames in the WAL";
                 return Err(Error::Unsupported(feature.into()));
             }
+            if self.shared.is_some() {
+                // Each other connection to the WAL has SHARED.
+                let alone = self
+                    .storage
+                    .lock()
+                    .and_then(|()| self.storage.lock_exclusive());
+                if let Err(error) = alone {
+                    self.storage.unlock_to_shared();
+                    self.rollback();
+                    return Err(error);
+                }
+                self.shared = None;
+            }
         }
         (self.header.write_version, self.header.read_version) = wanted;
         self.journal_commit = true;
         let result = self.commit();
         self.journal_commit = false;
+        if result.is_ok() {
+            self.resume_read();
+        }
         result
     }
 
@@ -616,16 +865,16 @@ impl Pager {
             self.release();
             return Ok(());
         }
+        if self.shared.is_some() {
+            return self.commit_shared(page_count);
+        }
         // No other user reads while the files change. When a reader is
         // there, the transaction stays open, and a later commit can work.
         if let Err(error) = self.storage.lock_exclusive() {
             self.saved = Some((header, page_count));
             return Err(error);
         }
-        self.header.change_counter = self.header.change_counter.wrapping_add(1);
-        self.header.version_valid_for = self.header.change_counter;
-        self.header.database_size = self.page_count;
-        self.header.sqlite_version = REFERENCE_VERSION_NUMBER;
+        self.count_change();
         let wal_mode = self.wal_mode() && !self.journal_commit;
         let result = if wal_mode {
             self.write_wal(page_count)
@@ -642,10 +891,18 @@ impl Pager {
         result
     }
 
-    /// Append the changed pages to the WAL as one commit, then empty the
-    /// `-shm` file. `before` is the page count before the transaction. A new
-    /// page that got no content is written as a page of zeros.
-    fn write_wal(&mut self, before: u32) -> Result<()> {
+    /// Set the header fields that each commit changes.
+    fn count_change(&mut self) {
+        self.header.change_counter = self.header.change_counter.wrapping_add(1);
+        self.header.version_valid_for = self.header.change_counter;
+        self.header.database_size = self.page_count;
+        self.header.sqlite_version = REFERENCE_VERSION_NUMBER;
+    }
+
+    /// The pages that a commit in WAL mode writes. `before` is the page count
+    /// before the transaction. A new page that got no content is a page of
+    /// zeros.
+    fn wal_pages(&mut self, before: u32) -> Result<Vec<(u32, Vec<u8>)>> {
         let mut first = self.read_page(1)?;
         first[..HEADER_SIZE].copy_from_slice(&self.header.to_bytes());
         self.dirty.insert(1, first);
@@ -655,11 +912,13 @@ impl Pager {
                 .entry(number)
                 .or_insert_with(|| vec![0; page_size as usize]);
         }
-        let pages: Vec<(u32, Vec<u8>)> = self
-            .dirty
-            .iter()
-            .map(|(number, page)| (*number, page.clone()))
-            .collect();
+        Ok(std::mem::take(&mut self.dirty).into_iter().collect())
+    }
+
+    /// Append the changed pages to the WAL as one commit.
+    fn write_wal(&mut self, before: u32) -> Result<()> {
+        let pages = self.wal_pages(before)?;
+        let page_size = self.header.page_size;
         let clock = SystemTime::now().duration_since(UNIX_EPOCH);
         let nonce = clock.map_or(0, |d| d.subsec_nanos()) ^ self.header.change_counter;
         let wal = self.wal.as_mut().expect("a commit in WAL mode has a WAL");
@@ -672,10 +931,43 @@ impl Pager {
             nonce,
         )?;
         self.wal_index = WalIndex::scan(wal.as_mut(), page_size)?;
-        match self.shm.as_mut() {
-            Some(shm) => shm.clear(),
-            None => Ok(()),
+        #[cfg(not(unix))]
+        if let Some(shm) = self.cleared_shm.as_mut() {
+            shm.clear()?;
         }
+        Ok(())
+    }
+
+    /// The commit with a shared WAL. `before` is the page count before the
+    /// transaction. Readers do not stop it. After an error the pager leaves
+    /// the WAL, so it does not stop the other programs.
+    fn commit_shared(&mut self, before: u32) -> Result<()> {
+        self.count_change();
+        let pages = self.wal_pages(before);
+        self.dirty.clear();
+        let shared = self.shared.as_mut().expect("the WAL is a shared one");
+        let wal = self.wal.as_mut().expect("a commit in WAL mode has a WAL");
+        let result =
+            pages.and_then(|pages| shared.commit(wal.as_mut(), &pages, self.page_count, random()));
+        if result.is_err() {
+            self.failed = true;
+            self.shared = None;
+            self.storage.unlock();
+            self.reading = false;
+            return result;
+        }
+        if shared.last_frame() < self.checkpoint_at {
+            self.release();
+            return Ok(());
+        }
+        // The read of this pager would limit the checkpoint. The commit is
+        // done: a checkpoint that cannot run, or fails, leaves the frames in
+        // the WAL, and a later one copies them.
+        shared.end_write();
+        shared.end_read();
+        let _ = shared.checkpoint_passive(wal.as_mut(), self.storage.as_mut(), random());
+        self.resume_read();
+        Ok(())
     }
 
     /// After a WAL commit: run a checkpoint when the WAL has the frames of
@@ -739,6 +1031,9 @@ impl Pager {
         if !self.wal_mode() {
             return Ok(None);
         }
+        if self.shared.is_some() {
+            return self.checkpoint_shared(truncate).map(Some);
+        }
         let locked = self
             .storage
             .lock()
@@ -755,11 +1050,35 @@ impl Pager {
         result.map(Some)
     }
 
+    /// The full checkpoint of a shared WAL. [`Error::Busy`], and nothing
+    /// changed, when another connection reads or writes now.
+    fn checkpoint_shared(&mut self, truncate: bool) -> Result<u32> {
+        if self.reading && self.pages_read != self.read_from {
+            // The read of the transaction has to stay as it is.
+            return Err(Error::Unsupported("a checkpoint in a transaction".into()));
+        }
+        let shared = self.shared.as_mut().expect("the WAL is a shared one");
+        let wal = self.wal.as_mut().expect("a database in WAL mode has a WAL");
+        shared.end_read();
+        let result = shared.checkpoint_full(wal.as_mut(), self.storage.as_mut(), random());
+        self.resume_read();
+        match result? {
+            None => Err(Error::Busy("database is locked".to_string())),
+            Some(0) if !truncate => Ok(self.checkpointed),
+            Some(frames) => {
+                self.checkpointed = if truncate { 0 } else { frames };
+                Ok(frames)
+            }
+        }
+    }
+
     /// The number of frames in the WAL, or `None` when the database is not in
     /// WAL mode. Call [`Pager::refresh`] first.
     pub fn wal_frames(&self) -> Option<u32> {
-        self.wal_mode()
-            .then(|| self.wal_index.frame_count(self.header.page_size))
+        self.wal_mode().then(|| match &self.shared {
+            Some(shared) => shared.last_frame(),
+            None => self.wal_index.frame_count(self.header.page_size),
+        })
     }
 
     /// Write the journal, then the changed pages, then remove the journal.

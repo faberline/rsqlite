@@ -34,7 +34,7 @@ fn a_commit_waits_for_the_readers() {
 
 #[cfg(unix)]
 #[test]
-fn a_wal_database_that_sqlite3_has_open_is_busy() {
+fn a_wal_database_that_sqlite3_has_open_is_read_and_written() {
     let dir = TempDir::new("lock-wal-shm");
     let db = dir.file("a.db");
     reference::exec(
@@ -47,29 +47,26 @@ fn a_wal_database_that_sqlite3_has_open_is_busy() {
     let mut other = Sqlite3::open(&db);
     assert_eq!(other.run("SELECT count(*) FROM t;"), "1\n");
     let mut mine = Database::open(&db).unwrap();
-    for sql in ["SELECT count(*) FROM t", "INSERT INTO t VALUES (2)"] {
-        let err = mine.query(sql).unwrap_err();
-        assert!(matches!(err, rsqlite::Error::Busy(_)), "{sql}: {err}");
-    }
+    let rows = mine.query("SELECT count(*) FROM t").unwrap().rows;
+    assert_eq!(format!("{rows:?}"), "[[Integer(1)]]");
+    mine.query("INSERT INTO t VALUES (2)").unwrap();
+    assert_eq!(other.run("SELECT count(*) FROM t;"), "2\n");
     drop(other);
 
-    // rsqlite has a transaction: sqlite3 cannot open the WAL. sqlite3 tries
-    // again by itself for some seconds, then it gives the error.
+    // rsqlite has a transaction: sqlite3 opens the WAL and reads the state
+    // before it, and it cannot write.
     mine.query("BEGIN").unwrap();
     mine.query("INSERT INTO t VALUES (3)").unwrap();
     let mut other = Sqlite3::open(&db);
-    let out = other.run("SELECT count(*) FROM t;");
-    assert!(out.contains("locking protocol"), "{out}");
-    // sqlite3 keeps its lock on the database file while it is open.
-    let err = mine.query("COMMIT").unwrap_err();
-    assert!(matches!(err, rsqlite::Error::Busy(_)), "{err}");
-    drop(other);
-    mine.query("COMMIT").unwrap();
-    let mut other = Sqlite3::open(&db);
     assert_eq!(other.run("SELECT count(*) FROM t;"), "2\n");
+    let out = other.run("INSERT INTO t VALUES (4);");
+    assert!(out.contains("database is locked"), "{out}");
+    mine.query("COMMIT").unwrap();
+    assert_eq!(other.run("SELECT count(*) FROM t;"), "3\n");
     assert_eq!(other.run("PRAGMA integrity_check;"), "ok\n");
-    drop(other);
+    drop((other, mine));
 
     let rows = reference::query(&db, "SELECT a FROM t ORDER BY a").unwrap();
-    assert_eq!(rows, vec![vec![Val::Int(1)], vec![Val::Int(3)]]);
+    let want = [1, 2, 3].map(|a| vec![Val::Int(a)]);
+    assert_eq!(rows, want);
 }

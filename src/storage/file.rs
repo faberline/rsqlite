@@ -44,6 +44,12 @@ pub trait Storage {
         Ok(())
     }
 
+    /// An error when the storage cannot be written. A commit in a shared WAL
+    /// does not change or lock the database file, so it asks here.
+    fn check_writable(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// Take the write lock (RESERVED, and SHARED first when needed). Other
     /// users can still read, but no other user can take the write lock. A
     /// lock that another user holds gives [`Error::Busy`].
@@ -292,17 +298,17 @@ impl FileStorage {
     }
 }
 
-/// The `-shm` file of a database in WAL mode. rsqlite does not keep the
-/// index of the WAL in it. So it holds the write lock on the DMS byte while
-/// it uses the WAL: then no SQLite connection of another process has the
-/// WAL open. The lock goes at the end of each access, and the next access
-/// opens the file again, because SQLite can remove it and make a new one.
+/// The `-shm` file of a database in WAL mode, on platforms that are not unix.
+/// There, rsqlite does not use the index of the WAL in it: it makes the file
+/// empty at each commit, so another program builds its index again.
+#[cfg(not(unix))]
 #[derive(Debug)]
 pub(crate) struct Shm {
-    pub(super) path: PathBuf,
-    held: Option<Locked>,
+    path: PathBuf,
+    held: Option<File>,
 }
 
+#[cfg(not(unix))]
 impl Shm {
     pub(crate) fn new(path: &Path) -> Shm {
         Shm {
@@ -311,15 +317,13 @@ impl Shm {
         }
     }
 
-    /// True when the access holds the lock.
+    /// True when the access has the file open.
     pub(crate) fn is_held(&self) -> bool {
         self.held.is_some()
     }
 
-    /// Take the lock. It gives [`Error::Busy`] when another program has the
-    /// WAL open. The file is made when it does not exist. A file that cannot
-    /// be opened for writing gives an error: without the lock, the WAL is
-    /// not safe from other programs.
+    /// Open the file. The file is made when it does not exist. A file that
+    /// cannot be opened for writing gives an error.
     pub(crate) fn hold(&mut self) -> Result<()> {
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true);
@@ -327,22 +331,19 @@ impl Shm {
             let name = self.path.display();
             Error::Io(format!("cannot open {name}: {e}"))
         })?;
-        let mut locked = Locked::join(file)?;
-        locked.hold_dms()?;
-        self.held = Some(locked);
+        self.held = Some(file);
         Ok(())
     }
 
-    /// Release the lock.
+    /// Close the file.
     pub(crate) fn free(&mut self) {
         self.held = None;
     }
 
-    /// Make the file empty while the lock is held: the next SQLite
-    /// connection builds its index of the WAL again.
+    /// Make the file empty: the next SQLite connection builds its index of
+    /// the WAL again.
     pub(crate) fn clear(&mut self) -> Result<()> {
-        let held = self.held.as_ref();
-        Ok(held.map_or(Ok(()), |locked| locked.file().set_len(0))?)
+        Ok(self.held.as_ref().map_or(Ok(()), |file| file.set_len(0))?)
     }
 }
 
@@ -449,6 +450,12 @@ impl Storage for FileStorage {
             self.name_unsafe = false;
         }
         Ok(())
+    }
+
+    #[cfg(unix)]
+    fn check_writable(&mut self) -> Result<()> {
+        self.locked()?
+            .map_or(Ok(()), |locked| locked.check_writable())
     }
 
     fn lock_shared(&mut self) -> Result<()> {

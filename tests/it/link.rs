@@ -138,26 +138,26 @@ fn two_processes_take_turns_through_the_link_and_the_real_path() {
 }
 
 #[test]
-fn a_program_that_has_the_wal_open_makes_rsqlite_busy_through_the_link() {
-    let (_dir, real, link) = make("link-wal-busy", true);
+fn a_program_that_has_the_wal_open_shares_it_through_the_link() {
+    let (_dir, real, link) = make("link-wal-shared", true);
     // The reference reads the real path: it has the WAL open until it closes.
     let mut other = Sqlite3::open(&real);
     assert_eq!(other.run("SELECT count(*) FROM t;"), "1\n");
     let mut mine = Database::open(&link).unwrap();
-    for sql in ["SELECT count(*) FROM t", "INSERT INTO t VALUES (2)"] {
-        let error = mine.query(sql).unwrap_err();
-        assert!(matches!(error, Error::Busy(_)), "{sql}: {error}");
-    }
-    drop(other);
+    assert_eq!(count(&mut mine), "Text(\"1\")");
     mine.query("INSERT INTO t VALUES (2)").unwrap();
+    assert_eq!(other.run("SELECT count(*) FROM t;"), "2\n");
+    drop(other);
     // The other way: rsqlite has a transaction through the link, and the
-    // reference cannot open the WAL by the real path.
+    // reference opens the WAL by the real path.
     mine.query("BEGIN").unwrap();
     mine.query("INSERT INTO t VALUES (3)").unwrap();
     let mut other = Sqlite3::open(&real);
-    let out = other.run("SELECT count(*) FROM t;");
-    assert!(out.contains("locking protocol"), "{out}");
-    drop(other);
+    assert_eq!(other.run("SELECT count(*) FROM t;"), "2\n");
+    let out = other.run("INSERT INTO t VALUES (9);");
+    assert!(out.contains("database is locked"), "{out}");
     mine.query("COMMIT").unwrap();
+    assert_eq!(other.run("SELECT count(*) FROM t;"), "3\n");
+    drop(other);
     assert_eq!(rows_of_reference(&real), ints(&[1, 2, 3]));
 }

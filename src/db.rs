@@ -148,7 +148,9 @@ impl Database {
     ) -> Result<()> {
         let result = self.run_statements(sql, params, each);
         // A transaction of BEGIN keeps its SHARED lock until its end.
-        if !self.explicit {
+        if self.explicit {
+            self.pager.end_unused_read();
+        } else {
             self.pager.end_read();
         }
         result
@@ -165,6 +167,11 @@ impl Database {
         self.pager.begin_read()?;
         let mut from = 0;
         while let Some((statement, next)) = parse_statement_with(sql, from, params)? {
+            if from > 0 || self.explicit {
+                // Each statement is a read of its own, and a transaction is
+                // one read from its first look at a page.
+                self.pager.renew_read(self.explicit)?;
+            }
             from = next;
             match statement {
                 Statement::Select(select) => {

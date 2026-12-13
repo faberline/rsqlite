@@ -99,7 +99,7 @@ fn each_statement_is_read_by_the_reference() {
 }
 
 #[test]
-fn the_database_file_does_not_change_and_the_shm_file_is_emptied() {
+fn the_database_file_does_not_change_and_the_shm_file_has_the_index() {
     let dir = TempDir::new("wal-write-shm");
     let db = setup(
         &dir,
@@ -116,7 +116,11 @@ fn the_database_file_does_not_change_and_the_shm_file_is_emptied() {
         .unwrap();
 
     assert_eq!(std::fs::read(&db).unwrap(), db_before);
-    assert_eq!(std::fs::read(&shm).unwrap(), b"");
+    // The old byte of the file is gone: two equal copies of a header.
+    let index = std::fs::read(&shm).unwrap();
+    assert_eq!(index.len(), 32768);
+    assert_eq!(index[..48], index[48..96]);
+    assert_ne!(index[..48], [0; 48]);
     // rsqlite makes 4096-byte pages, so a frame is 24 + 4096 bytes.
     let page_size = u64::from(u16::from_be_bytes([db_before[16], db_before[17]]));
     let wal_len = std::fs::metadata(wal_of(&db)).unwrap().len();
