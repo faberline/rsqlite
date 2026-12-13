@@ -31,6 +31,63 @@ pub const SHARED_SIZE: i64 = 510;
 /// database open holds a read lock on it.
 pub const DMS_BYTE: i64 = 128;
 
+// The lock bytes of a `-shm` file are for tests only until the pager uses the
+// index of the WAL (issue 330), so the library has no unused code.
+
+/// One lock byte of a `-shm` file. There are nine: the write lock (byte
+/// 120), the checkpoint lock (121), the recover lock (122), five read marks
+/// (123 to 127) and the DMS byte (128).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShmByte(usize);
+
+#[cfg(test)]
+impl ShmByte {
+    /// The write lock: one writer of the WAL.
+    pub const WRITE: ShmByte = ShmByte(0);
+    /// The checkpoint lock: one checkpoint at a time.
+    pub const CHECKPOINT: ShmByte = ShmByte(1);
+    /// The recover lock: the build of the index.
+    pub const RECOVER: ShmByte = ShmByte(2);
+    /// The read marks. A reader holds one of them shared.
+    pub const READ_MARKS: [ShmByte; 5] =
+        [ShmByte(3), ShmByte(4), ShmByte(5), ShmByte(6), ShmByte(7)];
+    /// The DMS byte: a program that has the WAL open holds it shared.
+    pub const DMS: ShmByte = ShmByte(8);
+
+    /// The offset of the byte in the `-shm` file.
+    pub fn offset(self) -> i64 {
+        SHM_FIRST + self.0 as i64
+    }
+}
+
+/// The offset of the first lock byte of a `-shm` file.
+#[cfg(test)]
+const SHM_FIRST: i64 = 120;
+/// The number of lock bytes of a `-shm` file.
+#[cfg(test)]
+const SHM_BYTES: usize = 9;
+
+/// The holders of one lock byte of a `-shm` file in this process.
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+struct ByteState {
+    /// The number of handles with a shared lock.
+    shared: usize,
+    /// One handle has the exclusive lock.
+    exclusive: bool,
+}
+
+/// What a handle holds of one lock byte.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Held {
+    #[default]
+    No,
+    Shared,
+    Exclusive,
+}
+
 /// The state of one file in this process.
 struct Entry {
     key: (u64, u64),
@@ -46,6 +103,9 @@ struct Entry {
     /// Other open files of the same file. A close would drop the locks, so
     /// they stay open until the entry goes.
     spare: Vec<File>,
+    /// The holders of the lock bytes of a `-shm` file.
+    #[cfg(test)]
+    bytes: [ByteState; SHM_BYTES],
 }
 
 static TABLE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
@@ -62,6 +122,9 @@ pub struct Locked {
     level: Level,
     /// The handle holds the DMS byte.
     holding: bool,
+    /// What the handle holds of each lock byte of a `-shm` file.
+    #[cfg(test)]
+    shm: [Held; SHM_BYTES],
 }
 
 /// The kinds of a byte-range lock.
@@ -141,6 +204,8 @@ impl Locked {
                     users: 1,
                     held: 0,
                     spare: Vec::new(),
+                    #[cfg(test)]
+                    bytes: [ByteState::default(); SHM_BYTES],
                 });
                 file
             }
@@ -150,6 +215,8 @@ impl Locked {
             file: shared,
             level: Level::None,
             holding: false,
+            #[cfg(test)]
+            shm: [Held::No; SHM_BYTES],
         })
     }
 
@@ -271,6 +338,83 @@ impl Locked {
         Ok(())
     }
 
+    /// Take a lock on one byte of a `-shm` file, shared or exclusive. A lock
+    /// that another handle or another process holds gives [`Error::Busy`],
+    /// and the handle keeps what it had. The handle can go from shared to
+    /// exclusive when no other handle holds the byte, and from exclusive to
+    /// shared with no time between the two in which the byte is free.
+    ///
+    /// The process lock is set for the first shared holder, and for the
+    /// exclusive holder. It is released with the last holder.
+    #[cfg(test)]
+    pub fn shm_lock(&mut self, byte: ShmByte, exclusive: bool) -> Result<()> {
+        let mut table = table();
+        let entry = entry(&mut table, self.key);
+        let state = &mut entry.bytes[byte.0];
+        let held = self.shm[byte.0];
+        if exclusive {
+            if held == Held::Exclusive {
+                return Ok(());
+            }
+            let others = state.shared - usize::from(held == Held::Shared);
+            if others > 0 || state.exclusive {
+                return Err(busy());
+            }
+            if !set(&self.file, Kind::Write, byte.offset(), 1)? {
+                return Err(busy());
+            }
+            state.shared -= usize::from(held == Held::Shared);
+            state.exclusive = true;
+            self.shm[byte.0] = Held::Exclusive;
+        } else if held == Held::Exclusive {
+            // No other process has a lock on the byte now, so this works.
+            set(&self.file, Kind::Read, byte.offset(), 1)?;
+            (state.exclusive, state.shared) = (false, 1);
+            self.shm[byte.0] = Held::Shared;
+        } else if held == Held::No {
+            if state.exclusive {
+                return Err(busy());
+            }
+            if state.shared == 0 && !set(&self.file, Kind::Read, byte.offset(), 1)? {
+                return Err(busy());
+            }
+            state.shared += 1;
+            self.shm[byte.0] = Held::Shared;
+        }
+        Ok(())
+    }
+
+    /// Release the lock of this handle on one byte of a `-shm` file. The
+    /// process lock goes with the last holder.
+    #[cfg(test)]
+    pub fn shm_unlock(&mut self, byte: ShmByte) {
+        let mut table = table();
+        let entry = entry(&mut table, self.key);
+        self.release_shm(entry, byte.0);
+    }
+
+    /// Release what this handle holds of the byte `slot`. The caller holds
+    /// the table.
+    #[cfg(test)]
+    fn release_shm(&mut self, entry: &mut Entry, slot: usize) {
+        let state = &mut entry.bytes[slot];
+        let last = match self.shm[slot] {
+            Held::No => return,
+            Held::Exclusive => {
+                state.exclusive = false;
+                true
+            }
+            Held::Shared => {
+                state.shared -= 1;
+                state.shared == 0
+            }
+        };
+        self.shm[slot] = Held::No;
+        if last {
+            let _ = set(&self.file, Kind::Free, SHM_FIRST + slot as i64, 1);
+        }
+    }
+
     /// True when another handle or another process holds RESERVED or more.
     pub fn reserved_by_other(&self) -> Result<bool> {
         let mut table = table();
@@ -289,6 +433,10 @@ impl Drop for Locked {
         self.unlock(Level::None);
         let mut table = table();
         let entry = entry(&mut table, self.key);
+        #[cfg(test)]
+        for slot in 0..SHM_BYTES {
+            self.release_shm(entry, slot);
+        }
         if self.holding {
             entry.held -= 1;
             if entry.held == 0 {

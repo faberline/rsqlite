@@ -15,8 +15,8 @@ const MAGIC_LITTLE_ENDIAN: u32 = 0x377f_0682;
 const MAGIC_BIG_ENDIAN: u32 = 0x377f_0683;
 /// The format version of the WAL.
 const VERSION: u32 = 3_007_000;
-const HEADER_SIZE: u64 = 32;
-const FRAME_HEADER_SIZE: u64 = 24;
+pub(super) const HEADER_SIZE: u64 = 32;
+pub(super) const FRAME_HEADER_SIZE: u64 = 24;
 
 /// The newest committed frame of each page of a WAL file.
 pub(super) struct WalIndex {
@@ -55,68 +55,29 @@ impl WalIndex {
     /// and so does a frame after the last commit frame. A wrong header gives
     /// an empty index. An error is a failed read of the storage.
     pub(super) fn scan(wal: &mut dyn Storage, page_size: u32) -> Result<WalIndex> {
-        let size = wal.size()?;
-        if size < HEADER_SIZE {
-            return Ok(WalIndex::empty());
-        }
-        let mut header = [0u8; HEADER_SIZE as usize];
-        wal.read_at(0, &mut header)?;
-        let magic = be32(&header, 0);
-        if magic != MAGIC_LITTLE_ENDIAN && magic != MAGIC_BIG_ENDIAN {
-            return Ok(WalIndex::empty());
-        }
-        let big_endian = magic == MAGIC_BIG_ENDIAN;
-        if be32(&header, 4) != VERSION || be32(&header, 8) != page_size {
-            return Ok(WalIndex::empty());
-        }
-        let header_sum = (be32(&header, 24), be32(&header, 28));
-        if checksum(big_endian, &header[..24], (0, 0)) != header_sum {
-            return Ok(WalIndex::empty());
-        }
-        let salts = (be32(&header, 16), be32(&header, 20));
-
         let frame_size = FRAME_HEADER_SIZE + u64::from(page_size);
-        let count = (size - HEADER_SIZE) / frame_size;
         let mut index = WalIndex::empty();
-        index.tail = Some(Tail {
-            big_endian,
-            salts,
-            seed: header_sum,
-            end: HEADER_SIZE,
-        });
         let mut pending = Vec::new();
-        let mut seed = header_sum;
-        let mut frame = vec![0u8; frame_size as usize];
-        for k in 0..count {
-            let offset = HEADER_SIZE + k * frame_size;
-            wal.read_at(offset, &mut frame)?;
-            let page = be32(&frame, 0);
-            let commit = be32(&frame, 4);
-            if page == 0 || (be32(&frame, 8), be32(&frame, 12)) != salts {
-                break;
-            }
-            // The checksum chains from the frame before: the first 8 bytes
-            // of the frame header, then the page.
-            let sum = checksum(
-                big_endian,
-                &frame[24..],
-                checksum(big_endian, &frame[..8], seed),
-            );
-            if sum != (be32(&frame, 16), be32(&frame, 20)) {
-                break;
-            }
-            seed = sum;
-            pending.push((page, offset + FRAME_HEADER_SIZE));
-            if commit != 0 {
+        let head = walk(wal, page_size, |head, frame| {
+            pending.push((frame.page, frame.offset + FRAME_HEADER_SIZE));
+            if frame.commit != 0 {
                 index.frames.extend(pending.drain(..));
-                index.db_size = commit;
+                index.db_size = frame.commit;
                 index.tail = Some(Tail {
-                    big_endian,
-                    salts,
-                    seed: sum,
-                    end: offset + frame_size,
+                    big_endian: head.big_endian,
+                    salts: head.salts,
+                    seed: frame.sum,
+                    end: frame.offset + frame_size,
                 });
             }
+        })?;
+        if let (Some(head), None) = (head, index.tail) {
+            index.tail = Some(Tail {
+                big_endian: head.big_endian,
+                salts: head.salts,
+                seed: head.sum,
+                end: HEADER_SIZE,
+            });
         }
         Ok(index)
     }
@@ -150,6 +111,97 @@ impl WalIndex {
         pages.sort_by_key(|(page, _)| *page);
         pages
     }
+}
+
+/// What the header of a valid WAL file tells.
+#[derive(Clone, Copy)]
+pub(super) struct WalHead {
+    /// The checksums are big-endian.
+    pub(super) big_endian: bool,
+    /// The salts of the header. Each frame has them.
+    pub(super) salts: (u32, u32),
+    /// The checksum of the header.
+    pub(super) sum: (u32, u32),
+}
+
+/// One valid frame of a WAL file.
+pub(super) struct WalFrame {
+    /// The page number.
+    pub(super) page: u32,
+    /// The database size in pages when the frame commits, else 0.
+    pub(super) commit: u32,
+    /// The offset of the frame header in the WAL file.
+    pub(super) offset: u64,
+    /// The checksum of the frame, which is also the seed of the next frame.
+    pub(super) sum: (u32, u32),
+}
+
+/// Check the header of a WAL file, then give each valid frame to `on_frame`
+/// in order. A frame that is not valid ends the walk. `None` means that the
+/// WAL has no valid header for `page_size`. An error is a failed read of the
+/// storage.
+pub(super) fn walk(
+    wal: &mut dyn Storage,
+    page_size: u32,
+    mut on_frame: impl FnMut(&WalHead, &WalFrame),
+) -> Result<Option<WalHead>> {
+    let size = wal.size()?;
+    if size < HEADER_SIZE {
+        return Ok(None);
+    }
+    let mut header = [0u8; HEADER_SIZE as usize];
+    wal.read_at(0, &mut header)?;
+    let magic = be32(&header, 0);
+    if magic != MAGIC_LITTLE_ENDIAN && magic != MAGIC_BIG_ENDIAN {
+        return Ok(None);
+    }
+    let big_endian = magic == MAGIC_BIG_ENDIAN;
+    if be32(&header, 4) != VERSION || be32(&header, 8) != page_size {
+        return Ok(None);
+    }
+    let header_sum = (be32(&header, 24), be32(&header, 28));
+    if checksum(big_endian, &header[..24], (0, 0)) != header_sum {
+        return Ok(None);
+    }
+    let salts = (be32(&header, 16), be32(&header, 20));
+    let head = WalHead {
+        big_endian,
+        salts,
+        sum: header_sum,
+    };
+
+    let frame_size = FRAME_HEADER_SIZE + u64::from(page_size);
+    let count = (size - HEADER_SIZE) / frame_size;
+    let mut seed = header_sum;
+    let mut bytes = vec![0u8; frame_size as usize];
+    for k in 0..count {
+        let offset = HEADER_SIZE + k * frame_size;
+        wal.read_at(offset, &mut bytes)?;
+        let page = be32(&bytes, 0);
+        let commit = be32(&bytes, 4);
+        if page == 0 || (be32(&bytes, 8), be32(&bytes, 12)) != salts {
+            break;
+        }
+        // The checksum chains from the frame before: the first 8 bytes
+        // of the frame header, then the page.
+        let sum = checksum(
+            big_endian,
+            &bytes[24..],
+            checksum(big_endian, &bytes[..8], seed),
+        );
+        if sum != (be32(&bytes, 16), be32(&bytes, 20)) {
+            break;
+        }
+        seed = sum;
+        let frame = WalFrame {
+            page,
+            commit,
+            offset,
+            sum,
+        };
+        on_frame(&head, &frame);
+    }
+    Ok(Some(head))
 }
 
 /// Copy the newest committed version of each page from the WAL to the

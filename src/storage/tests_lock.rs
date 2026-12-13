@@ -6,7 +6,7 @@
 
 use super::file::{FileStorage, Storage};
 use super::level::Level;
-use super::lock::{Locked, PENDING_BYTE, RESERVED_BYTE, SHARED_FIRST, SHARED_SIZE};
+use super::lock::{Locked, ShmByte, PENDING_BYTE, RESERVED_BYTE, SHARED_FIRST, SHARED_SIZE};
 use super::pager::Pager;
 use crate::db::Database;
 use crate::error::Error;
@@ -257,4 +257,204 @@ fn a_pager_opens_while_another_handle_has_exclusive() {
     pager.begin_read().unwrap();
     assert_eq!(pager.page_count(), 2);
     pager.end_read();
+}
+
+// The lock bytes of a `-shm` file.
+
+/// The environment variable that tells [`lock_probe`] which locks to try:
+/// the same text as [`HOLDER`].
+const PROBE: &str = "RSQLITE_TEST_LOCK_PROBE";
+
+/// In the child process: try to take the locks of [`PROBE`], and write
+/// `probe-free` when all work, else `probe-busy`. In a normal test run it
+/// does nothing.
+#[test]
+fn lock_probe() {
+    let Ok(spec) = std::env::var(PROBE) else {
+        return;
+    };
+    let parts: Vec<&str> = spec.split('|').collect();
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(parts[0])
+        .unwrap();
+    let mut free = true;
+    for lock in parts[1..].chunks(3) {
+        let kind = if lock[0] == "w" {
+            libc::F_WRLCK
+        } else {
+            libc::F_RDLCK
+        };
+        #[allow(clippy::unnecessary_cast)]
+        let flock = libc::flock {
+            l_type: kind as libc::c_short,
+            l_whence: libc::SEEK_SET as libc::c_short,
+            l_start: lock[1].parse::<i64>().unwrap() as libc::off_t,
+            l_len: lock[2].parse::<i64>().unwrap() as libc::off_t,
+            l_pid: 0,
+        };
+        free &= fcntl(&file, FcntlArg::F_SETLK(&flock)).is_ok();
+    }
+    println!("{}", if free { "probe-free" } else { "probe-busy" });
+}
+
+/// True when another process can take a lock on the byte now: `'r'` for a
+/// shared lock, `'w'` for an exclusive lock.
+fn other_can_lock(path: &Path, kind: char, byte: ShmByte) -> bool {
+    let spec = format!("{}|{kind}|{}|1", path.display(), byte.offset());
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "storage::tests_lock::lock_probe",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(PROBE, spec)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).contains("probe-free")
+}
+
+/// All nine lock bytes of a `-shm` file.
+fn all_bytes() -> Vec<ShmByte> {
+    let mut all = vec![ShmByte::WRITE, ShmByte::CHECKPOINT, ShmByte::RECOVER];
+    all.extend(ShmByte::READ_MARKS);
+    all.push(ShmByte::DMS);
+    all
+}
+
+#[test]
+fn the_lock_bytes_are_at_the_places_of_the_format() {
+    let offsets: Vec<i64> = all_bytes().iter().map(|b| b.offset()).collect();
+    assert_eq!(offsets, [120, 121, 122, 123, 124, 125, 126, 127, 128]);
+}
+
+#[test]
+fn two_handles_of_one_process_see_the_locks_of_each_other() {
+    let dir = TempDir::new("lock-shm-handles");
+    let path = dir.file("a.db-shm");
+    let mut first = Locked::join(open(&path)).unwrap();
+    let mut second = Locked::join(open(&path)).unwrap();
+    for byte in all_bytes() {
+        // Shared locks go together, and each one stops an exclusive lock.
+        first.shm_lock(byte, false).unwrap();
+        first.shm_lock(byte, false).unwrap();
+        second.shm_lock(byte, false).unwrap();
+        assert!(is_busy(first.shm_lock(byte, true)));
+        assert!(is_busy(second.shm_lock(byte, true)));
+        // The lock of the first handle goes: the second can go up.
+        first.shm_unlock(byte);
+        second.shm_lock(byte, true).unwrap();
+        second.shm_lock(byte, true).unwrap();
+        // An exclusive lock stops all other locks.
+        assert!(is_busy(first.shm_lock(byte, false)));
+        assert!(is_busy(first.shm_lock(byte, true)));
+        // It can go back to a shared lock: then the other handle can read.
+        second.shm_lock(byte, false).unwrap();
+        first.shm_lock(byte, false).unwrap();
+        assert!(is_busy(second.shm_lock(byte, true)));
+        first.shm_unlock(byte);
+        second.shm_unlock(byte);
+        first.shm_lock(byte, true).unwrap();
+        first.shm_unlock(byte);
+        // A handle with no lock on the byte can release it again.
+        first.shm_unlock(byte);
+    }
+    // The other bytes are free while one byte is held.
+    first.shm_lock(ShmByte::RECOVER, true).unwrap();
+    second.shm_lock(ShmByte::WRITE, true).unwrap();
+}
+
+#[test]
+fn the_process_lock_follows_the_first_and_the_last_holder() {
+    let dir = TempDir::new("lock-shm-process");
+    let path = dir.file("a.db-shm");
+    let mut first = Locked::join(open(&path)).unwrap();
+    let mut second = Locked::join(open(&path)).unwrap();
+    let byte = ShmByte::READ_MARKS[2];
+    assert!(other_can_lock(&path, 'w', byte));
+    first.shm_lock(byte, false).unwrap();
+    second.shm_lock(byte, false).unwrap();
+    // Other processes can read, and not write.
+    assert!(other_can_lock(&path, 'r', byte));
+    assert!(!other_can_lock(&path, 'w', byte));
+    // The lock stays while one handle holds it.
+    first.shm_unlock(byte);
+    assert!(!other_can_lock(&path, 'w', byte));
+    second.shm_unlock(byte);
+    assert!(other_can_lock(&path, 'w', byte));
+    // An exclusive lock stops the other processes from reading.
+    first.shm_lock(byte, true).unwrap();
+    assert!(!other_can_lock(&path, 'r', byte));
+    // From exclusive to shared: the others can read, and not write.
+    first.shm_lock(byte, false).unwrap();
+    assert!(other_can_lock(&path, 'r', byte));
+    assert!(!other_can_lock(&path, 'w', byte));
+    first.shm_unlock(byte);
+    assert!(other_can_lock(&path, 'w', byte));
+}
+
+#[test]
+fn the_close_of_one_handle_keeps_the_locks_of_the_others() {
+    let dir = TempDir::new("lock-shm-close");
+    let path = dir.file("a.db-shm");
+    let mut first = Locked::join(open(&path)).unwrap();
+    first.shm_lock(ShmByte::DMS, false).unwrap();
+    first.shm_lock(ShmByte::WRITE, true).unwrap();
+    // The second handle opens the file, takes a lock and goes: the close of
+    // its file must not drop the locks of the process.
+    let mut second = Locked::join(open(&path)).unwrap();
+    second.shm_lock(ShmByte::RECOVER, false).unwrap();
+    drop(second);
+    assert!(!other_can_lock(&path, 'w', ShmByte::DMS));
+    assert!(!other_can_lock(&path, 'r', ShmByte::WRITE));
+    // The locks of the closed handle are free, and the others stay.
+    assert!(other_can_lock(&path, 'w', ShmByte::RECOVER));
+    // A handle that goes releases its own locks.
+    drop(first);
+    assert!(other_can_lock(&path, 'w', ShmByte::DMS));
+    assert!(other_can_lock(&path, 'w', ShmByte::WRITE));
+}
+
+#[test]
+fn a_lock_of_another_process_gives_busy_and_the_handle_keeps_what_it_had() {
+    let dir = TempDir::new("lock-shm-other");
+    let path = dir.file("a.db-shm");
+    let mut handle = Locked::join(open(&path)).unwrap();
+    for byte in all_bytes() {
+        // The other process holds the byte shared: shared works, exclusive
+        // does not, and the shared lock of the handle stays.
+        let holder = Holder::new(&path, &[('r', byte.offset(), 1)]);
+        handle.shm_lock(byte, false).unwrap();
+        assert!(is_busy(handle.shm_lock(byte, true)));
+        assert!(!other_can_lock(&path, 'w', byte));
+        handle.shm_unlock(byte);
+        assert!(is_busy(handle.shm_lock(byte, true)));
+        drop(holder);
+        // The other process holds the byte exclusive: nothing works.
+        let holder = Holder::new(&path, &[('w', byte.offset(), 1)]);
+        assert!(is_busy(handle.shm_lock(byte, false)));
+        assert!(is_busy(handle.shm_lock(byte, true)));
+        // The other bytes are free.
+        for other in all_bytes().into_iter().filter(|other| *other != byte) {
+            handle.shm_lock(other, true).unwrap();
+            handle.shm_unlock(other);
+        }
+        drop(holder);
+        handle.shm_lock(byte, true).unwrap();
+        handle.shm_unlock(byte);
+    }
+}
+
+#[test]
+fn a_file_open_for_reading_only_cannot_take_an_exclusive_byte() {
+    let dir = TempDir::new("lock-shm-read-only");
+    let path = dir.file("a.db-shm");
+    drop(open(&path));
+    let mut handle = Locked::join(File::open(&path).unwrap()).unwrap();
+    handle.shm_lock(ShmByte::DMS, false).unwrap();
+    let err = handle.shm_lock(ShmByte::WRITE, true).unwrap_err();
+    assert!(matches!(&err, Error::Io(_)), "{err:?}");
 }
