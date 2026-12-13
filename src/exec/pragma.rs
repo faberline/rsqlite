@@ -1,7 +1,8 @@
 //! `PRAGMA journal_mode`: read the journal mode of the database, or switch it.
+//! `PRAGMA wal_checkpoint`: copy the WAL to the database file.
 
 use crate::error::Result;
-use crate::storage::Pager;
+use crate::storage::{CheckpointMode, Pager};
 use crate::value::Value;
 
 use super::select::QueryResult;
@@ -28,21 +29,12 @@ pub(crate) fn read_journal_mode(pager: &Pager) -> QueryResult {
 
 /// `PRAGMA wal_checkpoint`: copy the WAL to the database file. The result is
 /// one row: `busy`, `log` and `checkpointed`. A database that is not in WAL
-/// mode gives `0, -1, -1` and changes nothing. In WAL mode the TRUNCATE mode
-/// gives `0, 0, 0`, as the reference does, and the other modes give the frame
-/// count `n` as `0, n, n`.
-pub(crate) fn wal_checkpoint(pager: &mut Pager, truncate: bool) -> Result<QueryResult> {
-    pager.refresh()?;
-    let frames = match pager.wal_frames() {
-        None => None,
-        Some(_) if truncate => pager.checkpoint_truncate()?,
-        Some(_) => pager.checkpoint()?,
-    };
-    let (log, checkpointed) = match frames {
-        None => (-1, -1),
-        Some(_) if truncate => (0, 0),
-        Some(n) => (i64::from(n), i64::from(n)),
-    };
+/// mode gives `0, -1, -1` and changes nothing.
+pub(crate) fn wal_checkpoint(pager: &mut Pager, mode: CheckpointMode) -> Result<QueryResult> {
+    let result = pager.checkpoint(mode)?;
+    let busy = result.is_some_and(|result| result.busy);
+    let frames = result.and_then(|result| result.frames);
+    let (log, checkpointed) = frames.map_or((-1, -1), |(log, done)| (log.into(), done.into()));
     Ok(QueryResult {
         columns: vec![
             "busy".to_string(),
@@ -50,7 +42,7 @@ pub(crate) fn wal_checkpoint(pager: &mut Pager, truncate: bool) -> Result<QueryR
             "checkpointed".to_string(),
         ],
         rows: vec![vec![
-            Value::Integer(0),
+            Value::Integer(busy.into()),
             Value::Integer(log),
             Value::Integer(checkpointed),
         ]],

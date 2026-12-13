@@ -13,17 +13,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   keeps its state while other programs commit, readers and a writer do not
   stop each other, and a second writer gets `Error::Busy`. Before, only one
   program at a time could use the WAL. See "The `-shm` file" in the README.
+- The modes `PASSIVE`, `FULL`, `RESTART` and `TRUNCATE` of `PRAGMA
+  wal_checkpoint` do the work that the reference version does, and the row has
+  its values of `busy`, `log` and `checkpointed` (on unix). Before, each mode
+  ran the same full checkpoint.
+- `PRAGMA journal_mode = delete` works while the `-wal` file has frames: it
+  copies them to the database file. Before, it gave an error.
 
 ### Changed
 
+- In WAL mode on unix, the last connection that closes copies the frames to the
+  database file and removes the `-wal` and the `-shm` file. Before, the files
+  stayed.
+- `PRAGMA wal_checkpoint` with no mode, and the automatic checkpoint, are
+  `PASSIVE`: they do not make the `-wal` file smaller. Use `TRUNCATE` for that.
+- `PRAGMA wal_checkpoint` in a transaction that has read or changed something
+  gives the error "database table is locked", also outside WAL mode. After a
+  `BEGIN` alone it works.
 - In WAL mode on unix, a connection keeps a SHARED lock on the database file
   between two statements, until it closes. `PRAGMA journal_mode = delete`
   gives `Error::Busy` while another connection has the database open.
 - In WAL mode on unix, a transaction that has read gets `Error::Busy` at its
   first change when another connection has committed since the read.
 - In WAL mode on unix, the automatic checkpoint waits for nobody, and it does
-  not change the result of the commit. `PRAGMA wal_checkpoint` gives
-  `Error::Busy` while another connection reads or writes.
+  not change the result of the commit.
 
 ### Fixed
 

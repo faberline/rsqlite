@@ -142,10 +142,10 @@ fn a_read_never_changes_the_files() {
         std::fs::read(&mine).unwrap(),
         std::fs::read(wal_of(&mine)).unwrap(),
     );
-    assert_eq!(
-        rows(&mine, "SELECT a FROM t"),
-        vec![vec![Val::Text("kept".into())]]
-    );
+    // The close would copy the WAL: the connection stays open.
+    let mut database = Database::open(&mine).unwrap();
+    let result = database.query("SELECT a FROM t").unwrap();
+    assert_eq!(result.rows, [[rsqlite::Value::Text("kept".into())]]);
     assert_eq!(std::fs::read(&mine).unwrap(), db_before);
     assert_eq!(std::fs::read(wal_of(&mine)).unwrap(), wal_before);
 }
@@ -163,10 +163,8 @@ fn a_write_appends_frames_and_leaves_the_database_file() {
         std::fs::read(&mine).unwrap(),
         std::fs::read(wal_of(&mine)).unwrap(),
     );
-    Database::open(&mine)
-        .unwrap()
-        .query("INSERT INTO t(a) VALUES ('q')")
-        .unwrap();
+    let mut database = Database::open(&mine).unwrap();
+    database.query("INSERT INTO t(a) VALUES ('q')").unwrap();
     assert_eq!(std::fs::read(&mine).unwrap(), db_before);
     let wal_after = std::fs::read(wal_of(&mine)).unwrap();
     assert!(wal_after.len() > wal_before.len());

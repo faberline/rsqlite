@@ -4,6 +4,7 @@
 use super::file::{MemStorage, Storage};
 use super::pager::Pager;
 use super::wal::{append_commit, checkpoint, checksum, WalIndex};
+use super::wal_shared::CheckpointMode;
 use crate::error::{Error, Result};
 use crate::format::{Header, HEADER_SIZE};
 
@@ -61,6 +62,30 @@ pub(super) fn wal(big_endian: bool, frames: &[Frame]) -> Vec<u8> {
 
 fn scan(bytes: Vec<u8>) -> WalIndex {
     WalIndex::scan(&mut MemStorage::new(bytes), PAGE).unwrap()
+}
+
+impl Pager {
+    /// Copy all frames to the database file and make the WAL empty. The
+    /// result is the number of frames that the WAL had, or [`Error::Busy`]
+    /// when another connection stops a part of the work.
+    pub(super) fn checkpoint_all(&mut self) -> Result<Option<u32>> {
+        let mut frames = None;
+        for mode in [CheckpointMode::Full, CheckpointMode::Truncate] {
+            let Some(result) = self.checkpoint(mode)? else {
+                return Ok(None);
+            };
+            if result.busy {
+                return Err(Error::Busy("database is locked".into()));
+            }
+            frames = frames.or(result.frames.map(|(log, _)| log));
+        }
+        Ok(frames)
+    }
+}
+
+/// The error of a checkpoint in a transaction that is in use.
+pub(super) fn is_locked_table<T>(result: &Result<T>) -> bool {
+    matches!(result, Err(Error::Sql(m)) if m == "database table is locked")
 }
 
 #[test]
@@ -561,7 +586,7 @@ fn a_failed_checkpoint_gives_the_error() {
     .unwrap();
     pager.write_page(2, fill(9)).unwrap();
     pager.commit().unwrap();
-    let err = pager.checkpoint().unwrap_err();
+    let err = pager.checkpoint_all().unwrap_err();
     assert_eq!(err, Error::Io("disk full".into()));
     assert_eq!(db.bytes(), wal_database(3));
 }
@@ -655,9 +680,14 @@ fn a_wal_commit_keeps_the_index_in_the_shm_file() {
     assert_eq!(last_frame(), 2);
     assert!(dir.join("a.db-wal").exists());
 
-    // No shm file now: the next connection makes it.
+    // No shm file now: the next connection makes it. The WAL is there, as
+    // after a stop of the program: the close removes it.
+    let (file, wal_file) = (dir.join("a.db"), dir.join("a.db-wal"));
+    let pair = [&file, &wal_file].map(|path| std::fs::read(path).unwrap());
     drop(pager);
-    std::fs::remove_file(&shm).unwrap();
+    assert!(!wal_file.exists() && !shm.exists());
+    std::fs::write(&file, &pair[0]).unwrap();
+    std::fs::write(&wal_file, &pair[1]).unwrap();
     let mut pager = Pager::open(dir.join("a.db")).unwrap();
     pager.write_page(2, fill(8)).unwrap();
     pager.commit().unwrap();
@@ -665,7 +695,7 @@ fn a_wal_commit_keeps_the_index_in_the_shm_file() {
 
     // A folder cannot be opened as the shm file: the access gives an error.
     drop(pager);
-    std::fs::remove_file(&shm).unwrap();
+    assert!(!shm.exists());
     std::fs::create_dir(&shm).unwrap();
     let err = Pager::open(dir.join("a.db")).err().unwrap();
     assert!(matches!(err, Error::Io(_)), "{err}");
@@ -748,19 +778,28 @@ fn switch_to_delete_with_an_empty_wal() {
 }
 
 #[test]
-fn switch_to_delete_with_frames_is_unsupported() {
-    let (mut pager, db, _wal_file) = wal_pager(3);
+fn switch_to_delete_with_frames_copies_them() {
+    let (mut pager, db, wal_file) = wal_pager(3);
     pager.write_page(2, fill(9)).unwrap();
     pager.commit().unwrap();
-    let err = pager.set_journal_mode(false).unwrap_err();
-    assert!(matches!(err, Error::Unsupported(_)), "{err}");
-    assert!(err
-        .to_string()
-        .contains("leave WAL mode with frames in the WAL"));
+    pager.set_journal_mode(false).unwrap();
     let bytes = db.bytes();
-    assert_eq!((bytes[18], bytes[19]), (2, 2));
+    assert_eq!((bytes[18], bytes[19]), (1, 1));
+    assert_eq!(db_page(&db, 2), fill(9));
+    assert!(wal_file.bytes().is_empty());
     assert!(!pager.in_transaction());
     assert_eq!(pager.read_page(2).unwrap(), fill(9));
+    assert_eq!(pager.read_page(3).unwrap(), fill(3));
+}
+
+#[test]
+fn switch_to_delete_without_a_wal_file_is_unsupported() {
+    let db = MemStorage::new(wal_database(3));
+    let mut pager = Pager::from_storage(Box::new(db.clone())).unwrap();
+    let err = pager.set_journal_mode(false).unwrap_err();
+    assert!(matches!(err, Error::Unsupported(_)), "{err}");
+    assert_eq!(db.bytes(), wal_database(3));
+    assert_eq!(pager.read_page(3).unwrap(), fill(3));
 }
 
 #[test]
@@ -812,7 +851,7 @@ fn checkpoint_copies_the_newest_page_versions() {
     pager.write_page(2, fill(2)).unwrap();
     pager.commit().unwrap();
     assert_eq!(pager.wal_frames(), Some(4));
-    assert_eq!(pager.checkpoint().unwrap(), Some(4));
+    assert_eq!(pager.checkpoint_all().unwrap(), Some(4));
     assert_eq!(db_page(&db, 2), fill(2));
     assert_eq!(db.bytes().len() as u64, 3 * PAGE as u64);
     assert_eq!(wal_file.bytes().len(), 0);
@@ -825,7 +864,7 @@ fn a_commit_after_a_checkpoint_starts_a_new_wal() {
     let (mut pager, db, wal_file) = wal_pager(3);
     pager.write_page(2, fill(1)).unwrap();
     pager.commit().unwrap();
-    pager.checkpoint().unwrap();
+    pager.checkpoint_all().unwrap();
     pager.write_page(3, fill(5)).unwrap();
     pager.commit().unwrap();
     assert_eq!(wal_file.bytes().len() as u64, WAL_HEADER + 2 * FRAME);
@@ -839,7 +878,7 @@ fn checkpoint_in_delete_mode_does_nothing() {
     let (mut pager, db, wal_file) = delete_pager(3);
     let before = db.bytes();
     assert_eq!(pager.wal_frames(), None);
-    assert_eq!(pager.checkpoint().unwrap(), None);
+    assert_eq!(pager.checkpoint_all().unwrap(), None);
     assert_eq!(db.bytes(), before);
     assert_eq!(wal_file.bytes().len(), 0);
 }
@@ -854,17 +893,17 @@ fn checkpoint_ignores_frames_that_are_not_committed() {
     let index = WalIndex::scan(&mut wal_storage, PAGE).unwrap();
     append_commit(&mut wal_storage, &index, PAGE, &[(3, fill(7))], 0, 1).unwrap();
     assert!(wal_file.bytes().len() as u64 > WAL_HEADER + 2 * FRAME);
-    assert_eq!(pager.checkpoint().unwrap(), Some(2));
+    assert_eq!(pager.checkpoint_all().unwrap(), Some(2));
     assert_ne!(db_page(&db, 3), fill(7));
     assert_eq!(db_page(&db, 2), fill(9));
     assert_eq!(wal_file.bytes().len(), 0);
 }
 
 #[test]
-fn checkpoint_in_a_transaction_is_unsupported() {
+fn checkpoint_in_a_transaction_is_an_error() {
     let (mut pager, _db, _wal_file) = wal_pager(3);
     pager.begin().unwrap();
-    assert!(matches!(pager.checkpoint(), Err(Error::Unsupported(_))));
+    assert!(is_locked_table(&pager.checkpoint_all()));
     pager.rollback();
 }
 
@@ -897,10 +936,10 @@ fn the_wal_resets_at_1000_frames() {
 }
 
 #[test]
-fn checkpoint_in_a_transaction_of_delete_mode_does_nothing() {
+fn checkpoint_in_a_transaction_of_delete_mode_is_an_error() {
     let (mut pager, db, _wal_file) = delete_pager(3);
     pager.begin().unwrap();
-    assert_eq!(pager.checkpoint().unwrap(), None);
+    assert!(is_locked_table(&pager.checkpoint_all()));
     pager.rollback();
     assert_eq!(db.bytes().len() as u64, 3 * PAGE as u64);
 }
@@ -910,10 +949,11 @@ fn an_empty_wal_repeats_the_count_of_the_last_checkpoint() {
     let (mut pager, _db, wal_file) = wal_pager(3);
     pager.write_page(2, fill(1)).unwrap();
     pager.commit().unwrap();
-    assert_eq!(pager.checkpoint().unwrap(), Some(2));
+    let mut frames = |mode| pager.checkpoint(mode).unwrap().unwrap().frames;
+    assert_eq!(frames(CheckpointMode::Passive), Some((2, 2)));
+    assert_eq!(frames(CheckpointMode::Full), Some((2, 2)));
+    assert_eq!(frames(CheckpointMode::Truncate), Some((0, 0)));
+    assert_eq!(frames(CheckpointMode::Restart), Some((0, 0)));
     assert_eq!(pager.wal_frames(), Some(0));
-    assert_eq!(pager.checkpoint().unwrap(), Some(2));
-    assert_eq!(pager.checkpoint_truncate().unwrap(), Some(2));
-    assert_eq!(pager.checkpoint().unwrap(), Some(0));
     assert_eq!(wal_file.bytes().len(), 0);
 }

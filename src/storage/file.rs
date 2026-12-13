@@ -30,6 +30,11 @@ pub trait Storage {
     /// Set the number of bytes. New bytes are zero.
     fn set_size(&mut self, size: u64) -> Result<()>;
 
+    /// Remove the storage. Storage that is not a file gets the size 0.
+    fn remove(&mut self) -> Result<()> {
+        self.set_size(0)
+    }
+
     /// Make the earlier writes safe from a loss of power. This also makes
     /// the file itself safe: after the call, a loss of power cannot lose the
     /// name of a file that is new. So the order "write the journal, sync it,
@@ -304,6 +309,14 @@ impl FileStorage {
     }
 }
 
+/// Remove the file at `path`. A file that does not exist is no error.
+pub(super) fn remove_file(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
 /// The `-shm` file of a database in WAL mode, on platforms that are not unix.
 /// There, rsqlite does not use the index of the WAL in it: it makes the file
 /// empty at each commit, so another program builds its index again.
@@ -429,17 +442,18 @@ impl Storage for FileStorage {
 
     fn set_size(&mut self, size: u64) -> Result<()> {
         if size == 0 && self.remove_when_empty {
-            self.note("remove");
-            self.file = None;
-            // A new file with this name is not safe until the next sync.
-            self.name_unsafe = true;
-            return match std::fs::remove_file(&self.path) {
-                Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
-                _ => Ok(()),
-            };
+            return self.remove();
         }
         self.note("set_size");
         Ok(self.made()?.set_len(size)?)
+    }
+
+    fn remove(&mut self) -> Result<()> {
+        self.note("remove");
+        self.file = None;
+        // A new file with this name is not safe until the next sync.
+        self.name_unsafe = true;
+        remove_file(&self.path)
     }
 
     /// Sync the file. When the name of the file is not safe yet, sync its

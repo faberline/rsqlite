@@ -6,11 +6,11 @@
 //! `tests/it/wal_shared.rs` use the public interface.
 
 use super::file::{FileStorage, MemStorage, Storage, Trace};
-use super::level::ShmByte;
+use super::level::{Level, ShmByte};
 use super::pager::{Pager, ShmSource};
 use super::tests_faulty::{Crash, Rng};
-use super::tests_wal::{fill, frame, wal, wal_database, PAGE};
-use super::wal_shared::{SharedWal, ShmAccess};
+use super::tests_wal::{fill, frame, is_locked_table, wal, wal_database, PAGE};
+use super::wal_shared::{Checkpoint, CheckpointMode, SharedWal, ShmAccess};
 use super::wal_shm::{ShmFile, ShmHeader, ShmIo, WalShm, MARKS, MARK_FREE};
 use crate::error::{Error, Result};
 use crate::reference::{self, Sqlite3, TempDir, Val};
@@ -123,8 +123,111 @@ impl Storage for SteppedFile {
         self.0.lock_shared()
     }
 
+    fn lock(&mut self) -> Result<()> {
+        self.0.lock()
+    }
+
+    fn lock_exclusive(&mut self) -> Result<()> {
+        self.1.call();
+        self.0.lock_exclusive()
+    }
+
+    fn unlock_to_shared(&mut self) {
+        self.0.unlock_to_shared();
+    }
+
     fn unlock(&mut self) {
         self.0.unlock();
+    }
+}
+
+/// The level of each connection that has a lock on the database file.
+type Levels = Rc<RefCell<Vec<(u32, Level)>>>;
+
+/// The database file of one connection, with the locks of the file.
+struct MemDatabase {
+    id: u32,
+    file: MemStorage,
+    levels: Levels,
+    /// See [`World::closes`].
+    closes: bool,
+}
+
+impl MemDatabase {
+    fn set(&mut self, to: Level) {
+        let mut levels = self.levels.borrow_mut();
+        levels.retain(|(id, _)| *id != self.id);
+        if to != Level::None {
+            levels.push((self.id, to));
+        }
+    }
+
+    /// Take `want`. `limit` is the strongest lock that another connection
+    /// can have then.
+    fn take(&mut self, want: Level, limit: Level) -> Result<()> {
+        let levels = self.levels.borrow().clone();
+        if levels
+            .iter()
+            .any(|(id, other)| *id != self.id && *other > limit)
+        {
+            return Err(Error::Busy("database is locked".into()));
+        }
+        let own = levels.iter().find(|(id, _)| *id == self.id);
+        if own.is_none_or(|(_, level)| *level < want) {
+            self.set(want);
+        }
+        Ok(())
+    }
+}
+
+impl Storage for MemDatabase {
+    fn size(&mut self) -> Result<u64> {
+        self.file.size()
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.file.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
+        self.file.write_at(offset, bytes)
+    }
+
+    fn set_size(&mut self, size: u64) -> Result<()> {
+        self.file.set_size(size)
+    }
+
+    fn sync(&mut self) -> Result<()> {
+        self.file.sync()
+    }
+
+    fn lock_shared(&mut self) -> Result<()> {
+        self.take(Level::Shared, Level::Reserved)
+    }
+
+    fn lock(&mut self) -> Result<()> {
+        self.take(Level::Reserved, Level::Shared)
+    }
+
+    fn lock_exclusive(&mut self) -> Result<()> {
+        if !self.closes {
+            return Err(Error::Busy("database is locked".into()));
+        }
+        self.take(Level::Exclusive, Level::None)
+    }
+
+    fn unlock_to_shared(&mut self) {
+        self.set(Level::Shared);
+    }
+
+    fn unlock(&mut self) {
+        self.set(Level::None);
+    }
+}
+
+impl Drop for MemDatabase {
+    fn drop(&mut self) {
+        self.set(Level::None);
     }
 }
 
@@ -242,10 +345,18 @@ impl Drop for MemShared {
 #[derive(Clone, Default)]
 struct World {
     db: MemStorage,
+    journal: MemStorage,
     wal: MemStorage,
     shm: Rc<RefCell<Vec<u8>>>,
     locks: Rc<RefCell<Vec<Held>>>,
+    levels: Levels,
     next: Rc<Cell<u32>>,
+    /// The number of database files that were opened.
+    opens: Rc<Cell<u32>>,
+    /// True: the last connection closes as it should, and copies the WAL.
+    /// False: a connection that goes is one of a program that stops, and
+    /// another connection always has SHARED.
+    closes: bool,
     /// [`World::spoil`] makes the index not good.
     bad_index: bool,
 }
@@ -270,9 +381,15 @@ impl World {
 
     fn try_pager(&self, steps: &Steps) -> Result<Pager> {
         let (world, for_shm) = (self.clone(), steps.clone());
+        let database = MemDatabase {
+            id: self.opens.replace(self.opens.get() + 1),
+            file: self.db.clone(),
+            levels: self.levels.clone(),
+            closes: self.closes,
+        };
         Pager::open_shared(
-            Box::new(SteppedFile(Box::new(self.db.clone()), steps.clone())),
-            Box::new(MemStorage::default()),
+            Box::new(SteppedFile(Box::new(database), steps.clone())),
+            Box::new(SteppedFile(Box::new(self.journal.clone()), steps.clone())),
             Box::new(SteppedFile(Box::new(self.wal.clone()), steps.clone())),
             ShmSource {
                 path: PathBuf::new(),
@@ -489,7 +606,7 @@ fn the_map_grows_with_the_wal_and_starts_again_with_new_salts() {
             assert_eq!(read(&mut two).unwrap(), [k, round]);
         }
         let salts = world.header().salts;
-        assert_eq!(two.checkpoint().unwrap(), Some(11));
+        assert_eq!(two.checkpoint_all().unwrap(), Some(11));
         assert_ne!(world.header().salts, salts);
         assert_eq!(world.header().last_frame, 0);
         assert!(world.wal.bytes().is_empty());
@@ -528,38 +645,67 @@ fn a_connection_with_a_failed_commit_stops_nobody() {
     assert!(matches!(write(&mut one, &[5, 5]), Err(Error::Io(_))));
     steps.writes.set(None);
     assert_eq!(world.locks.borrow().len(), 1);
-    for error in [one.begin_read(), one.begin(), one.checkpoint().map(|_| ())] {
+    for error in [
+        one.begin_read(),
+        one.begin(),
+        one.checkpoint_all().map(|_| ()),
+    ] {
         let error = error.unwrap_err().to_string();
         assert!(error.contains("an earlier commit failed"), "{error}");
     }
     write(&mut two, &[6, 6]).unwrap();
-    assert!(two.checkpoint().unwrap() > Some(0));
+    assert!(two.checkpoint_all().unwrap() > Some(0));
     assert_eq!(read(&mut world.pager()).unwrap(), [6, 6]);
 }
 
+/// The values of one checkpoint: busy, and the two numbers.
+fn values(pager: &mut Pager, mode: CheckpointMode) -> (bool, Option<(u32, u32)>) {
+    let result: Checkpoint = pager.checkpoint(mode).unwrap().unwrap();
+    (result.busy, result.frames)
+}
+
 #[test]
-fn a_full_checkpoint_is_busy_with_a_reader_or_a_writer() {
+fn a_checkpoint_does_what_the_others_allow() {
+    use CheckpointMode::*;
     let world = World::new(3);
     let (mut one, mut two) = (world.pager(), world.pager());
     write(&mut one, &[5, 6]).unwrap();
-    let before = (world.db.bytes(), world.wal.bytes());
+    // A reader of the newest state stops only the new start of the WAL.
     two.begin_read().unwrap();
-    assert!(is_busy(&one.checkpoint()));
+    assert_eq!(values(&mut one, Restart), (true, Some((3, 3))));
+    assert_eq!(values(&mut one, Truncate), (true, Some((3, 3))));
+    assert_eq!(values(&mut one, Full), (false, Some((3, 3))));
+    assert_eq!(world.file_state(), [5, 6]);
+    // An old reader stops the copy too.
+    write(&mut one, &[7, 6]).unwrap();
+    assert_eq!(values(&mut one, Full), (true, Some((5, 3))));
+    assert_eq!(values(&mut one, Passive), (false, Some((5, 3))));
     two.end_read();
+    // A writer stops what needs the write lock, and the copy is done.
     two.begin().unwrap();
-    assert!(is_busy(&one.checkpoint()));
+    assert_eq!(values(&mut one, Truncate), (true, Some((5, 5))));
+    assert_eq!(world.file_state(), [7, 6]);
     two.rollback();
-    assert_eq!((world.db.bytes(), world.wal.bytes()), before);
-    assert_eq!(one.checkpoint().unwrap(), Some(3));
-    assert_eq!(one.checkpoint().unwrap(), Some(3));
-    assert_eq!(one.checkpoint_truncate().unwrap(), Some(0));
-    assert_eq!(one.checkpoint().unwrap(), Some(0));
+    // Another checkpoint.
+    let mut other = world.shm();
+    other.lock(ShmByte::CHECKPOINT, true).unwrap();
+    for mode in [Passive, Full, Restart, Truncate] {
+        assert_eq!(values(&mut one, mode), (true, None));
+    }
+    other.unlock(ShmByte::CHECKPOINT);
+    // Nobody: only TRUNCATE cuts the file.
+    let len = world.wal.bytes().len();
+    assert_eq!(values(&mut one, Restart), (false, Some((5, 5))));
+    assert_eq!(world.wal.bytes().len(), len);
+    assert_eq!(values(&mut one, Truncate), (false, Some((0, 0))));
+    assert!(world.wal.bytes().is_empty());
+    assert_eq!(values(&mut one, Full), (false, Some((0, 0))));
 
     // A read that has looked at pages keeps its state.
     one.begin_read().unwrap();
-    assert_eq!(one.checkpoint().unwrap(), Some(0));
+    assert_eq!(values(&mut one, Full), (false, Some((0, 0))));
     one.read_page(2).unwrap();
-    assert!(matches!(one.checkpoint(), Err(Error::Unsupported(_))));
+    assert!(is_locked_table(&one.checkpoint(Full)));
 }
 
 /// A reader at the newest state keeps the WAL file, and the automatic
@@ -663,7 +809,7 @@ fn the_number_of_copied_frames_of_a_writer_that_stopped_is_not_used() {
     }
     assert!(world.header().last_frame > old);
     assert_eq!(world.index().backfill().unwrap(), 0);
-    assert_eq!(one.checkpoint().unwrap(), Some(world_frames(old)));
+    assert_eq!(one.checkpoint_all().unwrap(), Some(world_frames(old)));
     assert_eq!(world.file_state(), [old as u8 - 1, 5]);
 }
 
@@ -681,7 +827,7 @@ fn a_page_size_of_another_database_and_damaged_numbers_give_an_error() {
     let corrupt = |one: &mut Pager| {
         let error = read(one).unwrap_err();
         assert!(matches!(error, Error::Corrupt(_)), "{error}");
-        let error = one.checkpoint().unwrap_err();
+        let error = one.checkpoint_all().unwrap_err();
         assert!(matches!(error, Error::Corrupt(_)), "{error}");
     };
     let other = ShmHeader {
@@ -697,7 +843,7 @@ fn a_page_size_of_another_database_and_damaged_numbers_give_an_error() {
     };
     world.index().write_header(&more).unwrap();
     world.shm.borrow_mut()[136 + 12] = 2;
-    let error = one.checkpoint().unwrap_err();
+    let error = one.checkpoint_all().unwrap_err();
     assert!(matches!(error, Error::Corrupt(_)), "{error}");
     world.index().write_header(&good).unwrap();
     assert_eq!(read(&mut one).unwrap(), [8, 9]);
@@ -751,7 +897,7 @@ fn a_step_that_stays_busy_ends() {
         other.lock(mark, true).unwrap();
     }
     assert!(is_busy(&waiting.begin_read()));
-    assert!(is_busy(&waiting.checkpoint()));
+    assert!(is_busy(&waiting.checkpoint_all()));
     for mark in &ShmByte::READ_MARKS[1..] {
         other.unlock(*mark);
     }
@@ -773,7 +919,7 @@ fn an_error_of_each_lock_is_an_error_and_no_lock_stays() {
     let acts: [Act; 4] = [
         |pager| read(pager).map(|_| ()),
         |pager| write(pager, &[7, 7]),
-        |pager| pager.checkpoint().map(|_| ()),
+        |pager| pager.checkpoint_all().map(|_| ()),
         // All frames are in the file: the next commit starts the WAL again.
         |pager| {
             pager.checkpoint_at = 1;
@@ -823,7 +969,7 @@ fn an_index_that_gets_damaged_at_each_moment_is_built_again() {
     type Act = fn(&mut Pager) -> Result<()>;
     let acts: [Act; 2] = [
         |pager| write(pager, &[7, 7]),
-        |pager| pager.checkpoint().map(|_| ()),
+        |pager| pager.checkpoint_all().map(|_| ()),
     ];
     for (k, act) in acts.into_iter().enumerate() {
         for call in 0.. {
@@ -862,7 +1008,9 @@ fn a_restart_that_stopped_after_its_first_write_is_not_continued() {
     two.begin_read().unwrap();
     let mut other = SharedWal::open(Box::new(world.shm()), PAGE).unwrap();
     let (mut wal, mut db) = (world.wal.clone(), world.db.clone());
-    other.checkpoint_passive(&mut wal, &mut db, 1).unwrap();
+    other
+        .checkpoint(CheckpointMode::Passive, &mut wal, &mut db, 1)
+        .unwrap();
     assert_eq!(world.file_state(), [8, 8]);
     two.end_read();
     one.begin_read().unwrap();
@@ -895,7 +1043,7 @@ fn a_switch_to_a_journal_needs_the_only_connection() {
     // The error left no lock and no change.
     write(&mut two, &[5, 5]).unwrap();
     assert_eq!(read(&mut one).unwrap(), [5, 5]);
-    one.checkpoint().unwrap();
+    one.checkpoint_all().unwrap();
     drop(two);
     one.set_journal_mode(false).unwrap();
     // A rollback journal now: a reader stops the commit, not the change.
@@ -991,7 +1139,7 @@ fn assert_works(
     }
     reader.end_read();
     assert_eq!(read(&mut reader).unwrap(), [2, 77, 78], "{name}");
-    reader.checkpoint().unwrap();
+    reader.checkpoint_all().unwrap();
     assert_eq!(world.file_state(), [2, 77, 78], "{name}");
 }
 
@@ -1083,7 +1231,11 @@ fn a_full_checkpoint_that_stops_at_any_write() {
     };
     each_stop(
         make,
-        |pager| pager.checkpoint().map(|frames| assert!(frames > Some(0))),
+        |pager| {
+            pager
+                .checkpoint_all()
+                .map(|frames| assert!(frames > Some(0)))
+        },
         |world, idle, done, name| {
             let state: &[u8] = &[5, 4, 4];
             if done {
@@ -1166,6 +1318,237 @@ fn the_build_keeps_the_marks_of_readers_and_their_frames() {
     assert_eq!(world.index().read_mark(1).unwrap(), MARK_FREE);
 }
 
+// The close of the last connection, and the end of WAL mode.
+
+/// Files with frames in the WAL. The last connection that goes closes them.
+fn closing(state: &[u8]) -> World {
+    let mut world = World::new(5);
+    write(&mut world.pager(), &[1, 2, 3, 4]).unwrap();
+    write(&mut world.pager(), state).unwrap();
+    world.closes = true;
+    world
+}
+
+#[test]
+fn the_last_close_copies_the_frames_and_empties_the_wal() {
+    let world = closing(&[5, 6]);
+    let (one, mut two) = (world.pager(), world.pager());
+    let wal = world.wal.bytes();
+    drop(one);
+    assert_eq!(world.wal.bytes(), wal);
+    write(&mut two, &[7, 6, 5]).unwrap();
+    // The open transaction is not in the files after the close.
+    two.begin_read().unwrap();
+    two.begin().unwrap();
+    change(&mut two, &[9, 9]).unwrap();
+    drop(two);
+    assert!(world.wal.bytes().is_empty());
+    assert_eq!(world.file_state(), [7, 6, 5]);
+    assert!(world.levels.borrow().is_empty());
+    assert!(world.locks.borrow().is_empty());
+    assert_eq!(read(&mut world.pager()).unwrap(), [7, 6, 5]);
+}
+
+/// The files after a step that stopped: all rows are there, the database
+/// works, and the next close completes the work.
+fn assert_closes(world: &World, state: &[u8], name: &str) {
+    assert!(world.levels.borrow().is_empty(), "{name}");
+    let mut next = world.pager();
+    assert_eq!(read(&mut next).unwrap(), state, "{name}");
+    write(&mut next, &[8, 8, 8]).unwrap();
+    assert_eq!(read(&mut world.pager()).unwrap(), [8, 8, 8], "{name}");
+    drop(next);
+    assert!(world.wal.bytes().is_empty(), "{name}");
+    assert_eq!(world.file_state(), [8, 8, 8], "{name}");
+}
+
+#[test]
+fn a_close_or_the_end_of_wal_mode_that_stops_at_any_write_loses_nothing() {
+    type Act = fn(&mut Pager) -> Result<()>;
+    let acts: [Act; 2] = [
+        |pager| read(pager).map(|_| ()),
+        |pager| pager.set_journal_mode(false),
+    ];
+    for (k, act) in acts.into_iter().enumerate() {
+        for half in [false, true] {
+            for writes in 0.. {
+                for bad_index in [false, true] {
+                    let world = World {
+                        bad_index,
+                        ..closing(&[5, 6])
+                    };
+                    let steps = Steps {
+                        half,
+                        ..Steps::default()
+                    };
+                    let mut pager = world.try_pager(&steps).unwrap();
+                    world.spoil();
+                    steps.writes.set(Some(writes));
+                    let result = act(&mut pager);
+                    drop(pager);
+                    let stopped = steps.stopped();
+                    let name = format!("act {k}, {writes} writes, {half}, {bad_index}");
+                    assert!(stopped || result.is_ok(), "{name}: {result:?}");
+                    if !stopped {
+                        assert!(world.wal.bytes().is_empty(), "{name}");
+                        assert_eq!(world.file_state(), [5, 6], "{name}");
+                        let mode = world.db.bytes()[18];
+                        assert_eq!(mode, if k == 1 { 1 } else { 2 }, "{name}");
+                    }
+                    assert_closes(&world, &[5, 6], &name);
+                    if !stopped && bad_index {
+                        assert!(writes > 5, "{name}");
+                    }
+                }
+                if writes > 60 {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_error_of_each_lock_in_a_close_or_in_the_end_of_wal_mode() {
+    for leave in [false, true] {
+        for locks in 0.. {
+            let world = closing(&[5, 6]);
+            let steps = Steps::default();
+            let mut pager = world.try_pager(&steps).unwrap();
+            pager.begin_read().unwrap();
+            steps.locks.set(Some(locks));
+            if leave {
+                let result = pager.set_journal_mode(false);
+                let failed = steps.locks.take().is_none();
+                assert_eq!(result.is_err(), failed, "{locks}: {result:?}");
+                if failed {
+                    // The connection works, and another one can join it.
+                    assert_eq!(read(&mut pager).unwrap(), [5, 6], "{locks}");
+                    write(&mut world.pager(), &[4, 4]).unwrap();
+                    assert_eq!(read(&mut pager).unwrap(), [4, 4], "{locks}");
+                }
+                drop(pager);
+                if !failed {
+                    assert!(locks > 3, "{locks}");
+                    break;
+                }
+                assert_closes(&world, &[4, 4], &format!("lock {locks}"));
+            } else {
+                drop(pager);
+                let failed = steps.locks.take().is_none();
+                assert_closes(&world, &[5, 6], &format!("lock {locks}"));
+                if !failed {
+                    assert!(locks > 2, "{locks}");
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_connection_that_comes_during_a_close_loses_no_commit() {
+    for leave in [false, true] {
+        let mut counts = [0; 2];
+        for at in 0.. {
+            let world = closing(&[5, 6]);
+            let steps = Steps::default();
+            let mut pager = world.try_pager(&steps).unwrap();
+            let (files, came) = (world.clone(), Rc::new(Cell::new(None)));
+            let seen = came.clone();
+            steps.before_call(
+                at,
+                Box::new(move || {
+                    let mut late = files.pager();
+                    seen.set(Some(write(&mut late, &[7, 7, 7]).is_ok()));
+                    // It stays open: else it is the last connection.
+                    std::mem::forget(late);
+                }),
+            );
+            if leave {
+                let result = pager.set_journal_mode(false);
+                assert!(result.is_ok() || is_busy(&result), "{at}: {result:?}");
+            }
+            drop(pager);
+            let Some(written) = came.get() else {
+                assert!(at > 5, "{at}");
+                break;
+            };
+            counts[usize::from(written)] += 1;
+            let want: &[u8] = if written { &[7, 7, 7] } else { &[5, 6] };
+            let name = format!("leave {leave}, call {at}");
+            assert_eq!(read(&mut world.pager()).unwrap(), want, "{name}");
+        }
+        assert!(counts.iter().all(|count| *count > 0), "{counts:?}");
+    }
+}
+
+#[test]
+fn a_passive_checkpoint_copies_no_page_that_has_a_newer_frame() {
+    let world = World::new(3);
+    let mut one = world.pager();
+    write(&mut one, &[5, 6]).unwrap();
+    let mut reader = reader_of(&world);
+    write(&mut one, &[7, 6]).unwrap();
+    assert_eq!(
+        values(&mut one, CheckpointMode::Passive),
+        (false, Some((5, 3)))
+    );
+    // Page 2 has a newer frame, page 3 has not.
+    assert_eq!(world.file_state(), [2, 6]);
+    assert_eq!(pages_of(&mut reader).unwrap(), [5, 6]);
+    assert_eq!(read(&mut world.pager()).unwrap(), [7, 6]);
+    reader.end_read();
+    assert_eq!(
+        values(&mut one, CheckpointMode::Passive),
+        (false, Some((5, 5)))
+    );
+    assert_eq!(world.file_state(), [7, 6]);
+}
+
+#[test]
+fn a_checkpoint_builds_a_damaged_index_again() {
+    use CheckpointMode::*;
+    for mode in [Passive, Full, Restart, Truncate] {
+        let mut builds = 0;
+        for at in 0.. {
+            let world = World::new(3);
+            let steps = Steps::default();
+            let mut one = world.try_pager(&steps).unwrap();
+            write(&mut one, &[5, 6]).unwrap();
+            let files = world.clone();
+            let damage = move || files.shm.borrow_mut()[48 + 16] ^= 1;
+            steps.before_call(at, Box::new(damage));
+            let want = if mode == Truncate { (0, 0) } else { (3, 3) };
+            assert_eq!(values(&mut one, mode), (false, Some(want)), "{mode:?} {at}");
+            assert_eq!(world.file_state(), [5, 6], "{mode:?} {at}");
+            let ran = steps.action.borrow_mut().take().is_none();
+            assert_eq!(read(&mut world.pager()).unwrap(), [5, 6], "{mode:?} {at}");
+            if !ran {
+                break;
+            }
+            builds += 1;
+        }
+        assert!(builds > 8, "{builds}");
+    }
+}
+
+#[test]
+fn a_lock_on_a_read_mark_stops_the_end_of_wal_mode() {
+    // A program that has a mark and no lock on the database file breaks the
+    // rules of the WAL. Its frames stay.
+    let world = closing(&[5, 6]);
+    let mut other = world.shm();
+    other.lock(ShmByte::READ_MARKS[0], false).unwrap();
+    let mut one = world.pager();
+    assert!(is_busy(&one.set_journal_mode(false)));
+    assert_eq!(read(&mut one).unwrap(), [5, 6]);
+    drop(one);
+    assert!(!world.wal.bytes().is_empty());
+    drop(other);
+    assert_closes(&world, &[5, 6], "the mark is free");
+}
+
 // Another connection between two steps.
 
 /// The connection A runs `act`, and the connection B runs `other` before the
@@ -1210,16 +1593,16 @@ fn others() -> Vec<fn(&mut Pager) -> Result<()>> {
         },
         |two| {
             write(two, &[6, 6, 6])?;
-            two.checkpoint().map(|_| ())
+            two.checkpoint_all().map(|_| ())
         },
         // A commit, a checkpoint and the first commit of the next WAL.
         |two| {
             write(two, &[5, 5])?;
-            two.checkpoint()?;
+            two.checkpoint_all()?;
             write(two, &[6, 6, 6])
         },
         |two| {
-            two.checkpoint()?;
+            two.checkpoint_all()?;
             write(two, &[6, 6, 6])
         },
         // With the automatic checkpoint at each commit.
@@ -1253,7 +1636,7 @@ fn starts() -> Vec<fn() -> World> {
             let world = World::new(3);
             let mut one = world.pager();
             write(&mut one, &[4, 4]).unwrap();
-            one.checkpoint().unwrap();
+            one.checkpoint_all().unwrap();
             world
         },
         || {
@@ -1330,7 +1713,7 @@ fn a_commit_with_another_connection_at_each_moment_loses_nothing() {
                             );
                         }
                         // And the file has the same after a checkpoint.
-                        world.pager().checkpoint().unwrap();
+                        world.pager().checkpoint_all().unwrap();
                         assert_eq!(world.file_state(), last, "{at}");
                     },
                 );
@@ -1345,7 +1728,7 @@ fn a_checkpoint_with_another_connection_at_each_moment_changes_no_row() {
         for other in others() {
             each_moment(
                 start,
-                |one| one.checkpoint().map(|_| ()),
+                |one| one.checkpoint_all().map(|_| ()),
                 other,
                 |world, result, done, at| {
                     assert!(result.is_ok() || is_busy(&result), "{at}: {result:?}");
@@ -1353,7 +1736,7 @@ fn a_checkpoint_with_another_connection_at_each_moment_changes_no_row() {
                     assert!(!done || last == [6, 6, 6], "{at}: {last:?}");
                     let states: [&[u8]; 3] = [&[4, 4], &[5, 5], &[6, 6, 6]];
                     assert!(states.contains(&&last[..]), "{at}: {last:?}");
-                    world.pager().checkpoint().unwrap();
+                    world.pager().checkpoint_all().unwrap();
                     assert_eq!(world.file_state(), last, "{at}");
                 },
             );
@@ -1480,10 +1863,11 @@ fn random_work_of_some_connections_is_like_the_model() {
                     if parties[at].sees.is_some() {
                         continue;
                     }
-                    let result = parties[at].pager.checkpoint();
-                    if others_use(&parties) {
-                        assert!(is_busy(&result), "{context}");
-                    } else {
+                    let result = parties[at].pager.checkpoint_all();
+                    let old = |p: &Party| p.sees.as_ref().is_some_and(|sees| *sees != model);
+                    assert!(!parties.iter().any(old) || is_busy(&result), "{context}");
+                    // A reader that uses only the database file stops nothing.
+                    if !(others_use(&parties) && is_busy(&result)) {
                         result.unwrap();
                         assert_eq!(world.file_state(), model, "{context}");
                         late.clear();
@@ -1528,7 +1912,7 @@ fn random_work_of_some_connections_is_like_the_model() {
         settle(&mut model, &mut late);
         let mut last = world.pager();
         assert_eq!(read(&mut last).unwrap(), model, "seed {seed}");
-        last.checkpoint().unwrap();
+        last.checkpoint_all().unwrap();
         assert_eq!(world.file_state(), model, "seed {seed}");
     }
     assert!(counts.iter().all(|count| *count > 50), "{counts:?}");
@@ -1574,7 +1958,7 @@ fn a_loss_of_power_keeps_each_commit_with_any_shm_file() {
                 reader = None;
             }
         }
-        let complete = sure == states.len() && pager.checkpoint().is_ok();
+        let complete = sure == states.len() && pager.checkpoint_all().is_ok();
         drop((pager, reader));
         let old_shm = world.shm.borrow().clone();
         let mut rng = Rng::from_seed(u64::from(budget));
@@ -1738,7 +2122,7 @@ fn a_writer_that_gets_no_mark_keeps_its_read() {
     let world = World::new(3);
     let mut one = world.pager();
     write(&mut one, &[8, 9]).unwrap();
-    one.checkpoint().unwrap();
+    one.checkpoint_all().unwrap();
     one.begin_read().unwrap();
     assert_eq!(pages_of(&mut one).unwrap(), [8, 9]);
     let mut stuck = world.shm();
@@ -1918,7 +2302,9 @@ fn a_mark_that_a_checkpoint_changes_before_its_lock_is_not_used() {
                 stop.lock(ShmByte::WRITE, true).unwrap();
                 let mut shared = SharedWal::open(Box::new(files.shm()), PAGE).unwrap();
                 let (mut wal, mut db) = (files.wal.clone(), files.db.clone());
-                shared.checkpoint_passive(&mut wal, &mut db, 1).unwrap();
+                shared
+                    .checkpoint(CheckpointMode::Passive, &mut wal, &mut db, 1)
+                    .unwrap();
                 seen.set(true);
             }),
         );
@@ -1957,7 +2343,7 @@ fn a_number_of_copied_frames_after_the_last_one_is_not_used() {
     let mut one = world.pager();
     write(&mut one, &[8, 9]).unwrap();
     world.index().set_backfill(50).unwrap();
-    assert_eq!(one.checkpoint().unwrap(), Some(world_frames(1)));
+    assert_eq!(one.checkpoint_all().unwrap(), Some(world_frames(1)));
     assert_eq!(world.file_state(), [8, 9]);
     assert_eq!(read(&mut one).unwrap(), [8, 9]);
 }
@@ -2031,7 +2417,7 @@ fn a_connection_to_a_file_that_appears_at_the_lock_has_the_lock() {
     write(&mut pager, &[7, 7]).unwrap();
     assert_eq!(read(&mut pager).unwrap(), [7, 7]);
     write(&mut pager, &[8]).unwrap();
-    pager.checkpoint().unwrap();
+    pager.checkpoint_all().unwrap();
     assert_eq!(std::fs::read(&path).unwrap().len(), 2 * PAGE as usize);
     assert_eq!(read(&mut pager).unwrap(), [8]);
 }
@@ -2087,7 +2473,7 @@ fn the_wal_is_safe_before_the_steps_that_need_it() {
     write(&mut pager, &[8, 8]).unwrap();
     assert_eq!(calls(), commit[2..]);
     // Another program can commit with no sync, so the checkpoint has its own.
-    pager.checkpoint().unwrap();
+    pager.checkpoint(CheckpointMode::Truncate).unwrap();
     let calls = calls();
     assert_eq!(calls[..2], ["wal sync", "db write"]);
     let end = ["db sync", "wal set_size", "wal sync"];

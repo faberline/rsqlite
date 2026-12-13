@@ -19,6 +19,7 @@ mod wal_shm;
 pub use file::{FileStorage, MemStorage, Storage};
 pub use pager::Pager;
 pub(crate) use savepoint::OnError;
+pub use wal_shared::CheckpointMode;
 
 #[cfg(test)]
 mod tests_crash;

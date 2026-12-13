@@ -68,26 +68,32 @@ What exists:
   When the path of the database is a link, the journal is beside the real
   file (see "Known differences").
 - `PRAGMA journal_mode`. It reads the mode. `= wal` and `= delete` switch a
-  database file between the rollback journal and WAL mode. Leaving WAL mode is
-  refused while the `-wal` file has frames; `PRAGMA wal_checkpoint` empties it.
-  It is busy while another connection has the database open.
+  database file between the rollback journal and WAL mode. Leaving WAL mode
+  copies the frames to the database file and removes the `-wal` and `-shm`
+  files. It is busy while another connection has the database open.
   The other modes (`truncate`, `persist`, `memory`, `off`) and the other
   `PRAGMA` statements give the error "unsupported".
-- `PRAGMA wal_checkpoint`, with no mode, with a mode in parentheses (`PASSIVE`,
-  `FULL`, `RESTART` or `TRUNCATE`) or after `=`. Every mode runs the same full checkpoint: it
-  copies the newest committed version of each page from the `-wal` file to the
-  database file, then cuts the `-wal` file to 0 bytes. The result is one row
-  with `busy`, `log` and `checkpointed`. Outside WAL mode the row is `0, -1, -1`.
-  On unix, the result is "database is locked" (`Error::Busy`), and nothing
-  changed, while another connection reads, writes or runs a checkpoint. The
-  checkpoint waits for no other connection, but a new read waits for the end
-  of the copy. With a very large `-wal` file, that read can give "database is
-  locked".
-  A commit in WAL mode that leaves 1000 or more frames in the `-wal` file runs
-  an automatic checkpoint. On unix it waits for nobody: it copies the frames
-  that no reader stops, and it cuts the `-wal` file only when no connection
-  uses the WAL at that moment. It never changes the result of the commit. On
-  other platforms it is the full checkpoint.
+- `PRAGMA wal_checkpoint`, with no mode, with a mode in parentheses or after
+  `=`. A checkpoint copies the newest committed version of each page from the
+  `-wal` file to the database file. It waits for nobody. The modes:
+  - `PASSIVE` (also with no mode) copies the frames that no reader stops.
+  - `FULL` has to copy all frames, and takes the write lock for it.
+  - `RESTART` does the same, and no reader may use a frame after it. So the
+    next commit starts at the first frame of the `-wal` file again.
+  - `TRUNCATE` does the same, and cuts the `-wal` file to 0 bytes. Only this
+    mode makes the file smaller.
+
+  The result is one row with `busy`, `log` (the frames in the `-wal` file) and
+  `checkpointed` (the frames that are in the database file). `busy` is 1 when
+  another connection stopped a part of the work of the mode: that is no error.
+  The row is `1, -1, -1` when another checkpoint runs, and `0, -1, -1` outside
+  WAL mode. In a transaction that has read or changed something, the result is
+  the error "database table is locked". A new read waits for the end of the
+  copy. With a very large `-wal` file, that read can give "database is locked".
+  A commit that leaves 1000 or more frames in the `-wal` file runs a `PASSIVE`
+  checkpoint. It never changes the result of the commit.
+  On platforms that are not unix, each mode copies all frames and cuts the
+  `-wal` file.
 - The library: `Database::open`, `Database::query`, `Database::execute`,
   `Database::query_with` and `Database::execute_with`.
   A file that does not exist opens as an empty database. The first commit
@@ -643,8 +649,11 @@ These are the differences in the features that `rsqlite` has.
     file and the DMS byte (byte 128) of the `-shm` file, also between two
     statements. So another program cannot remove the `-wal` file or leave
     WAL mode while `rsqlite` has the database open.
-  - `rsqlite` does not remove the `-wal` and the `-shm` file when it closes,
-    and it runs no checkpoint then. The next connection reads them.
+  - The last connection that closes copies all frames to the database file and
+    removes the `-wal` and the `-shm` file. When another connection has the
+    database open, a close changes no file. The close of a `Database` gives no
+    error: when the copy does not work, the files stay, and the next
+    connection reads them. A program that stops with no close leaves them too.
   - A process that is killed in a commit stops no other connection. When its
     frames were complete in the `-wal` file, but not yet in the index, the
     other connections do not see the commit, and the next build of the index
@@ -657,7 +666,8 @@ These are the differences in the features that `rsqlite` has.
   not exist. A `-shm` file that `rsqlite` cannot open for writing gives an
   error, also for a read. On other platforms, `rsqlite` keeps the index in
   memory, makes the `-shm` file empty at each commit, and takes no lock on it:
-  there, only one program at a time can use a database in WAL mode.
+  there, only one program at a time can use a database in WAL mode, and a close
+  leaves the `-wal` file.
 - **Page layout.** The pages of a file that `rsqlite` wrote are valid, and
   `PRAGMA integrity_check` of the reference version gives `ok`. They are not
   byte-for-byte the pages that the reference version writes for the same
