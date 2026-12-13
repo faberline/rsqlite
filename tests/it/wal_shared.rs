@@ -645,6 +645,32 @@ fn a_new_wal_file_is_used_after_a_change_of_the_mode() {
     assert_end(&path, "1,2,3,4,5,6");
 }
 
+#[test]
+fn a_busy_switch_to_wal_mode_changes_nothing() {
+    let dir = TempDir::new("shared-busy-switch");
+    let path = dir.file("a.db");
+    reference::exec(&path, "CREATE TABLE t(a); INSERT INTO t VALUES (1);").unwrap();
+    let mut mine = Database::open(&path).unwrap();
+    let mut other = Sqlite3::open(&path);
+    quiet(&mut other, "BEGIN;");
+    assert_eq!(list_of(&mut other), "1");
+    assert_busy(&mut mine, "PRAGMA journal_mode = wal");
+    // The switch is not a part of the next statement.
+    let mode = mine.query("PRAGMA journal_mode").unwrap().rows;
+    assert_eq!(mode, [[Value::Text("delete".into())]]);
+    assert_busy(&mut mine, "INSERT INTO t VALUES (2)");
+    quiet(&mut other, "COMMIT;");
+    mine.query("INSERT INTO t VALUES (2)").unwrap();
+    assert_eq!(other.run("PRAGMA journal_mode;"), "delete\n");
+    assert_eq!(list_of(&mut other), "1,2");
+    quiet(&mut other, "INSERT INTO t VALUES (3);");
+    mine.query("PRAGMA journal_mode = wal").unwrap();
+    mine.query("INSERT INTO t VALUES (4)").unwrap();
+    assert_eq!(list_of(&mut other), "1,2,3,4");
+    drop((mine, other));
+    assert_end(&path, "1,2,3,4");
+}
+
 /// A generator of numbers (xorshift64).
 struct Rng(u64);
 
