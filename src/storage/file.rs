@@ -44,6 +44,12 @@ pub trait Storage {
         Ok(())
     }
 
+    /// Make the storage when it does not exist, with no content. A file that
+    /// does not exist has no locks.
+    fn make(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// An error when the storage cannot be written. A commit in a shared WAL
     /// does not change or lock the database file, so it asks here.
     fn check_writable(&mut self) -> Result<()> {
@@ -450,6 +456,10 @@ impl Storage for FileStorage {
             self.name_unsafe = false;
         }
         Ok(())
+    }
+
+    fn make(&mut self) -> Result<()> {
+        self.made().map(|_| ())
     }
 
     #[cfg(unix)]

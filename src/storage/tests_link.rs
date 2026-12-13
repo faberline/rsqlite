@@ -336,6 +336,15 @@ fn an_error_about_a_side_file_names_its_real_path() {
     std::fs::create_dir(real.join("sub")).unwrap();
     let mut pager = Pager::open(&link).unwrap();
     std::fs::remove_dir(real.join("sub")).unwrap();
+    // A new database: its file is made before the journal.
+    let error = commit_page_1(&mut pager).unwrap_err().to_string();
+    let want = format!("cannot open {}:", link.display());
+    assert!(error.contains(&want), "{error}");
+    pager.rollback();
+    // The database exists, and then the folder is not there for the journal.
+    std::fs::create_dir(real.join("sub")).unwrap();
+    commit_page_1(&mut pager).unwrap();
+    std::fs::remove_dir_all(real.join("sub")).unwrap();
     let error = commit_page_1(&mut pager).unwrap_err().to_string();
     // A side file is named by its real path.
     let side = real.join("sub/new.db-journal");

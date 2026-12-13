@@ -27,6 +27,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A transaction that started before the database file existed could write over
+  a database that another program made in that time. Now the change or the
+  `COMMIT` gives `Error::Busy`, and the other database stays.
+- After `PRAGMA journal_mode = wal` gave `Error::Busy`, the next change also
+  switched the mode. Now the mode stays.
 - Two threads that close and open the same database file at the same time
   could lose a file lock: the close of the file came after another thread had
   taken its lock.

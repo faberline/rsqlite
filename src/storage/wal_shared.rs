@@ -356,7 +356,8 @@ impl SharedWal {
             // A mark that a reader holds keeps its value.
             let mut free = Vec::new();
             let mut result = Ok(());
-            for mark in 0..MARKS {
+            let own = shared.snapshot.map(|snapshot| snapshot.mark);
+            for mark in (0..MARKS).filter(|mark| Some(*mark) != own) {
                 match shared.try_lock(ShmByte::READ_MARKS[mark], true) {
                     Ok(true) => free.push(mark),
                     Ok(false) => {}
@@ -390,7 +391,7 @@ impl SharedWal {
     /// Make the read ready for a commit: it gets a mark from 1 to 4. When
     /// all frames are in the database file and no reader uses the WAL, the
     /// WAL starts again at its first frame. The connection has the write lock
-    /// and the newest state.
+    /// and the newest state. On an error the read stays as it was.
     pub(super) fn prepare_write(&mut self, wal: &mut dyn Storage, random: u32) -> Result<()> {
         let Some(Snapshot { header, mark: 0 }) = self.snapshot else {
             return Ok(());
@@ -400,26 +401,37 @@ impl SharedWal {
             // new start.
             let mut locks = vec![ShmByte::CHECKPOINT];
             locks.extend(&ShmByte::READ_MARKS[1..]);
-            self.with_locks(&locks, |shared| {
+            let restarted = self.with_locks(&locks, |shared| {
                 if shared.shm.backfill()? == header.last_frame {
-                    shared.restart(&header, random)?;
+                    return shared.restart(&header, random);
                 }
-                Ok(())
+                Ok(header)
             })?;
+            // The content is the same: all of it is in the database file.
+            let header = restarted.unwrap_or(header);
+            self.snapshot = Some(Snapshot { header, mark: 0 });
         }
-        // No other program commits now, so the state stays the same while the
-        // connection has no mark.
-        self.end_read();
-        let snapshot = self.again(|shared| shared.try_read(wal, false))?;
-        self.keep(snapshot)
+        // The mark 0 goes only when the connection has the new one: a
+        // transaction that has read must not lose its state.
+        let next = self.again(|shared| shared.try_read(wal, false))?;
+        let result = self.extend_map(&next.header);
+        let unused = if result.is_ok() {
+            self.snapshot = Some(next);
+            0
+        } else {
+            next.mark
+        };
+        self.shm.io().unlock(ShmByte::READ_MARKS[unused]);
+        result
     }
 
     /// Write the index of a WAL that starts again: all frames are in the
     /// database file. The connection has the write and checkpoint locks, and
     /// the marks 1 to 4 exclusive. The checkpoint data goes first: after a
     /// stop between the writes, a number of copied frames that is too small
-    /// costs only time, and one that is too large loses commits.
-    fn restart(&mut self, old: &ShmHeader, random: u32) -> Result<()> {
+    /// costs only time, and one that is too large loses commits. Returns the
+    /// new header.
+    fn restart(&mut self, old: &ShmHeader, random: u32) -> Result<ShmHeader> {
         self.shm.set_backfill(0)?;
         self.shm.set_backfill_attempted(0)?;
         let header = ShmHeader {
@@ -434,7 +446,7 @@ impl SharedWal {
         for mark in 2..MARKS {
             self.shm.set_read_mark(mark, MARK_FREE)?;
         }
-        Ok(())
+        Ok(header)
     }
 
     /// Append one commit to the WAL: a frame for each page of `pages`, and
@@ -644,7 +656,9 @@ impl SharedWal {
             let header = header.ok_or_else(busy)?;
             let last = header.last_frame;
             shared.check_page_size(&header)?;
-            let done = shared.shm.backfill()?;
+            // A number after the last frame is damage: copy all frames again.
+            let done = Some(shared.shm.backfill()?).filter(|done| *done <= last);
+            let done = done.unwrap_or(0);
             if done < last {
                 shared.copy(wal, database, &header, done, last)?;
             }

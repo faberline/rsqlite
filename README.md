@@ -79,7 +79,10 @@ What exists:
   database file, then cuts the `-wal` file to 0 bytes. The result is one row
   with `busy`, `log` and `checkpointed`. Outside WAL mode the row is `0, -1, -1`.
   On unix, the result is "database is locked" (`Error::Busy`), and nothing
-  changed, while another connection reads, writes or runs a checkpoint.
+  changed, while another connection reads, writes or runs a checkpoint. The
+  checkpoint waits for no other connection, but a new read waits for the end
+  of the copy. With a very large `-wal` file, that read can give "database is
+  locked".
   A commit in WAL mode that leaves 1000 or more frames in the `-wal` file runs
   an automatic checkpoint. On unix it waits for nobody: it copies the frames
   that no reader stops, and it cuts the `-wal` file only when no connection

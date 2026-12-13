@@ -111,6 +111,11 @@ fn failed() -> Error {
     Error::Io("an earlier commit failed: open the database again".to_string())
 }
 
+/// Another connection has a lock, or the state of the transaction is old.
+fn busy() -> Error {
+    Error::Busy("database is locked".to_string())
+}
+
 /// A number that another process does not know.
 fn random() -> u32 {
     RandomState::new().build_hasher().finish() as u32
@@ -308,11 +313,11 @@ impl Pager {
     /// statement sees the commits of other programs up to now. A statement in
     /// a transaction (`keep`) does so only when the transaction has read no
     /// page and changed nothing. With a rollback journal no other program
-    /// commits during a read.
+    /// commits during a read, but it can make a database that did not exist.
     pub fn renew_read(&mut self, keep: bool) -> Result<()> {
         if keep {
             self.end_unused_read();
-        } else if self.shared.is_some() {
+        } else if self.others_can_commit() {
             self.end_read();
         }
         self.begin_read()
@@ -320,12 +325,19 @@ impl Pager {
 
     /// Release the read mark of a transaction that has read no page and
     /// changed nothing: such a transaction stops no checkpoint of another
-    /// program. The SHARED lock of a rollback-journal database stays.
+    /// program. The SHARED lock of a rollback-journal database with content
+    /// stays.
     pub fn end_unused_read(&mut self) {
         let used = self.saved.is_some() || self.pages_read != self.read_from;
-        if self.shared.is_some() && !used {
+        if self.others_can_commit() && !used {
             self.end_read();
         }
+    }
+
+    /// True when the read of this pager does not stop a commit of another
+    /// program: in WAL mode, and when the database has no content yet.
+    fn others_can_commit(&self) -> bool {
+        self.shared.is_some() || self.disk_pages == 0
     }
 
     /// Release the SHARED lock of [`Pager::begin_read`]. A write transaction
@@ -345,10 +357,8 @@ impl Pager {
             if self.failed && self.shm.is_some() {
                 return Err(failed());
             }
-            self.storage.lock_shared()?;
             let result = self
-                .recover()
-                .and_then(|()| self.load())
+                .load_locked()
                 .and_then(|()| self.guard_wal())
                 .and_then(|()| self.connect_wal());
             if result.is_err() {
@@ -356,6 +366,7 @@ impl Pager {
             }
             result?;
         }
+        self.read_from = self.pages_read;
         if self.shared.is_none() {
             return Ok(());
         }
@@ -364,6 +375,23 @@ impl Pager {
             self.unlock_all();
         }
         result
+    }
+
+    /// Take the SHARED lock, put a hot journal back and read the state. A
+    /// file that does not exist has no lock. When another program makes it
+    /// after the lock call, the lock is taken now, and the state is read again.
+    fn load_locked(&mut self) -> Result<()> {
+        // After a look at some content the file is open.
+        let no_content = self.disk_pages == 0 && self.storage.size()? == 0;
+        self.storage.lock_shared()?;
+        self.recover()?;
+        self.load()?;
+        if no_content && self.storage.size()? > 0 {
+            self.storage.lock_shared()?;
+            self.recover()?;
+            self.load()?;
+        }
+        Ok(())
     }
 
     /// Connect to the shared WAL, when the database is in WAL mode and has
@@ -399,9 +427,7 @@ impl Pager {
             return Err(Error::Corrupt("the WAL changes the page size".into()));
         }
         let size = self.storage.size()?;
-        self.set_state(header, wal_pages, size)?;
-        self.read_from = self.pages_read;
-        Ok(())
+        self.set_state(header, wal_pages, size)
     }
 
     /// The caller has the SHARED lock. A journal is hot when no other user
@@ -644,10 +670,7 @@ impl Pager {
         let locked = if self.shared.is_some() {
             self.lock_shared_wal()
         } else {
-            self.storage
-                .lock()
-                .and_then(|()| self.load())
-                .and_then(|()| self.guard_wal())
+            self.lock_file()
         };
         let result = locked
             .and_then(|()| self.check_not_cut())
@@ -660,13 +683,58 @@ impl Pager {
         result
     }
 
+    /// Take the write lock of the database file, with the newest state.
+    ///
+    /// A read of a file that does not exist has no lock, so another program
+    /// can make the database in that time. Then the read starts again when
+    /// it has read no page. Else the result is [`Error::Busy`], and the
+    /// transaction still sees the empty database.
+    fn lock_file(&mut self) -> Result<()> {
+        let no_content = self.disk_pages == 0;
+        self.storage.lock()?;
+        if no_content && self.storage.size()? > 0 {
+            if self.pages_read != self.read_from {
+                self.storage.unlock();
+                return Err(busy());
+            }
+            self.storage.unlock_to_shared();
+            if let Err(error) = self.take_read() {
+                self.reading = false;
+                return Err(error);
+            }
+            if self.shared.is_some() {
+                return self.lock_shared_wal();
+            }
+            self.storage.lock()?;
+        }
+        self.load()?;
+        self.guard_wal()
+    }
+
+    /// No other program reads or writes the database file from now on. The
+    /// file is made when it does not exist: else it has no lock. A database
+    /// that another program made after the start of this transaction gives
+    /// [`Error::Busy`]: the commit would write over it.
+    fn lock_for_commit(&mut self) -> Result<()> {
+        let no_content = self.disk_pages == 0;
+        if no_content {
+            self.storage.make()?;
+        }
+        self.storage.lock_exclusive()?;
+        if no_content && self.storage.size()? > 0 {
+            self.storage.unlock();
+            return Err(busy());
+        }
+        Ok(())
+    }
+
     /// Take the write lock of the shared WAL, with the newest state.
     fn lock_shared_wal(&mut self) -> Result<()> {
         self.storage.check_writable()?;
         let shared = self.shared.as_mut().expect("the WAL is a shared one");
         if !shared.begin_write()? {
             if self.pages_read != self.read_from {
-                return Err(Error::Busy("database is locked".to_string()));
+                return Err(busy());
             }
             shared.end_read();
             self.load_shared()?;
@@ -798,13 +866,24 @@ impl Pager {
             ));
         }
         self.begin()?;
+        let result = self.switch_journal_mode(wal);
+        if result.is_err() {
+            // A busy commit keeps its transaction: the switch must not go
+            // into the next commit.
+            self.rollback();
+        }
+        result
+    }
+
+    /// The body of [`Pager::set_journal_mode`], in its transaction. After an
+    /// error the caller ends the transaction.
+    fn switch_journal_mode(&mut self, wal: bool) -> Result<()> {
         let wanted = if wal { (2, 2) } else { (1, 1) };
         if (self.header.write_version, self.header.read_version) == wanted {
             self.rollback();
             return Ok(());
         }
         if wal && self.wal.is_none() {
-            self.rollback();
             let feature = "PRAGMA journal_mode = wal without a WAL file";
             return Err(Error::Unsupported(feature.into()));
         }
@@ -812,7 +891,6 @@ impl Pager {
             let size = self.wal.as_mut().map(|file| file.size()).transpose()?;
             let has_frames = size.unwrap_or(0) > 0;
             if has_frames {
-                self.rollback();
                 let feature = "leave WAL mode with frames in the WAL";
                 return Err(Error::Unsupported(feature.into()));
             }
@@ -824,7 +902,6 @@ impl Pager {
                     .and_then(|()| self.storage.lock_exclusive());
                 if let Err(error) = alone {
                     self.storage.unlock_to_shared();
-                    self.rollback();
                     return Err(error);
                 }
                 self.shared = None;
@@ -870,7 +947,7 @@ impl Pager {
         }
         // No other user reads while the files change. When a reader is
         // there, the transaction stays open, and a later commit can work.
-        if let Err(error) = self.storage.lock_exclusive() {
+        if let Err(error) = self.lock_for_commit() {
             self.saved = Some((header, page_count));
             return Err(error);
         }
@@ -1063,7 +1140,7 @@ impl Pager {
         let result = shared.checkpoint_full(wal.as_mut(), self.storage.as_mut(), random());
         self.resume_read();
         match result? {
-            None => Err(Error::Busy("database is locked".to_string())),
+            None => Err(busy()),
             Some(0) if !truncate => Ok(self.checkpointed),
             Some(frames) => {
                 self.checkpointed = if truncate { 0 } else { frames };

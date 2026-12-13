@@ -1922,10 +1922,6 @@ impl Storage for Appears {
         }
         result
     }
-
-    fn unlock(&mut self) {
-        self.storage.unlock();
-    }
 }
 
 #[test]
@@ -1958,6 +1954,41 @@ fn a_connection_to_a_file_that_appears_at_the_lock_has_the_lock() {
     other.unlock();
     write(&mut pager, &[7, 7]).unwrap();
     assert_eq!(read(&mut pager).unwrap(), [7, 7]);
+    write(&mut pager, &[8]).unwrap();
+    pager.checkpoint().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap().len(), 2 * PAGE as usize);
+    assert_eq!(read(&mut pager).unwrap(), [8]);
+}
+
+#[test]
+fn a_write_after_a_read_of_no_file_starts_the_read_again() {
+    let dir = TempDir::new("wal-shared-unread");
+    let mut journal_mode = wal_database(3);
+    journal_mode[18..20].fill(1);
+    for (name, content) in [("wal.db", wal_database(3)), ("delete.db", journal_mode)] {
+        let path = dir.file(name);
+        let mut pager = Pager::open(&path).unwrap();
+        pager.begin_read().unwrap();
+        std::fs::write(&path, content).unwrap();
+        // The read has read no page: the write sees the new database.
+        pager.begin().unwrap();
+        assert_eq!(pages_of(&mut pager).unwrap(), [2, 3], "{name}");
+        let mut other = Pager::open(&path).unwrap();
+        assert!(is_busy(&other.begin()), "{name}");
+        pager.write_page(2, fill(7)).unwrap();
+        pager.commit().unwrap();
+        pager.end_read();
+        assert_eq!(read(&mut other).unwrap(), [7, 3], "{name}");
+    }
+    // The new file is not a database: there is no read after the error.
+    let path = dir.file("text.db");
+    let mut pager = Pager::open(&path).unwrap();
+    pager.begin_read().unwrap();
+    std::fs::write(&path, [b'x'; 1024]).unwrap();
+    assert!(matches!(pager.begin(), Err(Error::NotADatabase(_))));
+    assert!(matches!(pager.begin_read(), Err(Error::NotADatabase(_))));
+    std::fs::write(&path, wal_database(3)).unwrap();
+    assert_eq!(read(&mut pager).unwrap(), [2, 3]);
 }
 
 #[test]
@@ -1985,4 +2016,26 @@ fn the_wal_is_safe_before_the_steps_that_need_it() {
     assert_eq!(calls[..2], ["wal sync", "db write"]);
     let end = ["db sync", "wal set_size", "wal sync"];
     assert_eq!(calls[calls.len() - 3..], end);
+}
+
+#[test]
+fn a_file_has_locks_after_it_is_made() {
+    let dir = TempDir::new("wal-shared-make");
+    let path = dir.file("a.db");
+    let (mut one, mut two) = (
+        FileStorage::open(&path).unwrap(),
+        FileStorage::open(&path).unwrap(),
+    );
+    // No file: nothing to lock, and no call makes it.
+    one.lock_exclusive().unwrap();
+    two.lock_exclusive().unwrap();
+    assert!(!path.exists());
+    one.make().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"");
+    one.lock_exclusive().unwrap();
+    assert!(is_busy(&two.lock_exclusive()));
+    // The content of a file that exists stays.
+    one.write_at(0, b"abc").unwrap();
+    two.make().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"abc");
 }
