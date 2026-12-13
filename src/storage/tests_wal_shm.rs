@@ -8,6 +8,7 @@ use super::lock::ShmByte;
 use super::tests_faulty::Rng;
 use super::tests_wal::{frame, wal, PAGE};
 use super::wal::{checksum, WalIndex};
+use super::wal_shared::ShmAccess;
 use super::wal_shm::{
     wal_content_offset, ShmFile, ShmHeader, ShmIo, WalShm, BLOCK, MARKS, MARK_FREE,
 };

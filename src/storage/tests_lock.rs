@@ -227,6 +227,28 @@ fn a_reader_of_another_process_stops_exclusive() {
 }
 
 #[test]
+fn a_busy_lock_goes_back_to_the_level_before_the_call() {
+    let dir = TempDir::new("lock-goes-back");
+    let path = dir.file("a.db");
+    let mut first = Locked::join(open(&path)).unwrap();
+    let mut second = Locked::join(open(&path)).unwrap();
+
+    // No lock before: the SHARED lock of the failed call does not stay.
+    first.lock(Level::Reserved).unwrap();
+    assert!(is_busy(second.lock(Level::Reserved)));
+    first.lock(Level::Exclusive).unwrap();
+    first.unlock(Level::Shared);
+    assert!(is_busy(second.lock(Level::Exclusive)));
+    first.lock(Level::Exclusive).unwrap();
+    first.unlock(Level::Shared);
+
+    // SHARED before: it stays.
+    second.lock(Level::Shared).unwrap();
+    assert!(is_busy(second.lock(Level::Exclusive)));
+    assert!(is_busy(first.lock(Level::Exclusive)));
+}
+
+#[test]
 fn the_write_lock_of_another_process_is_seen() {
     let dir = TempDir::new("lock-other-reserved");
     let path = dir.file("a.db");

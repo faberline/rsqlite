@@ -19,12 +19,20 @@
 //! Each value in the file is untrusted. A damaged file gives an error or no
 //! result, never a panic, and each loop has a limit.
 
-use super::lock::{Locked, ShmByte};
+#[cfg(unix)]
+use super::level::ShmByte;
+#[cfg(unix)]
+use super::lock::Locked;
 use super::wal::{checksum, walk, FRAME_HEADER_SIZE, HEADER_SIZE};
+#[cfg(unix)]
+use super::wal_shared::ShmAccess;
 use super::Storage;
 use crate::error::{Error, Result};
+#[cfg(unix)]
 use std::fs::OpenOptions;
+#[cfg(unix)]
 use std::os::unix::fs::FileExt;
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::atomic::{fence, Ordering};
 
@@ -61,6 +69,7 @@ const MULTIPLIER: u32 = 383;
 /// the tests have one in memory.
 pub(super) trait ShmIo {
     /// The number of bytes.
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn size(&mut self) -> Result<u64>;
 
     /// Fill `buf` with the bytes from `offset`. A byte past the end of the
@@ -81,10 +90,12 @@ pub(super) trait ShmIo {
 }
 
 /// A `-shm` file on disk, with its locks.
+#[cfg(unix)]
 pub(super) struct ShmFile {
     locked: Locked,
 }
 
+#[cfg(unix)]
 impl ShmFile {
     /// The file at `path`. The file is made when it does not exist.
     pub(super) fn open(path: &Path) -> Result<ShmFile> {
@@ -95,21 +106,25 @@ impl ShmFile {
             locked: Locked::join(file)?,
         })
     }
+}
 
+#[cfg(unix)]
+impl ShmAccess for ShmFile {
     /// Take a shared or an exclusive lock on `byte`: [`Error::Busy`] when
     /// another handle or another program holds it. A handle that holds the
     /// byte exclusive can take it shared, and a handle that holds it shared
     /// can take it exclusive when no other handle holds it.
-    pub(super) fn lock(&mut self, byte: ShmByte, exclusive: bool) -> Result<()> {
+    fn lock(&mut self, byte: ShmByte, exclusive: bool) -> Result<()> {
         self.locked.shm_lock(byte, exclusive)
     }
 
     /// Release the lock of this handle on `byte`.
-    pub(super) fn unlock(&mut self, byte: ShmByte) {
+    fn unlock(&mut self, byte: ShmByte) {
         self.locked.shm_unlock(byte);
     }
 }
 
+#[cfg(unix)]
 impl ShmIo for ShmFile {
     fn size(&mut self) -> Result<u64> {
         Ok(self.locked.file().metadata()?.len())
@@ -150,7 +165,7 @@ impl ShmIo for ShmFile {
 pub(super) struct ShmHeader {
     /// A number that changes when the WAL starts again.
     pub(super) change: u32,
-    /// The page size of the database.
+    /// The page size of the database. It can be 0 when there is no frame.
     pub(super) page_size: u32,
     /// The checksums of the WAL file are big-endian.
     pub(super) big_endian: bool,
@@ -191,7 +206,8 @@ impl ShmHeader {
 
     /// The header of one copy. `None` when the copy cannot be used: the
     /// checksum is wrong, the index is not initialized, or the version or
-    /// the page size is not one that this program knows.
+    /// the page size is not one that this program knows. A WAL that never had
+    /// a frame can have the page size 0.
     fn decode(bytes: &[u8; COPY]) -> Option<ShmHeader> {
         let word = |at: usize| {
             u32::from_ne_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
@@ -204,7 +220,8 @@ impl ShmHeader {
         }
         let stored = u32::from(u16::from_ne_bytes([bytes[14], bytes[15]]));
         let page_size = if stored == 1 { 65536 } else { stored };
-        if !(512..=65536).contains(&page_size) || !page_size.is_power_of_two() {
+        let good = (512..=65536).contains(&page_size) && page_size.is_power_of_two();
+        if !good && (page_size, word(16)) != (0, 0) {
             return None;
         }
         let mut salts = [0u8; 8];
@@ -248,6 +265,7 @@ fn capacity(block: u64) -> u32 {
 
 /// The number of the first frame of a block, as a wide number: a damaged
 /// header can name a block far past the last frame that exists.
+#[cfg(test)]
 fn first_frame(block: u64) -> u64 {
     if block == 0 {
         1
@@ -308,6 +326,7 @@ impl<S: ShmIo> WalShm<S> {
     }
 
     /// The number of blocks in the file. A part of a block counts.
+    #[cfg(test)]
     fn blocks(&mut self) -> Result<u64> {
         Ok(self.io.size()?.div_ceil(BLOCK))
     }
@@ -377,6 +396,7 @@ impl<S: ShmIo> WalShm<S> {
     }
 
     /// The number of frames that a checkpoint tried to copy.
+    #[cfg(test)]
     pub(super) fn backfill_attempted(&mut self) -> Result<u32> {
         self.word(ATTEMPTED_AT)
     }
@@ -405,6 +425,7 @@ impl<S: ShmIo> WalShm<S> {
 
     /// The page number of frame `frame`. 0 for the frame 0 and for a frame
     /// that the file has no room for.
+    #[cfg(test)]
     pub(super) fn page_at(&mut self, frame: u32) -> Result<u32> {
         if frame == 0 {
             return Ok(0);
@@ -413,11 +434,37 @@ impl<S: ShmIo> WalShm<S> {
         self.word(page_place(block, rel))
     }
 
+    /// The page numbers of the frames after `done` up to `last`. A block is
+    /// read with one call: the caller has a lock that keeps these frames, so
+    /// no program changes them. [`Error::Corrupt`] when a frame has no page.
+    pub(super) fn pages_of(&mut self, done: u32, last: u32) -> Result<Vec<u32>> {
+        let mut pages = Vec::new();
+        let mut done = done;
+        while done < last {
+            let (block, rel) = locate(done + 1);
+            let count = (capacity(block) - rel + 1).min(last - done);
+            let mut bytes = vec![0u8; 4 * count as usize];
+            self.io.read_at(page_place(block, rel), &mut bytes)?;
+            for number in bytes.as_chunks::<4>().0 {
+                let page = u32::from_ne_bytes(*number);
+                if page == 0 {
+                    return Err(Error::Corrupt("a WAL index frame has no page".into()));
+                }
+                pages.push(page);
+            }
+            done += count;
+        }
+        Ok(pages)
+    }
+
     /// The number of the newest frame of `page` that is not after frame
     /// `last_frame`. `None` when there is none. A result is a frame whose
     /// hash entry and page number agree with `page`. An index that cannot be
     /// right gives [`Error::Corrupt`]: the file is shorter than `last_frame`
-    /// needs, an entry is outside its block, or a hash table is full.
+    /// needs, an entry is outside its block, or a hash table is full. The
+    /// search makes one call for each entry, so the pager has its own map of
+    /// the pages, and only tests use this function.
+    #[cfg(test)]
     pub(super) fn find(&mut self, last_frame: u32, page: u32) -> Result<Option<u32>> {
         if last_frame == 0 || page == 0 {
             return Ok(None);
@@ -444,6 +491,7 @@ impl<S: ShmIo> WalShm<S> {
 
     /// The newest place (from 1) in a block with the entry of `page`, not
     /// after `limit`.
+    #[cfg(test)]
     fn search(&mut self, block: u64, limit: u32, page: u32) -> Result<Option<u32>> {
         let mut slot = first_slot(page);
         let mut best = None;
@@ -468,6 +516,7 @@ impl<S: ShmIo> WalShm<S> {
 
     /// One entry of the hash table of a block, read with one call for the
     /// aligned 4 bytes that hold it.
+    #[cfg(test)]
     fn slot(&mut self, block: u64, slot: u32) -> Result<u16> {
         let at = hash_place(block) + 2 * u64::from(slot);
         let word = self.word(at & !3)?.to_ne_bytes();
@@ -540,38 +589,64 @@ impl<S: ShmIo> WalShm<S> {
         self.io.write_at(page_place(block, rel), &numbers)?;
         self.io.fence();
         for (k, page) in pages.iter().enumerate() {
-            let mut slot = first_slot(*page);
-            let mut tries = 0;
-            let entry = |slot: u32| {
-                let at = 2 * slot as usize;
-                u16::from_ne_bytes([table[at], table[at + 1]])
-            };
-            while entry(slot) != 0 {
-                slot = (slot + 1) % SLOTS;
-                tries += 1;
-                if tries == SLOTS {
-                    return Err(Error::Corrupt("a WAL index hash table is full".into()));
-                }
-            }
-            // The place of a frame in its block is at most 4096.
-            let value = (rel + k as u32) as u16;
-            let at = 2 * slot as usize;
-            table[at..at + 2].copy_from_slice(&value.to_ne_bytes());
+            let at = insert(&mut table, *page, rel + k as u32)?;
             self.io
-                .write_at(hash_place(block) + at as u64, &value.to_ne_bytes())?;
+                .write_at(hash_place(block) + at as u64, &table[at..at + 2])?;
         }
         Ok(())
     }
 
-    /// Make the index from the WAL file, as the first program does after a
-    /// crash: the caller has the recover lock and the other locks that
-    /// stop all readers and writers. All frames up to the last commit frame
-    /// get an entry; `add_frames` removes the old entries of the blocks that
-    /// the new frames use. The work depends on the number of frames, not on
-    /// the size of the file. The checkpoint data starts again, because the
-    /// old values may not fit this WAL. Returns the new header, which is
-    /// written.
+    /// Make a block that has the frames `pages` from its first place, and no
+    /// other entry. The block is made in memory. Then one write changes the
+    /// bytes from the first to the last one that is different. An entry of a
+    /// frame that the block had already is at the same place, because each
+    /// program adds the frames in their order and removes the newest first.
+    /// So a reader of these frames finds them at each moment.
+    fn fill_block(&mut self, block: u64, pages: &[u32]) -> Result<()> {
+        self.grow_to(block + 1)?;
+        let start = page_place(block, 1);
+        let mut old = vec![0u8; ((block + 1) * BLOCK - start) as usize];
+        self.io.read_at(start, &mut old)?;
+        let mut new = old.clone();
+        for (place, page) in new.as_chunks_mut::<4>().0.iter_mut().zip(pages) {
+            *place = page.to_ne_bytes();
+        }
+        let table = &mut new[(hash_place(block) - start) as usize..];
+        table.fill(0);
+        for (rel, page) in (1..).zip(pages) {
+            insert(table, *page, rel)?;
+        }
+        let differs = |at: &usize| old[*at] != new[*at];
+        let first = (0..old.len()).find(differs);
+        let last = (0..old.len()).rev().find(differs);
+        if let (Some(first), Some(last)) = (first, last) {
+            self.io.write_at(start + first as u64, &new[first..=last])?;
+        }
+        Ok(())
+    }
+
+    /// [`WalShm::build_for`] when no reader has a mark.
+    #[cfg(test)]
     pub(super) fn build(&mut self, wal: &mut dyn Storage, page_size: u32) -> Result<ShmHeader> {
+        self.build_for(wal, page_size, &[0, 1, 2, 3, 4])
+    }
+
+    /// Make the index from the WAL file, as the first program does after a
+    /// crash: the caller has the write, checkpoint and recover locks, and the
+    /// read marks `free` exclusive. All frames up to the last commit frame
+    /// get an entry. The work depends on the number of frames, not on the
+    /// size of the file. The number of copied frames starts again at 0,
+    /// because the old value may not fit this WAL. Returns the new header,
+    /// which is written.
+    ///
+    /// A reader that has one of the other marks can work at the same time:
+    /// its mark stays, and [`WalShm::fill_block`] keeps its frames in place.
+    pub(super) fn build_for(
+        &mut self,
+        wal: &mut dyn Storage,
+        page_size: u32,
+        free: &[usize],
+    ) -> Result<ShmHeader> {
         let change = self.word(8)?.wrapping_add(1);
         self.invalidate()?;
         let mut pages = Vec::new();
@@ -587,11 +662,16 @@ impl<S: ShmIo> WalShm<S> {
 
         self.set_backfill(0)?;
         self.set_backfill_attempted(0)?;
-        self.set_read_mark(0, 0)?;
-        for mark in 1..MARKS {
-            self.set_read_mark(mark, MARK_FREE)?;
+        for mark in free {
+            self.set_read_mark(*mark, if *mark == 0 { 0 } else { MARK_FREE })?;
         }
-        self.add_frames(1, &pages)?;
+        let (mut block, mut rest) = (0, &pages[..]);
+        while !rest.is_empty() {
+            let (part, tail) = rest.split_at(rest.len().min(capacity(block) as usize));
+            self.fill_block(block, part)?;
+            (block, rest) = (block + 1, tail);
+        }
+        self.io.fence();
 
         let mut header = ShmHeader {
             change,
@@ -613,6 +693,23 @@ impl<S: ShmIo> WalShm<S> {
         self.write_header(&header)?;
         Ok(header)
     }
+}
+
+/// Put frame `rel` of a block with the page `page` in the hash table of the
+/// block: at the first empty place from the place of its hash. Returns the
+/// offset of the entry in the table.
+fn insert(table: &mut [u8], page: u32, rel: u32) -> Result<usize> {
+    let mut slot = first_slot(page);
+    for _ in 0..SLOTS {
+        let at = 2 * slot as usize;
+        if table[at..at + 2] == [0, 0] {
+            // The place of a frame in its block is at most 4096.
+            table[at..at + 2].copy_from_slice(&(rel as u16).to_ne_bytes());
+            return Ok(at);
+        }
+        slot = (slot + 1) % SLOTS;
+    }
+    Err(Error::Corrupt("a WAL index hash table is full".into()))
 }
 
 /// The offset of a read mark.

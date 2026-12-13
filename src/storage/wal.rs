@@ -233,12 +233,55 @@ pub(super) fn checkpoint(
     Ok(frames)
 }
 
+/// The 32 bytes of a new WAL header with the salts `salts`, and their
+/// checksum: the seed of the first frame.
+pub(super) fn new_header(page_size: u32, salts: (u32, u32)) -> (Vec<u8>, (u32, u32)) {
+    let mut header = Vec::with_capacity(HEADER_SIZE as usize);
+    for word in [MAGIC_LITTLE_ENDIAN, VERSION, page_size, 0, salts.0, salts.1] {
+        header.extend(word.to_be_bytes());
+    }
+    let sum = checksum(false, &header, (0, 0));
+    header.extend(sum.0.to_be_bytes());
+    header.extend(sum.1.to_be_bytes());
+    (header, sum)
+}
+
+/// Add the frames of one commit to `bytes`: a frame for each page of
+/// `pages`, the last one with `db_pages` as the database size. The WAL has
+/// the header `head`, and `head.sum` is the checksum of the frame before.
+/// Returns the checksum of the last frame.
+pub(super) fn add_frames(
+    bytes: &mut Vec<u8>,
+    head: &WalHead,
+    pages: &[(u32, Vec<u8>)],
+    db_pages: u32,
+) -> (u32, u32) {
+    let mut seed = head.sum;
+    for (k, (number, content)) in pages.iter().enumerate() {
+        let commit = if k + 1 == pages.len() { db_pages } else { 0 };
+        let start = bytes.len();
+        for word in [*number, commit, head.salts.0, head.salts.1] {
+            bytes.extend(word.to_be_bytes());
+        }
+        seed = checksum(
+            head.big_endian,
+            content,
+            checksum(head.big_endian, &bytes[start..start + 8], seed),
+        );
+        bytes.extend(seed.0.to_be_bytes());
+        bytes.extend(seed.1.to_be_bytes());
+        bytes.extend(content);
+    }
+    seed
+}
+
 /// Append one commit to a WAL file: a frame for each page of `pages`, the
 /// last one with `db_pages` as the database size. `pages` is in the order to
 /// write, and each page has `page_size` bytes. When the WAL has no valid
 /// header, a new header is written with the salts from `nonce`. The frames
 /// after the last commit frame of `index` are overwritten. The file is cut
-/// after the new frames, and it is synced.
+/// after the new frames, and it is synced. Only for a WAL that no other
+/// program uses: see `wal_shared.rs` for the other way.
 pub(super) fn append_commit(
     wal: &mut dyn Storage,
     index: &WalIndex,
@@ -247,43 +290,27 @@ pub(super) fn append_commit(
     db_pages: u32,
     nonce: u32,
 ) -> Result<()> {
-    let (start, mut tail, mut bytes) = match index.tail {
-        Some(tail) => (tail.end, tail, Vec::new()),
+    let (start, head, mut bytes) = match index.tail {
+        Some(tail) => {
+            let head = WalHead {
+                big_endian: tail.big_endian,
+                salts: tail.salts,
+                sum: tail.seed,
+            };
+            (tail.end, head, Vec::new())
+        }
         None => {
             let salts = (nonce, nonce.rotate_left(16) ^ 0x9e37_79b9);
-            let mut header = Vec::with_capacity(HEADER_SIZE as usize);
-            for word in [MAGIC_LITTLE_ENDIAN, VERSION, page_size, 0, salts.0, salts.1] {
-                header.extend(word.to_be_bytes());
-            }
-            let sum = checksum(false, &header, (0, 0));
-            header.extend(sum.0.to_be_bytes());
-            header.extend(sum.1.to_be_bytes());
-            let tail = Tail {
+            let (header, sum) = new_header(page_size, salts);
+            let head = WalHead {
                 big_endian: false,
                 salts,
-                seed: sum,
-                end: HEADER_SIZE,
+                sum,
             };
-            (0, tail, header)
+            (0, head, header)
         }
     };
-    for (k, (number, content)) in pages.iter().enumerate() {
-        let commit = if k + 1 == pages.len() { db_pages } else { 0 };
-        let mut head = Vec::with_capacity(FRAME_HEADER_SIZE as usize);
-        for word in [*number, commit, tail.salts.0, tail.salts.1] {
-            head.extend(word.to_be_bytes());
-        }
-        let sum = checksum(
-            tail.big_endian,
-            content,
-            checksum(tail.big_endian, &head[..8], tail.seed),
-        );
-        head.extend(sum.0.to_be_bytes());
-        head.extend(sum.1.to_be_bytes());
-        bytes.extend(head);
-        bytes.extend(content);
-        tail.seed = sum;
-    }
+    add_frames(&mut bytes, &head, pages, db_pages);
     wal.write_at(start, &bytes)?;
     wal.set_size(start + bytes.len() as u64)?;
     wal.sync()
@@ -305,7 +332,7 @@ pub(super) fn checksum(big_endian: bool, bytes: &[u8], seed: (u32, u32)) -> (u32
     (s0, s1)
 }
 
-fn be32(bytes: &[u8], at: usize) -> u32 {
+pub(super) fn be32(bytes: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 

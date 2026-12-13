@@ -64,6 +64,8 @@ mod vacuum;
 mod view;
 mod wal_checkpoint;
 mod wal_read;
+#[cfg(unix)]
+mod wal_shared;
 mod wal_write;
 mod with;
 mod with_recursive;

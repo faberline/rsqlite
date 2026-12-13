@@ -5,8 +5,36 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- On unix, `rsqlite` and other SQLite programs can read, commit and run
+  checkpoints in one database in WAL mode at the same time. The index of the
+  WAL is in the `-shm` file, with the locks of the reference version. A reader
+  keeps its state while other programs commit, readers and a writer do not
+  stop each other, and a second writer gets `Error::Busy`. Before, only one
+  program at a time could use the WAL. See "The `-shm` file" in the README.
+
+### Changed
+
+- In WAL mode on unix, a connection keeps a SHARED lock on the database file
+  between two statements, until it closes. `PRAGMA journal_mode = delete`
+  gives `Error::Busy` while another connection has the database open.
+- In WAL mode on unix, a transaction that has read gets `Error::Busy` at its
+  first change when another connection has committed since the read.
+- In WAL mode on unix, the automatic checkpoint waits for nobody, and it does
+  not change the result of the commit. `PRAGMA wal_checkpoint` gives
+  `Error::Busy` while another connection reads or writes.
+
 ### Fixed
 
+- A transaction that started before the database file existed could write over
+  a database that another program made in that time. Now the change or the
+  `COMMIT` gives `Error::Busy`, and the other database stays.
+- After `PRAGMA journal_mode = wal` gave `Error::Busy`, the next change also
+  switched the mode. Now the mode stays.
+- Two threads that close and open the same database file at the same time
+  could lose a file lock: the close of the file came after another thread had
+  taken its lock.
 - A write into a large table was slow. Each new row read the table from its
   first row to find out if the new rowid was there, and read each `UNIQUE`
   index two times from its first entry. So two times the rows took four times

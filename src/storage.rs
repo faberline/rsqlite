@@ -13,9 +13,7 @@ mod pager;
 mod real_path;
 mod savepoint;
 mod wal;
-// The index of the WAL in the `-shm` file. Only tests use it until the pager
-// does (issue 330), so the library has no unused code.
-#[cfg(all(test, unix))]
+mod wal_shared;
 mod wal_shm;
 
 pub use file::{FileStorage, MemStorage, Storage};
@@ -44,5 +42,7 @@ mod tests_pager;
 mod tests_savepoint;
 #[cfg(test)]
 mod tests_wal;
+#[cfg(all(test, unix))]
+mod tests_wal_shared;
 #[cfg(all(test, unix))]
 mod tests_wal_shm;

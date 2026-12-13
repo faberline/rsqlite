@@ -9,9 +9,10 @@
 //! share the entry, its open file and its lock state.
 
 use super::level::Level;
+pub use super::level::ShmByte;
 use crate::error::{Error, Result};
 use nix::errno::Errno;
-use nix::fcntl::{fcntl, FcntlArg};
+use nix::fcntl::{fcntl, FcntlArg, OFlag};
 use nix::libc;
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
@@ -27,49 +28,8 @@ pub const RESERVED_BYTE: i64 = PENDING_BYTE + 1;
 pub const SHARED_FIRST: i64 = PENDING_BYTE + 2;
 /// The number of bytes of the shared range.
 pub const SHARED_SIZE: i64 = 510;
-/// The DMS byte of a `-shm` file. Each SQLite connection that has a WAL
-/// database open holds a read lock on it.
-pub const DMS_BYTE: i64 = 128;
-
-// The lock bytes of a `-shm` file are for tests only until the pager uses the
-// index of the WAL (issue 330), so the library has no unused code.
-
-/// One lock byte of a `-shm` file. There are nine: the write lock (byte
-/// 120), the checkpoint lock (121), the recover lock (122), five read marks
-/// (123 to 127) and the DMS byte (128).
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ShmByte(usize);
-
-#[cfg(test)]
-impl ShmByte {
-    /// The write lock: one writer of the WAL.
-    pub const WRITE: ShmByte = ShmByte(0);
-    /// The checkpoint lock: one checkpoint at a time.
-    pub const CHECKPOINT: ShmByte = ShmByte(1);
-    /// The recover lock: the build of the index.
-    pub const RECOVER: ShmByte = ShmByte(2);
-    /// The read marks. A reader holds one of them shared.
-    pub const READ_MARKS: [ShmByte; 5] =
-        [ShmByte(3), ShmByte(4), ShmByte(5), ShmByte(6), ShmByte(7)];
-    /// The DMS byte: a program that has the WAL open holds it shared.
-    pub const DMS: ShmByte = ShmByte(8);
-
-    /// The offset of the byte in the `-shm` file.
-    pub fn offset(self) -> i64 {
-        SHM_FIRST + self.0 as i64
-    }
-}
-
-/// The offset of the first lock byte of a `-shm` file.
-#[cfg(test)]
-const SHM_FIRST: i64 = 120;
-/// The number of lock bytes of a `-shm` file.
-#[cfg(test)]
-const SHM_BYTES: usize = 9;
 
 /// The holders of one lock byte of a `-shm` file in this process.
-#[cfg(test)]
 #[derive(Clone, Copy, Default)]
 struct ByteState {
     /// The number of handles with a shared lock.
@@ -79,7 +39,6 @@ struct ByteState {
 }
 
 /// What a handle holds of one lock byte.
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Held {
     #[default]
@@ -98,14 +57,11 @@ struct Entry {
     shared: usize,
     /// The number of handles that use the entry.
     users: usize,
-    /// The number of handles that hold the DMS byte.
-    held: usize,
     /// Other open files of the same file. A close would drop the locks, so
     /// they stay open until the entry goes.
     spare: Vec<File>,
     /// The holders of the lock bytes of a `-shm` file.
-    #[cfg(test)]
-    bytes: [ByteState; SHM_BYTES],
+    bytes: [ByteState; ShmByte::COUNT],
 }
 
 static TABLE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
@@ -118,13 +74,11 @@ fn table() -> MutexGuard<'static, Vec<Entry>> {
 #[derive(Debug)]
 pub struct Locked {
     key: (u64, u64),
-    file: Arc<File>,
+    /// The open file of the table entry. `None` only at the end of the drop.
+    file: Option<Arc<File>>,
     level: Level,
-    /// The handle holds the DMS byte.
-    holding: bool,
     /// What the handle holds of each lock byte of a `-shm` file.
-    #[cfg(test)]
-    shm: [Held; SHM_BYTES],
+    shm: [Held; ShmByte::COUNT],
 }
 
 /// The kinds of a byte-range lock.
@@ -202,27 +156,32 @@ impl Locked {
                     level: Level::None,
                     shared: 0,
                     users: 1,
-                    held: 0,
                     spare: Vec::new(),
-                    #[cfg(test)]
-                    bytes: [ByteState::default(); SHM_BYTES],
+                    bytes: [ByteState::default(); ShmByte::COUNT],
                 });
                 file
             }
         };
         Ok(Locked {
             key,
-            file: shared,
+            file: Some(shared),
             level: Level::None,
-            holding: false,
-            #[cfg(test)]
-            shm: [Held::No; SHM_BYTES],
+            shm: [Held::No; ShmByte::COUNT],
         })
     }
 
     /// The open file.
     pub fn file(&self) -> &File {
-        &self.file
+        self.file.as_ref().expect("a handle has its file")
+    }
+
+    /// An error when the file is open for reading only.
+    pub fn check_writable(&self) -> Result<()> {
+        let flags = fcntl(self.file(), FcntlArg::F_GETFL).map_err(lock_error)?;
+        if OFlag::from_bits_truncate(flags) & OFlag::O_ACCMODE == OFlag::O_RDONLY {
+            return Err(Error::Io("the database file is read-only".to_string()));
+        }
+        Ok(())
     }
 
     /// Take the lock `want` or a stronger one. A lock that another user
@@ -231,14 +190,20 @@ impl Locked {
         if self.level >= want {
             return Ok(());
         }
-        if self.level == Level::None {
+        let before = self.level;
+        if before == Level::None {
             self.take_shared()?;
         }
-        match want {
+        let result = match want {
             Level::Reserved => self.take_reserved(),
             Level::Exclusive => self.take_exclusive(),
             _ => Ok(()),
+        };
+        if result.is_err() {
+            // A SHARED lock of this call does not stay.
+            self.unlock(before);
         }
+        result
     }
 
     fn take_shared(&mut self) -> Result<()> {
@@ -250,11 +215,11 @@ impl Locked {
         if entry.level == Level::None {
             // The read lock on the pending byte stops a SHARED lock while a
             // writer waits for EXCLUSIVE.
-            if !set(&self.file, Kind::Read, PENDING_BYTE, 1)? {
+            if !set(self.file(), Kind::Read, PENDING_BYTE, 1)? {
                 return Err(busy());
             }
-            let got = set(&self.file, Kind::Read, SHARED_FIRST, SHARED_SIZE);
-            let _ = set(&self.file, Kind::Free, PENDING_BYTE, 1);
+            let got = set(self.file(), Kind::Read, SHARED_FIRST, SHARED_SIZE);
+            let _ = set(self.file(), Kind::Free, PENDING_BYTE, 1);
             if !got? {
                 return Err(busy());
             }
@@ -268,7 +233,7 @@ impl Locked {
     fn take_reserved(&mut self) -> Result<()> {
         let mut table = table();
         let entry = entry(&mut table, self.key);
-        if entry.level > Level::Shared || !set(&self.file, Kind::Write, RESERVED_BYTE, 1)? {
+        if entry.level > Level::Shared || !set(self.file(), Kind::Write, RESERVED_BYTE, 1)? {
             return Err(busy());
         }
         entry.level = Level::Reserved;
@@ -284,11 +249,11 @@ impl Locked {
         if self.level != entry.level || entry.shared > 1 {
             return Err(busy());
         }
-        if !set(&self.file, Kind::Write, PENDING_BYTE, 1)? {
+        if !set(self.file(), Kind::Write, PENDING_BYTE, 1)? {
             return Err(busy());
         }
-        if !set(&self.file, Kind::Write, SHARED_FIRST, SHARED_SIZE)? {
-            let _ = set(&self.file, Kind::Free, PENDING_BYTE, 1);
+        if !set(self.file(), Kind::Write, SHARED_FIRST, SHARED_SIZE)? {
+            let _ = set(self.file(), Kind::Free, PENDING_BYTE, 1);
             return Err(busy());
         }
         entry.level = Level::Exclusive;
@@ -306,36 +271,21 @@ impl Locked {
         let entry = entry(&mut table, self.key);
         if self.level > Level::Shared {
             if self.level == Level::Exclusive {
-                let _ = set(&self.file, Kind::Read, SHARED_FIRST, SHARED_SIZE);
+                let _ = set(self.file(), Kind::Read, SHARED_FIRST, SHARED_SIZE);
             }
             // The pending byte and the reserved byte.
-            let _ = set(&self.file, Kind::Free, PENDING_BYTE, 2);
+            let _ = set(self.file(), Kind::Free, PENDING_BYTE, 2);
             entry.level = Level::Shared;
             self.level = Level::Shared;
         }
         if to == Level::None {
             entry.shared -= 1;
             if entry.shared == 0 {
-                let _ = set(&self.file, Kind::Free, 0, 0);
+                let _ = set(self.file(), Kind::Free, 0, 0);
                 entry.level = Level::None;
             }
             self.level = Level::None;
         }
-    }
-
-    /// Take the write lock on the DMS byte of a `-shm` file: no SQLite
-    /// connection of another process has the WAL open, and none can open it
-    /// until the handle goes. The lock of another process gives
-    /// [`Error::Busy`].
-    pub fn hold_dms(&mut self) -> Result<()> {
-        let mut table = table();
-        let entry = entry(&mut table, self.key);
-        if entry.held == 0 && !set(&self.file, Kind::Write, DMS_BYTE, 1)? {
-            return Err(busy());
-        }
-        entry.held += 1;
-        self.holding = true;
-        Ok(())
     }
 
     /// Take a lock on one byte of a `-shm` file, shared or exclusive. A lock
@@ -346,12 +296,11 @@ impl Locked {
     ///
     /// The process lock is set for the first shared holder, and for the
     /// exclusive holder. It is released with the last holder.
-    #[cfg(test)]
     pub fn shm_lock(&mut self, byte: ShmByte, exclusive: bool) -> Result<()> {
         let mut table = table();
         let entry = entry(&mut table, self.key);
-        let state = &mut entry.bytes[byte.0];
-        let held = self.shm[byte.0];
+        let state = &mut entry.bytes[byte.number()];
+        let held = self.shm[byte.number()];
         if exclusive {
             if held == Held::Exclusive {
                 return Ok(());
@@ -360,43 +309,42 @@ impl Locked {
             if others > 0 || state.exclusive {
                 return Err(busy());
             }
-            if !set(&self.file, Kind::Write, byte.offset(), 1)? {
+            if !set(self.file(), Kind::Write, byte.offset(), 1)? {
                 return Err(busy());
             }
             state.shared -= usize::from(held == Held::Shared);
             state.exclusive = true;
-            self.shm[byte.0] = Held::Exclusive;
+            self.shm[byte.number()] = Held::Exclusive;
         } else if held == Held::Exclusive {
             // No other process has a lock on the byte now, so this works.
-            set(&self.file, Kind::Read, byte.offset(), 1)?;
+            set(self.file(), Kind::Read, byte.offset(), 1)?;
             (state.exclusive, state.shared) = (false, 1);
-            self.shm[byte.0] = Held::Shared;
+            self.shm[byte.number()] = Held::Shared;
         } else if held == Held::No {
             if state.exclusive {
                 return Err(busy());
             }
-            if state.shared == 0 && !set(&self.file, Kind::Read, byte.offset(), 1)? {
+            if state.shared == 0 && !set(self.file(), Kind::Read, byte.offset(), 1)? {
                 return Err(busy());
             }
             state.shared += 1;
-            self.shm[byte.0] = Held::Shared;
+            self.shm[byte.number()] = Held::Shared;
         }
         Ok(())
     }
 
     /// Release the lock of this handle on one byte of a `-shm` file. The
     /// process lock goes with the last holder.
-    #[cfg(test)]
     pub fn shm_unlock(&mut self, byte: ShmByte) {
         let mut table = table();
         let entry = entry(&mut table, self.key);
-        self.release_shm(entry, byte.0);
+        self.release_shm(entry, byte);
     }
 
-    /// Release what this handle holds of the byte `slot`. The caller holds
+    /// Release what this handle holds of `byte`. The caller holds
     /// the table.
-    #[cfg(test)]
-    fn release_shm(&mut self, entry: &mut Entry, slot: usize) {
+    fn release_shm(&mut self, entry: &mut Entry, byte: ShmByte) {
+        let slot = byte.number();
         let state = &mut entry.bytes[slot];
         let last = match self.shm[slot] {
             Held::No => return,
@@ -411,7 +359,7 @@ impl Locked {
         };
         self.shm[slot] = Held::No;
         if last {
-            let _ = set(&self.file, Kind::Free, SHM_FIRST + slot as i64, 1);
+            let _ = set(self.file(), Kind::Free, byte.offset(), 1);
         }
     }
 
@@ -423,7 +371,7 @@ impl Locked {
             return Ok(true);
         }
         let mut lock = flock(Kind::Write, RESERVED_BYTE, 1);
-        fcntl(&*self.file, FcntlArg::F_GETLK(&mut lock)).map_err(lock_error)?;
+        fcntl(self.file(), FcntlArg::F_GETLK(&mut lock)).map_err(lock_error)?;
         Ok(lock.l_type != code(Kind::Free))
     }
 }
@@ -433,20 +381,20 @@ impl Drop for Locked {
         self.unlock(Level::None);
         let mut table = table();
         let entry = entry(&mut table, self.key);
-        #[cfg(test)]
-        for slot in 0..SHM_BYTES {
-            self.release_shm(entry, slot);
-        }
-        if self.holding {
-            entry.held -= 1;
-            if entry.held == 0 {
-                let _ = set(&self.file, Kind::Free, DMS_BYTE, 1);
-            }
+        let mut bytes = vec![ShmByte::WRITE, ShmByte::CHECKPOINT, ShmByte::RECOVER];
+        bytes.extend(ShmByte::READ_MARKS);
+        bytes.push(ShmByte::DMS);
+        for byte in bytes {
+            self.release_shm(entry, byte);
         }
         entry.users -= 1;
         if entry.users == 0 {
             table.retain(|e| e.key != self.key);
         }
+        // The close of the file drops all locks of the process on it. It is
+        // here, while this thread has the table: later, another thread can
+        // have a new entry with locks for the same file.
+        self.file = None;
     }
 }
 

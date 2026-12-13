@@ -78,6 +78,18 @@ State: draft. The crate has the `Database` API (`src/db.rs`) with the file reade
   with `std::fs::canonicalize` and `read_link`, and between this look and the
   open of a file another program can change a link: the files then use the
   path that was found.
+- The `-shm` file holds the index of the WAL, and other programs change it
+  while `rsqlite` reads it. Each value in it is untrusted: a header with a
+  wrong checksum is not used, and the index is built again from the `-wal`
+  file. A wrong page number or page size gives `Error::Corrupt`, and not a
+  panic. But a program that can write the `-shm` file can give a wrong index
+  with a correct checksum, and the rows are then wrong: it needs the same
+  rights as a change of the database file. After a loss of power the content
+  of the file has no value: the first connection builds the index again. The test
+  `src/storage/tests_wal_shared.rs` stops a connection at each write of a
+  commit, a new start of the WAL, a checkpoint and a build, with a reader
+  open, and runs another connection between each two steps. It also takes the
+  power away at each step, with any content of the `-shm` file.
 - A journal names a master journal only when its end has the form that the
   reference program makes for the name: at most 512 bytes, only ASCII
   characters and no byte 0, ending in `-mj`, 6 hexadecimal digits, `9` and 2

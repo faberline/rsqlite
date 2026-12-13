@@ -18,7 +18,7 @@ const SALTS: (u32, u32) = (7, 9);
 /// frame is not a commit), page content and salts.
 pub(super) type Frame = (u32, u32, Vec<u8>, (u32, u32));
 
-fn fill(byte: u8) -> Vec<u8> {
+pub(super) fn fill(byte: u8) -> Vec<u8> {
     vec![byte; PAGE as usize]
 }
 
@@ -327,7 +327,7 @@ impl Storage for FailingWrites {
 }
 
 /// A database of `pages` pages in WAL mode: bytes 18 and 19 of the header are 2.
-fn wal_database(pages: u32) -> Vec<u8> {
+pub(super) fn wal_database(pages: u32) -> Vec<u8> {
     let mut bytes = database(pages);
     let mut header = Header::new(PAGE, pages);
     (header.write_version, header.read_version) = (2, 2);
@@ -634,30 +634,40 @@ fn fail_at_writes_like_its_inner_storage() {
 }
 
 #[test]
-fn a_wal_commit_empties_the_shm_file() {
+fn a_wal_commit_keeps_the_index_in_the_shm_file() {
     let dir = std::env::temp_dir().join(format!("rsqlite-{}-wal-shm", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let shm = dir.join("a.db-shm");
     std::fs::write(dir.join("a.db"), wal_database(3)).unwrap();
     std::fs::write(&shm, b"x").unwrap();
+    // The number of the last frame in the first copy of the header.
+    let last_frame = || {
+        let bytes = std::fs::read(&shm).unwrap();
+        assert_eq!(bytes.len(), 32768);
+        assert_eq!(bytes[..48], bytes[48..96]);
+        u32::from_ne_bytes([bytes[16], bytes[17], bytes[18], bytes[19]])
+    };
 
     let mut pager = Pager::open(dir.join("a.db")).unwrap();
     pager.write_page(2, fill(9)).unwrap();
     pager.commit().unwrap();
-    assert_eq!(std::fs::read(&shm).unwrap(), b"");
+    assert_eq!(last_frame(), 2);
     assert!(dir.join("a.db-wal").exists());
 
-    // No shm file now: the next access makes it.
+    // No shm file now: the next connection makes it.
+    drop(pager);
     std::fs::remove_file(&shm).unwrap();
+    let mut pager = Pager::open(dir.join("a.db")).unwrap();
     pager.write_page(2, fill(8)).unwrap();
     pager.commit().unwrap();
-    assert!(shm.exists());
+    assert_eq!(last_frame(), 4);
 
     // A folder cannot be opened as the shm file: the access gives an error.
+    drop(pager);
     std::fs::remove_file(&shm).unwrap();
     std::fs::create_dir(&shm).unwrap();
-    let err = pager.write_page(2, fill(7)).unwrap_err();
+    let err = Pager::open(dir.join("a.db")).err().unwrap();
     assert!(matches!(err, Error::Io(_)), "{err}");
     std::fs::remove_dir_all(dir).unwrap();
 }
