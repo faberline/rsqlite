@@ -14,7 +14,7 @@ use crate::sql::{
     compound_tables, delete_tables, insert_tables, parse_statement_with, select_tables,
     update_tables, SchemaName, Statement, TableName,
 };
-use crate::storage::{MemStorage, OnError, Pager, Storage};
+use crate::storage::{CheckpointMode, MemStorage, OnError, Pager, Storage};
 use crate::value::Value;
 
 /// An open database.
@@ -357,20 +357,23 @@ impl Database {
         Ok(read_journal_mode(&self.pager))
     }
 
-    /// `PRAGMA wal_checkpoint`, with an optional mode. Every mode runs the same
-    /// full checkpoint.
+    /// `PRAGMA wal_checkpoint`, with an optional mode.
     fn wal_checkpoint(&mut self, value: Option<&str>) -> Result<QueryResult> {
-        let mut truncate = false;
-        if let Some(value) = value {
-            let mode = value.to_ascii_lowercase();
-            if !matches!(mode.as_str(), "passive" | "full" | "restart" | "truncate") {
-                return Err(Error::Unsupported(format!(
-                    "PRAGMA wal_checkpoint = {value}"
-                )));
+        let name = value.unwrap_or("passive");
+        let mode = match name.to_ascii_lowercase().as_str() {
+            "passive" => CheckpointMode::Passive,
+            "full" => CheckpointMode::Full,
+            "restart" => CheckpointMode::Restart,
+            "truncate" => CheckpointMode::Truncate,
+            _ => {
+                let feature = format!("PRAGMA wal_checkpoint = {name}");
+                return Err(Error::Unsupported(feature));
             }
-            truncate = mode == "truncate";
+        };
+        if self.explicit && self.pager.is_used() {
+            return Err(Error::Sql("database table is locked".into()));
         }
-        wal_checkpoint(&mut self.pager, truncate)
+        wal_checkpoint(&mut self.pager, mode)
     }
 
     /// `BEGIN` needs `explicit` = `false`, and `COMMIT` and `ROLLBACK` need

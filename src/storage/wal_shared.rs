@@ -77,6 +77,30 @@ struct Snapshot {
     mark: usize,
 }
 
+/// How far a checkpoint goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckpointMode {
+    /// Copy the frames that no reader stops.
+    Passive,
+    /// All frames have to be in the database file after it.
+    Full,
+    /// Like `Full`, and no reader uses a frame: the next commit starts at the
+    /// first frame.
+    Restart,
+    /// Like `Restart`, and the WAL file is cut to 0 bytes.
+    Truncate,
+}
+
+/// The result of a checkpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Checkpoint {
+    /// Another connection stopped a part of the work of the mode.
+    pub busy: bool,
+    /// The number of frames in the WAL, and how many of them are in the
+    /// database file. `None` when another connection runs a checkpoint.
+    pub frames: Option<(u32, u32)>,
+}
+
 /// A connection to a WAL.
 pub(super) struct SharedWal {
     shm: WalShm<Box<dyn ShmAccess>>,
@@ -516,49 +540,118 @@ impl SharedWal {
 
     // A checkpoint.
 
-    /// Copy as many frames to the database file as the readers allow, and
-    /// wait for nobody. When all frames are copied and no program uses the
-    /// WAL at this moment, the WAL file gets empty too. The connection has no
-    /// active read and no write lock.
-    pub(super) fn checkpoint_passive(
+    /// Run a checkpoint. It waits for nobody: what another connection stops
+    /// is not done, and the result says so. The connection has no active read
+    /// and no write lock.
+    pub(super) fn checkpoint(
         &mut self,
+        mode: CheckpointMode,
         wal: &mut dyn Storage,
         database: &mut dyn Storage,
         random: u32,
-    ) -> Result<()> {
-        let all = self.with_locks(&[ShmByte::CHECKPOINT], |shared| {
-            shared.copy_what_is_free(wal, database)
+    ) -> Result<Checkpoint> {
+        let result = self.with_locks(&[ShmByte::CHECKPOINT], |shared| {
+            if mode == CheckpointMode::Passive {
+                return shared.checkpoint_locked(mode, wal, database, random);
+            }
+            // The write lock: no commit adds a frame during the checkpoint.
+            let full = shared.with_locks(&[ShmByte::WRITE], |shared| {
+                shared.checkpoint_locked(mode, wal, database, random)
+            })?;
+            if let Some(result) = full {
+                return Ok(result);
+            }
+            let passive = CheckpointMode::Passive;
+            let result = shared.checkpoint_locked(passive, wal, database, random)?;
+            Ok(Checkpoint {
+                busy: true,
+                ..result
+            })
         })?;
-        if all == Some(true) {
-            self.checkpoint_full(wal, database, random)?;
-        }
-        Ok(())
+        Ok(result.unwrap_or(Checkpoint {
+            busy: true,
+            frames: None,
+        }))
     }
 
-    /// The body of [`SharedWal::checkpoint_passive`]. `true` when all frames
-    /// are in the database file.
-    fn copy_what_is_free(
+    /// The body of [`SharedWal::checkpoint`]. The connection has the
+    /// checkpoint lock, and the write lock when the mode is not PASSIVE.
+    fn checkpoint_locked(
         &mut self,
+        mode: CheckpointMode,
         wal: &mut dyn Storage,
         database: &mut dyn Storage,
-    ) -> Result<bool> {
+        random: u32,
+    ) -> Result<Checkpoint> {
+        let (header, done) = self.again(|shared| {
+            let Some(header) = shared.shm.read_header_again(HEADER_TRIES)? else {
+                if mode == CheckpointMode::Passive {
+                    shared.with_locks(&[ShmByte::WRITE], |shared| {
+                        shared.build_as_writer(wal, false)
+                    })?;
+                } else {
+                    shared.build_as_writer(wal, false)?;
+                }
+                return Ok(None);
+            };
+            let done = shared.copy_what_is_free(&header, wal, database)?;
+            Ok(done.map(|done| (header, done)))
+        })?;
+        let last = header.last_frame;
+        let mut result = Checkpoint {
+            busy: mode != CheckpointMode::Passive && done < last,
+            frames: Some((last, done)),
+        };
+        let cut = mode == CheckpointMode::Truncate;
+        if result.busy || !(cut || mode == CheckpointMode::Restart) {
+            return Ok(result);
+        }
+        // No reader uses a frame: the next commit starts the WAL again.
+        let free = self.with_locks(&ShmByte::READ_MARKS[1..], |shared| {
+            if cut {
+                // The index goes first: it never names a frame that the file
+                // does not have.
+                shared.restart(&header, random)?;
+                if wal.size()? > 0 {
+                    wal.set_size(0)?;
+                    wal.sync()?;
+                }
+            }
+            Ok(())
+        })?;
+        result.busy = free.is_none();
+        if cut && !result.busy {
+            result.frames = Some((0, 0));
+        }
+        Ok(result)
+    }
+
+    /// Copy the frames that no reader stops to the database file. The result
+    /// is the number of frames that are in the database file, or `None` when
+    /// a writer started the WAL again at the same time. The connection has
+    /// the checkpoint lock.
+    fn copy_what_is_free(
+        &mut self,
+        header: &ShmHeader,
+        wal: &mut dyn Storage,
+        database: &mut dyn Storage,
+    ) -> Result<Option<u32>> {
         // The number of copied frames belongs to the header only when no
         // writer started the WAL again between the two reads.
-        let Some(header) = self.shm.read_header()? else {
-            return Ok(false);
-        };
         self.shm.io().fence();
         let done = self.shm.backfill()?;
         self.shm.io().fence();
-        if self.shm.read_header()? != Some(header) {
-            return Ok(false);
+        if self.shm.read_header()?.map(|now| now.salts) != Some(header.salts) {
+            return Ok(None);
         }
-        self.check_page_size(&header)?;
-        if done >= header.last_frame {
-            return Ok(done == header.last_frame);
-        }
+        self.check_page_size(header)?;
+        // A number after the last frame is damage: copy all frames again.
+        let done = if done > header.last_frame { 0 } else { done };
         // The last frame that no reader needs to be absent from the file.
         let mut safe = header.last_frame;
+        if done == safe {
+            return Ok(Some(done));
+        }
         for mark in 1..MARKS {
             let frame = self.shm.read_mark(mark)?;
             if frame >= safe {
@@ -574,22 +667,19 @@ impl SharedWal {
             }
         }
         if safe <= done {
-            return Ok(false);
+            return Ok(Some(done));
         }
         let copied = self.with_locks(&[ShmByte::READ_MARKS[0]], |shared| {
-            let now = shared.shm.read_header()?;
-            if now.is_none_or(|now| now.salts != header.salts) {
-                return Ok(false);
-            }
-            shared.copy(wal, database, &header, done, safe)?;
-            Ok(true)
+            shared.copy(wal, database, header, done, safe)
         })?;
-        Ok(copied == Some(true) && safe == header.last_frame)
+        Ok(Some(if copied.is_some() { safe } else { done }))
     }
 
-    /// Copy the newest version of each page in the frames after `done` up to
-    /// `safe` to the database file. The connection has the checkpoint lock and
-    /// the read mark 0 exclusive.
+    /// Copy the frames after `done` up to `safe` to the database file: the
+    /// newest version of each page. A page with a newer frame after `safe`
+    /// waits for the checkpoint of that frame: until then each reader takes it
+    /// from the WAL. The connection has the checkpoint lock and the read mark 0
+    /// exclusive.
     fn copy(
         &mut self,
         wal: &mut dyn Storage,
@@ -599,9 +689,10 @@ impl SharedWal {
         safe: u32,
     ) -> Result<()> {
         let mut newest = BTreeMap::new();
-        for (frame, page) in (done + 1..).zip(self.shm.pages_of(done, safe)?) {
+        for (frame, page) in (done + 1..).zip(self.shm.pages_of(done, header.last_frame)?) {
             newest.insert(page, frame);
         }
+        database.check_writable()?;
         // The size also opens the file, so the sync has a file.
         if wal.size()? < wal_content_offset(safe, self.page_size) + u64::from(self.page_size) {
             return Err(Error::Corrupt("the WAL file is too short".into()));
@@ -613,7 +704,7 @@ impl SharedWal {
         let mut content = vec![0u8; self.page_size as usize];
         for (page, frame) in newest {
             // A later commit cut the database: the page is not used.
-            if page > header.db_pages {
+            if frame > safe || page > header.db_pages {
                 continue;
             }
             wal.read_at(wal_content_offset(frame, self.page_size), &mut content)?;
@@ -629,48 +720,6 @@ impl SharedWal {
         database.sync()?;
         self.shm.io().fence();
         self.shm.set_backfill(safe)
-    }
-
-    /// Copy all frames to the database file and make the WAL file empty.
-    /// `None`, and nothing changed, when another connection writes, reads or
-    /// runs a checkpoint now. Else the number of frames that the WAL had. The
-    /// connection has no active read and no write lock.
-    pub(super) fn checkpoint_full(
-        &mut self,
-        wal: &mut dyn Storage,
-        database: &mut dyn Storage,
-        random: u32,
-    ) -> Result<Option<u32>> {
-        let mut locks = vec![ShmByte::WRITE, ShmByte::CHECKPOINT];
-        locks.extend(ShmByte::READ_MARKS);
-        self.with_locks(&locks, |shared| {
-            let mut header = shared.shm.read_header()?;
-            if header.is_none() {
-                shared.build_as_writer(wal, false)?;
-                // The build released the marks: take them again.
-                for byte in ShmByte::READ_MARKS {
-                    shared.shm.io().lock(byte, true)?;
-                }
-                header = shared.shm.read_header()?;
-            }
-            let header = header.ok_or_else(busy)?;
-            let last = header.last_frame;
-            shared.check_page_size(&header)?;
-            // A number after the last frame is damage: copy all frames again.
-            let done = Some(shared.shm.backfill()?).filter(|done| *done <= last);
-            let done = done.unwrap_or(0);
-            if done < last {
-                shared.copy(wal, database, &header, done, last)?;
-            }
-            // The index goes first: it never names a frame that the file
-            // does not have.
-            shared.restart(&header, random)?;
-            if wal.size()? > 0 {
-                wal.set_size(0)?;
-                wal.sync()?;
-            }
-            Ok(last)
-        })
     }
 }
 

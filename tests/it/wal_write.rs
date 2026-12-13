@@ -75,7 +75,10 @@ fn each_statement_is_read_by_the_reference() {
         ("INSERT INTO u VALUES (1)", true),
     ];
     for (statement, has_u) in statements {
-        Database::open(&db).unwrap().query(statement).unwrap();
+        // It stays open, so the copy has the frames in its WAL.
+        let mut database = Database::open(&db).unwrap();
+        database.query(statement).unwrap();
+        assert!(std::fs::metadata(wal_of(&db)).unwrap().len() > 0);
         let copy = copy_pair(&dir);
         assert_eq!(
             rsqlite_rows(&db, sql),
@@ -110,10 +113,8 @@ fn the_database_file_does_not_change_and_the_shm_file_has_the_index() {
     std::fs::write(&shm, b"x").unwrap();
     let db_before = std::fs::read(&db).unwrap();
 
-    Database::open(&db)
-        .unwrap()
-        .query("INSERT INTO t(a) VALUES ('new')")
-        .unwrap();
+    let mut database = Database::open(&db).unwrap();
+    database.query("INSERT INTO t(a) VALUES ('new')").unwrap();
 
     assert_eq!(std::fs::read(&db).unwrap(), db_before);
     // The old byte of the file is gone: two equal copies of a header.
@@ -167,7 +168,6 @@ fn a_rollback_and_a_transaction() {
     database.query("INSERT INTO t(a) VALUES ('p')").unwrap();
     database.query("INSERT INTO t(a) VALUES ('q')").unwrap();
     database.query("COMMIT").unwrap();
-    drop(database);
     let after = std::fs::metadata(wal_of(&db)).unwrap().len();
     // The commit writes at least the first page and the table page.
     assert!(after - before >= 2 * frame, "{before} -> {after}");
@@ -198,7 +198,6 @@ fn a_big_transaction() {
         database.query(&sql).unwrap();
     }
     database.query("COMMIT").unwrap();
-    drop(database);
 
     let copy = copy_pair(&dir);
     assert_eq!(
@@ -219,16 +218,23 @@ fn rsqlite_reads_its_own_wal_after_a_reopen() {
         "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT);\n\
          INSERT INTO t(a) VALUES ('kept');",
     );
-    Database::open(&db)
-        .unwrap()
-        .query("INSERT INTO t(a) VALUES ('mine')")
-        .unwrap();
+    let mut database = Database::open(&db).unwrap();
+    database.query("INSERT INTO t(a) VALUES ('mine')").unwrap();
     let sql = "SELECT a FROM t ORDER BY id";
+    // The copy has the WAL of a program that stopped with no close.
+    let stopped = copy_pair(&dir);
+    assert!(std::fs::metadata(wal_of(&stopped)).unwrap().len() > 0);
+    assert_eq!(
+        rsqlite_rows(&stopped, sql),
+        vec![vec![text("kept")], vec![text("mine")]]
+    );
+    let copy = copy_pair(&dir);
+    drop(database);
+    assert!(!wal_of(&db).exists());
     assert_eq!(
         rsqlite_rows(&db, sql),
         vec![vec![text("kept")], vec![text("mine")]]
     );
-    let copy = copy_pair(&dir);
     assert_eq!(
         reference::query(&copy, "PRAGMA integrity_check;").unwrap(),
         vec![vec![text("ok")]]

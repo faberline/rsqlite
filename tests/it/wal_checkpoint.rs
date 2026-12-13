@@ -101,10 +101,8 @@ fn the_database_file_alone_has_the_rows_after_a_checkpoint() {
 fn wal_checkpoint_rows() {
     let dir = TempDir::new("wal-checkpoint-rows");
     let db = setup(&dir, "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT);");
-    Database::open(&db)
-        .unwrap()
-        .query("INSERT INTO t(a) VALUES ('x')")
-        .unwrap();
+    let mut database = Database::open(&db).unwrap();
+    database.query("INSERT INTO t(a) VALUES ('x')").unwrap();
     // The reference keeps the frames after a PASSIVE checkpoint, so the second
     // call on the same connection gives the same count.
     let copy = copy_pair(&dir);
@@ -117,7 +115,6 @@ fn wal_checkpoint_rows() {
     let want = vec![vec![Val::Int(0), Val::Int(n), Val::Int(n)]; 2];
     assert_eq!(reference_rows, want);
 
-    let mut database = Database::open(&db).unwrap();
     assert_eq!(
         rows_of(&mut database, "PRAGMA wal_checkpoint"),
         vec![vec![Val::Int(0), Val::Int(n), Val::Int(n)]]
@@ -139,16 +136,14 @@ fn wal_checkpoint_modes() {
         "(TRUNCATE)",
         " = truncate",
     ] {
-        Database::open(&db)
-            .unwrap()
-            .query("INSERT INTO t(a) VALUES ('m')")
-            .unwrap();
+        let mut database = Database::open(&db).unwrap();
+        database.query("INSERT INTO t(a) VALUES ('m')").unwrap();
         // The copy holds the same WAL as rsqlite left it, so the reference
         // checkpoints the same frames.
         let copy = copy_pair(&dir);
         let sql = format!("PRAGMA wal_checkpoint{mode}");
         let want = reference::query(&copy, &format!("{sql};")).unwrap();
-        assert_eq!(rsqlite_rows(&db, &sql), want, "{sql}");
+        assert_eq!(rows_of(&mut database, &sql), want, "{sql}");
     }
     let err = Database::open(&db)
         .unwrap()
@@ -185,9 +180,9 @@ fn a_database_not_in_wal_mode_gives_minus_one() {
 fn an_automatic_checkpoint_after_1000_frames() {
     let dir = TempDir::new("wal-checkpoint-auto");
     let db = setup(&dir, "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT);");
+    let mut database = Database::open(&db).unwrap();
     for i in 0..600 {
-        Database::open(&db)
-            .unwrap()
+        database
             .query(&format!("INSERT INTO t(a) VALUES ('row {i}')"))
             .unwrap();
     }
@@ -195,7 +190,10 @@ fn an_automatic_checkpoint_after_1000_frames() {
     let header = std::fs::read(&db).unwrap();
     let page_size = u64::from(u16::from_be_bytes([header[16], header[17]]));
     let wal_len = std::fs::metadata(wal_of(&db)).map_or(0, |m| m.len());
-    assert!(wal_len < 32 + 1000 * (24 + page_size), "{wal_len}");
+    // Each commit has two frames. The commit that makes 1000 frames copies
+    // them, and the next one starts at the first frame again. The file keeps
+    // its size, as in the reference.
+    assert_eq!(wal_len, 32 + 1000 * (24 + page_size));
 
     let copy = copy_pair(&dir);
     let sql = "SELECT id, a FROM t ORDER BY id";
@@ -216,14 +214,9 @@ fn a_write_after_a_checkpoint_is_read_by_the_reference() {
         "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT);\n\
          INSERT INTO t(a) VALUES ('before');",
     );
-    Database::open(&db)
-        .unwrap()
-        .query("PRAGMA wal_checkpoint")
-        .unwrap();
-    Database::open(&db)
-        .unwrap()
-        .query("INSERT INTO t(a) VALUES ('after')")
-        .unwrap();
+    let mut database = Database::open(&db).unwrap();
+    database.query("PRAGMA wal_checkpoint").unwrap();
+    database.query("INSERT INTO t(a) VALUES ('after')").unwrap();
     let copy = copy_pair(&dir);
     let sql = "SELECT id, a FROM t ORDER BY id";
     assert_eq!(
@@ -283,5 +276,23 @@ fn wal_checkpoint_without_the_reference() {
     assert_eq!(
         rows(&mut database, "SELECT a FROM t"),
         vec![vec![text("x")]]
+    );
+}
+
+#[test]
+fn a_checkpoint_after_a_read_in_a_transaction_of_a_rollback_journal_is_an_error() {
+    let dir = TempDir::new("wal-checkpoint-delete");
+    let db = dir.file("a.db");
+    reference::exec(&db, "CREATE TABLE t(a); INSERT INTO t VALUES (1);").unwrap();
+    let script = "BEGIN; SELECT a FROM t; PRAGMA wal_checkpoint;";
+    let error = reference::run_script(&db, script).unwrap_err();
+    assert!(error.contains("database table is locked"), "{error}");
+    let mut database = Database::open(&db).unwrap();
+    database.query("BEGIN").unwrap();
+    database.query("SELECT a FROM t").unwrap();
+    let error = database.query("PRAGMA wal_checkpoint").unwrap_err();
+    assert!(
+        error.to_string().contains("database table is locked"),
+        "{error}"
     );
 }

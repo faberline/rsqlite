@@ -447,3 +447,22 @@ fn a_real_folder_sync_works_in_the_program() {
     commit_page_2(&mut pager).unwrap();
     assert!(calls_of(&trace, "journal").contains(&folder_of(&dir)));
 }
+
+#[test]
+fn a_side_file_that_is_removed_and_made_again_is_a_new_file() {
+    let dir = TempDir::new("folder-removed");
+    let path = dir.file("a.db-wal");
+    let trace = Trace::default();
+    let mut wal = FileStorage::side(&path).traced("wal", &trace);
+    wal.write_at(0, b"old").unwrap();
+    wal.sync().unwrap();
+    wal.remove().unwrap();
+    assert!(!path.exists());
+    trace.calls.borrow_mut().clear();
+    wal.write_at(0, b"new").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    wal.sync().unwrap();
+    // The name of the new file is not safe before the sync of its folder.
+    let folder = |call: &String| call.contains("sync folder");
+    assert!(calls_of(&trace, "wal").iter().any(folder));
+}

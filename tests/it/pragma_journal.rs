@@ -186,24 +186,11 @@ fn switch_back_to_delete_when_the_wal_is_empty() {
 }
 
 #[test]
-fn leaving_wal_with_frames_is_an_error() {
+fn leaving_wal_with_frames_copies_them() {
     let dir = TempDir::new("pragma-journal-frames");
     let db = setup(&dir, "CREATE TABLE t(a);");
-    rsqlite_rows(&db, "INSERT INTO t VALUES (7);");
-    let error = rsqlite_error(&db, "PRAGMA journal_mode = delete");
-    assert!(
-        error.contains("leave WAL mode with frames in the WAL"),
-        "{error}"
-    );
-    assert_eq!(
-        rsqlite_rows(&db, "PRAGMA journal_mode"),
-        vec![vec![text("wal")]]
-    );
-    assert_eq!(
-        rsqlite_rows(&db, "SELECT a FROM t"),
-        vec![vec![Val::Int(7)]]
-    );
-
+    let mut database = Database::open(&db).unwrap();
+    database.query("INSERT INTO t VALUES (7)").unwrap();
     // rsqlite wrote a row into the WAL, and the reference program reads it.
     let copy = copy_pair(&dir);
     assert_eq!(
@@ -211,12 +198,22 @@ fn leaving_wal_with_frames_is_an_error() {
         vec![vec![Val::Int(7)]]
     );
     assert_eq!(
-        reference::query(&copy, "PRAGMA integrity_check;").unwrap(),
-        vec![vec![text("ok")]]
-    );
-    assert_eq!(
         reference::query(&copy, "PRAGMA journal_mode;").unwrap(),
         vec![vec![text("wal")]]
+    );
+
+    let result = database.query("PRAGMA journal_mode = delete").unwrap();
+    assert_eq!(result.rows, [[rsqlite::Value::Text("delete".into())]]);
+    assert!(!wal_of(&db).exists());
+    drop(database);
+    assert_eq!(
+        rsqlite_rows(&db, "SELECT a FROM t"),
+        vec![vec![Val::Int(7)]]
+    );
+    let sql = "SELECT a FROM t; PRAGMA integrity_check; PRAGMA journal_mode;";
+    assert_eq!(
+        reference::query(&db, sql).unwrap(),
+        vec![vec![Val::Int(7)], vec![text("ok")], vec![text("delete")]]
     );
 }
 

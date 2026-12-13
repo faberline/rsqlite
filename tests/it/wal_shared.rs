@@ -58,6 +58,15 @@ fn assert_end(path: &Path, want: &str) {
     assert_eq!(rows, [text(want), text("ok")]);
 }
 
+/// `PRAGMA wal_checkpoint` with `mode`: the value `busy`.
+fn checkpoint(db: &mut Database, mode: &str) -> i64 {
+    let sql = format!("PRAGMA wal_checkpoint = {mode}");
+    match db.query(&sql).unwrap().rows[0][0] {
+        Value::Integer(busy) => busy,
+        ref other => panic!("{other:?}"),
+    }
+}
+
 fn wal_len(path: &Path) -> u64 {
     let wal = format!("{}-wal", path.display());
     std::fs::metadata(wal).map_or(0, |meta| meta.len())
@@ -124,15 +133,14 @@ fn a_transaction_of_sqlite3_sees_one_state() {
     mine.query("INSERT INTO t VALUES (2)").unwrap();
     mine.query("DELETE FROM t WHERE a = 1").unwrap();
     assert_eq!(list_of(&mut other), "1");
-    assert_busy(&mut mine, "PRAGMA wal_checkpoint");
-    assert_busy(&mut mine, "PRAGMA wal_checkpoint = truncate");
+    assert_eq!(checkpoint(&mut mine, "full"), 1);
+    assert_eq!(checkpoint(&mut mine, "truncate"), 1);
     assert_eq!(list_of(&mut other), "1");
     assert_locked(&mut other, "INSERT INTO t VALUES (9);");
     quiet(&mut other, "COMMIT;");
     assert_eq!(list_of(&mut other), "2");
     // Now the checkpoint works, with sqlite3 open.
-    let row = mine.query("PRAGMA wal_checkpoint").unwrap().rows;
-    assert_eq!(row[0][0], Value::Integer(0));
+    assert_eq!(checkpoint(&mut mine, "truncate"), 0);
     assert_eq!(wal_len(&path), 0);
     assert_eq!(list_of(&mut other), "2");
     drop((mine, other));
@@ -181,7 +189,7 @@ fn the_second_writer_is_busy() {
 
     quiet(&mut other, "BEGIN; INSERT INTO t VALUES (4);");
     assert_busy(&mut mine, "INSERT INTO t VALUES (9)");
-    assert_busy(&mut mine, "PRAGMA wal_checkpoint");
+    assert_eq!(checkpoint(&mut mine, "full"), 1);
     assert_eq!(list(&mut mine), "1,2,3");
     // In a transaction, the error of one statement does not end it.
     mine.query("BEGIN").unwrap();
@@ -412,10 +420,10 @@ fn two_connections_of_one_process_work_like_two_programs() {
     two.query("INSERT INTO t VALUES (2)").unwrap();
     assert_eq!((list(&mut one), list(&mut two)), ("1".into(), "1,2".into()));
     // A checkpoint with the reader.
-    assert_busy(&mut two, "PRAGMA wal_checkpoint");
+    assert_eq!(checkpoint(&mut two, "full"), 1);
     assert_busy(&mut one, "INSERT INTO t VALUES (9)");
     one.query("COMMIT").unwrap();
-    two.query("PRAGMA wal_checkpoint").unwrap();
+    assert_eq!(checkpoint(&mut two, "full"), 0);
     assert_eq!(list(&mut one), "1,2");
     // Two writers.
     one.query("BEGIN").unwrap();
@@ -479,16 +487,22 @@ fn a_switch_of_the_journal_mode_needs_the_only_connection() {
 fn a_read_only_database_file_is_read_and_not_written() {
     use std::os::unix::fs::PermissionsExt;
     let (_dir, path) = make("shared-read-only");
-    let mut mine = Database::open(&path).unwrap();
-    mine.query("INSERT INTO t VALUES (2)").unwrap();
-    drop(mine);
+    // A program that stops leaves frames in the WAL.
+    let mut stops = Sqlite3::open(&path);
+    quiet(&mut stops, "INSERT INTO t VALUES (2);");
+    stops.kill();
+    assert!(wal_len(&path) > 0);
     let mode = |mode| std::fs::Permissions::from_mode(mode);
     std::fs::set_permissions(&path, mode(0o444)).unwrap();
     let len = wal_len(&path);
     let mut mine = Database::open(&path).unwrap();
     for sql in ["INSERT INTO t VALUES (9)", "PRAGMA wal_checkpoint"] {
         let error = mine.query(sql).unwrap_err();
-        assert!(matches!(error, Error::Io(_)), "{sql}: {error}");
+        let text = error.to_string();
+        assert!(
+            matches!(error, Error::Io(_)) && text.contains("read-only"),
+            "{sql}: {text}"
+        );
         assert_eq!(list(&mut mine), "1,2");
     }
     assert_eq!(wal_len(&path), len);
@@ -795,7 +809,7 @@ impl Program {
     fn checkpoint(&mut self, mode: &str) -> bool {
         let sql = format!("PRAGMA wal_checkpoint = {mode}");
         match self {
-            Program::Mine(_) => self.run(&sql),
+            Program::Mine(db) => checkpoint(db, mode) == 0,
             Program::Other(other) => other.run(&format!("{sql};")).starts_with("0|"),
         }
     }
@@ -888,10 +902,16 @@ fn random_work_of_both_programs_is_like_the_model() {
                 3 if !me.open => {
                     let mode = ["full", "truncate"][rng.below(2) as usize];
                     let done = me.program.checkpoint(mode);
-                    if matches!(me.program, Program::Mine(_)) {
-                        assert_eq!(done, !busy && !reads, "{context}");
+                    // A reader of the newest state can stop it or not.
+                    assert!(done || busy || reads, "{context}");
+                    assert!(!done || !busy, "{context}");
+                    if done {
+                        // All commits are in the database file.
+                        let copy = dir.file("copy.db");
+                        std::fs::copy(&path, &copy).unwrap();
+                        assert_eq!(Program::open(0, &copy).rows(), model, "{context}");
+                        counts[3] += 1;
                     }
-                    counts[3] += u32::from(done);
                 }
                 4 | 5 => {
                     let want = me.sees.as_ref().unwrap_or(&model).clone();
@@ -1052,4 +1072,143 @@ fn programs_that_work_at_the_same_moment_lose_no_commit() {
     want.push(vec![Val::Int(1000)]);
     want.push(vec![Val::Text("ok".into())]);
     assert_eq!(rows, want);
+}
+
+#[test]
+fn connections_that_open_and_close_at_the_same_moment_lose_no_commit() {
+    const ROUNDS: usize = 60;
+    let dir = TempDir::new("shared-closes");
+    let path = dir.file("a.db");
+    reference::exec(&path, "PRAGMA journal_mode = wal; CREATE TABLE t(a);").unwrap();
+    // Each connection makes one commit and closes. So often the last one
+    // removes the WAL files while another one comes.
+    std::thread::scope(|scope| {
+        for who in 0..3 {
+            let path = &path;
+            scope.spawn(move || {
+                for n in 0..ROUNDS {
+                    let sql = format!("INSERT INTO t VALUES ({})", who * 1000 + n);
+                    let mut db = Database::open(path).unwrap();
+                    insist(&mut db, &sql);
+                }
+            });
+        }
+        scope.spawn(|| {
+            for n in 0..ROUNDS {
+                let mut other = Sqlite3::open(&path);
+                let sql = format!(".timeout 60000\nINSERT INTO t VALUES ({});", 9000 + n);
+                quiet(&mut other, &sql);
+            }
+        });
+    });
+    let sql = "SELECT count(*), count(DISTINCT a) FROM t; PRAGMA integrity_check;";
+    let count = Val::Int(4 * ROUNDS as i64);
+    assert_eq!(
+        reference::query(&path, sql).unwrap(),
+        [vec![count.clone(), count], vec![Val::Text("ok".into())]]
+    );
+    assert_eq!(wal_len(&path), 0);
+}
+
+/// The sides of a test: rsqlite or sqlite3.
+const SIDES: [u64; 2] = [0, 1];
+
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    PathBuf::from(format!("{}{suffix}", path.display()))
+}
+
+/// rsqlite has a database open whose file, WAL and index go away, and a new
+/// database comes to the same path. `act` is the last work of rsqlite, and
+/// the program `side` uses the new database. No row of it is lost.
+fn replaced(side: u64, rename: bool, act: &str) {
+    let context = format!("side {side}, rename {rename}, {act}");
+    let (dir, path) = make("shared-replaced");
+    let mut old = Database::open(&path).unwrap();
+    assert_eq!(list(&mut old), "1");
+    old.query("INSERT INTO t VALUES (2)").unwrap();
+
+    let new = if rename {
+        dir.file("new.db")
+    } else {
+        path.clone()
+    };
+    for suffix in ["-wal", "-shm"] {
+        std::fs::rename(beside(&path, suffix), dir.file(&format!("old{suffix}"))).unwrap();
+    }
+    if !rename {
+        std::fs::rename(&path, dir.file("old")).unwrap();
+    }
+    let sql = "PRAGMA journal_mode = wal; CREATE TABLE t(a); INSERT INTO t VALUES (50);";
+    reference::exec(&new, sql).unwrap();
+    if rename {
+        std::fs::rename(&new, &path).unwrap();
+    }
+    let mut user = Program::open(side, &path);
+    assert!(user.run("INSERT INTO t VALUES (51)"), "{context}");
+
+    if act.is_empty() {
+        drop(old);
+    } else {
+        let result = old.query(act);
+        if act.contains("journal_mode") {
+            assert!(matches!(result, Err(Error::Io(_))), "{context}: {result:?}");
+        } else {
+            result.unwrap();
+        }
+        drop(old);
+    }
+    assert!(wal_len(&path) > 0, "{context}");
+    assert!(beside(&path, "-shm").exists(), "{context}");
+    assert!(user.run("INSERT INTO t VALUES (52)"), "{context}");
+    // The user is still there when the next program comes.
+    let rows = reference::query(&path, "SELECT a FROM t; PRAGMA integrity_check;").unwrap();
+    let mut want: Vec<Vec<Val>> = (50..=52).map(|a| vec![Val::Int(a)]).collect();
+    want.push(vec![Val::Text("ok".into())]);
+    assert_eq!(rows, want, "{context}");
+}
+
+#[test]
+fn a_close_does_not_touch_the_files_of_a_new_database_at_the_path() {
+    for side in SIDES {
+        for rename in [false, true] {
+            replaced(side, rename, "");
+        }
+    }
+}
+
+#[test]
+fn a_statement_does_not_touch_the_files_of_a_new_database_at_the_path() {
+    for side in SIDES {
+        for act in [
+            "PRAGMA wal_checkpoint(TRUNCATE)",
+            "PRAGMA journal_mode = delete",
+            "INSERT INTO t VALUES (3)",
+        ] {
+            replaced(side, true, act);
+        }
+    }
+}
+
+#[test]
+fn a_database_file_that_is_gone_keeps_its_wal_at_the_close() {
+    let (dir, path) = make("shared-gone");
+    let mut db = Database::open(&path).unwrap();
+    db.query("INSERT INTO t VALUES (2)").unwrap();
+    std::fs::rename(&path, dir.file("moved")).unwrap();
+    drop(db);
+    assert!(wal_len(&path) > 0);
+    std::fs::rename(dir.file("moved"), &path).unwrap();
+    assert_end(&path, "1,2");
+}
+
+#[test]
+fn a_wal_file_that_moves_away_loses_no_commit() {
+    let (dir, path) = make("shared-wal-moved");
+    let mut db = Database::open(&path).unwrap();
+    db.query("INSERT INTO t VALUES (2)").unwrap();
+    std::fs::rename(beside(&path, "-wal"), dir.file("moved")).unwrap();
+    db.query("INSERT INTO t VALUES (3)").unwrap();
+    assert_eq!(list(&mut db), "1,2,3");
+    drop(db);
+    assert_end(&path, "1,2,3");
 }

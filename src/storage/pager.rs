@@ -3,12 +3,12 @@
 
 #[cfg(not(unix))]
 use super::file::Shm;
-use super::file::{FileStorage, MemStorage, Storage};
+use super::file::{remove_file, FileStorage, MemStorage, Storage};
 use super::journal::{roll_back, write_journal};
 use super::real_path::real_path;
 use super::savepoint::{OnError, Undo};
 use super::wal::{append_commit, checkpoint, WalIndex};
-use super::wal_shared::{SharedWal, ShmAccess};
+use super::wal_shared::{Checkpoint, CheckpointMode, SharedWal, ShmAccess};
 #[cfg(unix)]
 use super::wal_shm::ShmFile;
 use crate::error::{Error, Result};
@@ -328,10 +328,14 @@ impl Pager {
     /// program. The SHARED lock of a rollback-journal database with content
     /// stays.
     pub fn end_unused_read(&mut self) {
-        let used = self.saved.is_some() || self.pages_read != self.read_from;
-        if self.others_can_commit() && !used {
+        if self.others_can_commit() && !self.is_used() {
             self.end_read();
         }
+    }
+
+    /// True when the transaction has read a page or changed something.
+    pub fn is_used(&self) -> bool {
+        self.saved.is_some() || (self.reading && self.pages_read != self.read_from)
     }
 
     /// True when the read of this pager does not stop a commit of another
@@ -407,7 +411,10 @@ impl Pager {
         self.shared = Some(SharedWal::open(shm, self.header.page_size)?);
         self.wal_index = WalIndex::empty();
         // An open file from before can be one that another program removed.
+        // From now on no program removes the file.
+        wal.keep_open(false);
         wal.size()?;
+        wal.keep_open(true);
         Ok(())
     }
 
@@ -861,8 +868,9 @@ impl Pager {
     /// journal, so the header bytes 18 and 19 change in the database file.
     /// It does nothing when the database is in the mode already.
     ///
-    /// Leaving WAL mode is refused while the WAL file has content, and it is
-    /// [`Error::Busy`] while another connection has the database open.
+    /// Leaving WAL mode copies the frames to the database file and removes
+    /// the WAL files. It is [`Error::Busy`] while another connection has the
+    /// database open.
     /// Entering WAL mode is refused without a WAL file. The caller must not
     /// have a transaction open.
     pub fn set_journal_mode(&mut self, wal: bool) -> Result<()> {
@@ -877,6 +885,10 @@ impl Pager {
             // A busy commit keeps its transaction: the switch must not go
             // into the next commit.
             self.rollback();
+            if self.reading || self.shared.is_some() {
+                self.storage.unlock_to_shared();
+            }
+            self.resume_read();
         }
         result
     }
@@ -894,24 +906,12 @@ impl Pager {
             return Err(Error::Unsupported(feature.into()));
         }
         if !wal {
-            let size = self.wal.as_mut().map(|file| file.size()).transpose()?;
-            let has_frames = size.unwrap_or(0) > 0;
-            if has_frames {
-                let feature = "leave WAL mode with frames in the WAL";
-                return Err(Error::Unsupported(feature.into()));
-            }
-            if self.shared.is_some() {
-                // Each other connection to the WAL has SHARED.
-                let alone = self
-                    .storage
-                    .lock()
-                    .and_then(|()| self.storage.lock_exclusive());
-                if let Err(error) = alone {
-                    self.storage.unlock_to_shared();
-                    return Err(error);
-                }
-                self.shared = None;
-            }
+            // Each other connection to a shared WAL has SHARED.
+            self.storage.lock()?;
+            self.storage.lock_exclusive()?;
+            self.storage.check_in_place()?;
+            self.remove_wal()?;
+            self.disk_pages = self.page_count;
         }
         (self.header.write_version, self.header.read_version) = wanted;
         self.journal_commit = true;
@@ -1048,7 +1048,8 @@ impl Pager {
         // the WAL, and a later one copies them.
         shared.end_write();
         shared.end_read();
-        let _ = shared.checkpoint_passive(wal.as_mut(), self.storage.as_mut(), random());
+        let mode = CheckpointMode::Passive;
+        let _ = shared.checkpoint(mode, wal.as_mut(), self.storage.as_mut(), random());
         self.resume_read();
         Ok(())
     }
@@ -1089,33 +1090,25 @@ impl Pager {
     }
 
     /// Run a checkpoint: copy the committed pages of the WAL to the database
-    /// file and reset the WAL. Returns the frame count that was copied, or
-    /// `None` when the database is not in WAL mode. The result is an error in
-    /// a transaction.
-    pub fn checkpoint(&mut self) -> Result<Option<u32>> {
-        self.run_checkpoint(false)
-    }
-
-    /// Like [`Pager::checkpoint`], and the TRUNCATE mode also forgets the
-    /// count of the last checkpoint.
-    pub fn checkpoint_truncate(&mut self) -> Result<Option<u32>> {
-        self.run_checkpoint(true)
-    }
-
-    fn run_checkpoint(&mut self, truncate: bool) -> Result<Option<u32>> {
-        if self.saved.is_some() {
-            return if self.wal_mode() {
-                Err(Error::Unsupported("a checkpoint in a transaction".into()))
-            } else {
-                Ok(None)
-            };
+    /// file. `None` when the database is not in WAL mode. It is an error in a
+    /// transaction that has read or changed something.
+    ///
+    /// With a WAL that other programs do not use, each mode copies all frames
+    /// and cuts the WAL.
+    pub fn checkpoint(&mut self, mode: CheckpointMode) -> Result<Option<Checkpoint>> {
+        if self.saved.is_some() || (self.shared.is_some() && self.is_used()) {
+            return Err(Error::Sql("database table is locked".into()));
         }
         self.refresh()?;
         if !self.wal_mode() {
             return Ok(None);
         }
-        if self.shared.is_some() {
-            return self.checkpoint_shared(truncate).map(Some);
+        if let (Some(shared), Some(wal)) = (self.shared.as_mut(), self.wal.as_mut()) {
+            // The read of this pager would stop its own checkpoint.
+            shared.end_read();
+            let result = shared.checkpoint(mode, wal.as_mut(), self.storage.as_mut(), random());
+            self.resume_read();
+            return result.map(Some);
         }
         let locked = self
             .storage
@@ -1127,36 +1120,62 @@ impl Pager {
             copied
         });
         self.release();
-        if truncate && result.is_ok() {
-            self.checkpointed = 0;
+        let mut frames = result?;
+        if mode == CheckpointMode::Truncate {
+            (self.checkpointed, frames) = (0, 0);
         }
-        result.map(Some)
+        Ok(Some(Checkpoint {
+            busy: false,
+            frames: Some((frames, frames)),
+        }))
     }
 
-    /// The full checkpoint of a shared WAL. [`Error::Busy`], and nothing
-    /// changed, when another connection reads or writes now.
-    fn checkpoint_shared(&mut self, truncate: bool) -> Result<u32> {
-        if self.reading && self.pages_read != self.read_from {
-            // The read of the transaction has to stay as it is.
-            return Err(Error::Unsupported("a checkpoint in a transaction".into()));
-        }
-        let shared = self.shared.as_mut().expect("the WAL is a shared one");
-        let wal = self.wal.as_mut().expect("a database in WAL mode has a WAL");
-        shared.end_read();
-        let result = shared.checkpoint_full(wal.as_mut(), self.storage.as_mut(), random());
-        self.resume_read();
-        match result? {
-            None => Err(busy()),
-            Some(0) if !truncate => Ok(self.checkpointed),
-            Some(frames) => {
-                self.checkpointed = if truncate { 0 } else { frames };
-                Ok(frames)
+    /// Copy all frames of the WAL to the database file and remove the WAL
+    /// files. The caller has the EXCLUSIVE lock, so no other connection uses
+    /// the WAL, and it has checked that the files at the path belong to this
+    /// database. After an error before the removal, the connection to the WAL
+    /// is as before, with no read.
+    fn remove_wal(&mut self) -> Result<()> {
+        if let Some(shared) = self.shared.as_mut() {
+            let wal = self.wal.as_mut().expect("a shared WAL has a file");
+            shared.end_write();
+            shared.end_read();
+            let mode = CheckpointMode::Full;
+            let done = shared.checkpoint(mode, wal.as_mut(), self.storage.as_mut(), random())?;
+            if done.busy {
+                return Err(busy());
             }
+            wal.keep_open(false);
+            self.shared = None;
+        } else {
+            self.checkpoint_wal()?;
         }
+        // A stop between the two steps leaves an index with no WAL. The next
+        // connection is the first one, and it does not use that index.
+        self.wal.as_mut().map_or(Ok(()), |wal| wal.remove())?;
+        self.shm
+            .as_ref()
+            .map_or(Ok(()), |source| remove_file(&source.path))
+    }
+
+    /// The last connection to a shared WAL copies the frames and removes the
+    /// WAL files. Another connection has SHARED: then nothing changes. An
+    /// error leaves the files for the next connection.
+    fn close_wal(&mut self) -> Result<()> {
+        self.rollback();
+        self.end_read();
+        if self.shared.is_none() {
+            return Ok(());
+        }
+        self.storage.lock()?;
+        self.storage.lock_exclusive()?;
+        self.storage.check_in_place()?;
+        self.remove_wal()
     }
 
     /// The number of frames in the WAL, or `None` when the database is not in
     /// WAL mode. Call [`Pager::refresh`] first.
+    #[cfg(test)]
     pub fn wal_frames(&self) -> Option<u32> {
         self.wal_mode().then(|| match &self.shared {
             Some(shared) => shared.last_frame(),
@@ -1199,5 +1218,12 @@ impl Pager {
         }
         self.storage.sync()?;
         self.journal.set_size(0)
+    }
+}
+
+impl Drop for Pager {
+    fn drop(&mut self) {
+        // The close has no result. The WAL keeps what was not copied.
+        let _ = self.close_wal();
     }
 }
