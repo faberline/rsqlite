@@ -498,7 +498,11 @@ fn a_read_only_database_file_is_read_and_not_written() {
     let mut mine = Database::open(&path).unwrap();
     for sql in ["INSERT INTO t VALUES (9)", "PRAGMA wal_checkpoint"] {
         let error = mine.query(sql).unwrap_err();
-        assert!(matches!(error, Error::Io(_)), "{sql}: {error}");
+        let text = error.to_string();
+        assert!(
+            matches!(error, Error::Io(_)) && text.contains("read-only"),
+            "{sql}: {text}"
+        );
         assert_eq!(list(&mut mine), "1,2");
     }
     assert_eq!(wal_len(&path), len);

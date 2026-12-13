@@ -411,7 +411,10 @@ impl Pager {
         self.shared = Some(SharedWal::open(shm, self.header.page_size)?);
         self.wal_index = WalIndex::empty();
         // An open file from before can be one that another program removed.
+        // From now on no program removes the file.
+        wal.keep_open(false);
         wal.size()?;
+        wal.keep_open(true);
         Ok(())
     }
 
@@ -906,6 +909,7 @@ impl Pager {
             // Each other connection to a shared WAL has SHARED.
             self.storage.lock()?;
             self.storage.lock_exclusive()?;
+            self.storage.check_in_place()?;
             self.remove_wal()?;
             self.disk_pages = self.page_count;
         }
@@ -1128,7 +1132,8 @@ impl Pager {
 
     /// Copy all frames of the WAL to the database file and remove the WAL
     /// files. The caller has the EXCLUSIVE lock, so no other connection uses
-    /// the WAL. After an error before the removal, the connection to the WAL
+    /// the WAL, and it has checked that the files at the path belong to this
+    /// database. After an error before the removal, the connection to the WAL
     /// is as before, with no read.
     fn remove_wal(&mut self) -> Result<()> {
         if let Some(shared) = self.shared.as_mut() {
@@ -1140,6 +1145,7 @@ impl Pager {
             if done.busy {
                 return Err(busy());
             }
+            wal.keep_open(false);
             self.shared = None;
         } else {
             self.checkpoint_wal()?;
@@ -1163,6 +1169,7 @@ impl Pager {
         }
         self.storage.lock()?;
         self.storage.lock_exclusive()?;
+        self.storage.check_in_place()?;
         self.remove_wal()
     }
 

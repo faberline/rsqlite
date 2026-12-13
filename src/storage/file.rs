@@ -35,6 +35,18 @@ pub trait Storage {
         self.set_size(0)
     }
 
+    /// Keep the open file at each look from now on, or open the file at the
+    /// path again at the next look. While the connections of a WAL have it
+    /// open, no program removes it, so a file at the path that is another one
+    /// belongs to another database.
+    fn keep_open(&mut self, _keep: bool) {}
+
+    /// An error when the path has no file or another file than the open one.
+    /// The files beside the path then belong to another database.
+    fn check_in_place(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// Make the earlier writes safe from a loss of power. This also makes
     /// the file itself safe: after the call, a loss of power cannot lose the
     /// name of a file that is new. So the order "write the journal, sync it,
@@ -123,6 +135,8 @@ pub struct FileStorage {
     remove_when_empty: bool,
     /// A database file: it has locks.
     database: bool,
+    /// See [`Storage::keep_open`].
+    kept: bool,
     /// The name of the file is not safe from a loss of power yet: the next
     /// sync also syncs the folder. A journal or a WAL file starts with the
     /// mark, because another program can have made the file and not synced
@@ -164,6 +178,7 @@ impl FileStorage {
             file: None,
             remove_when_empty: false,
             database: true,
+            kept: false,
             name_unsafe: false,
             #[cfg(test)]
             trace: None,
@@ -180,6 +195,7 @@ impl FileStorage {
             file: None,
             remove_when_empty: true,
             database: false,
+            kept: false,
             name_unsafe: true,
             #[cfg(test)]
             trace: None,
@@ -194,6 +210,7 @@ impl FileStorage {
             file: None,
             remove_when_empty: false,
             database: false,
+            kept: false,
             name_unsafe: true,
             #[cfg(test)]
             trace: None,
@@ -417,7 +434,7 @@ fn write_all_at(mut file: &File, offset: u64, bytes: &[u8]) -> std::io::Result<(
 
 impl Storage for FileStorage {
     fn size(&mut self) -> Result<u64> {
-        if !self.database {
+        if !self.database && !self.kept {
             // Another program can remove a journal or a WAL file and make a
             // new one: such a file is opened again at each look.
             self.file = None;
@@ -454,6 +471,26 @@ impl Storage for FileStorage {
         // A new file with this name is not safe until the next sync.
         self.name_unsafe = true;
         remove_file(&self.path)
+    }
+
+    fn keep_open(&mut self, keep: bool) {
+        self.kept = keep;
+    }
+
+    #[cfg(unix)]
+    fn check_in_place(&mut self) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let there = match std::fs::metadata(&self.path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            other => Some(other?),
+        };
+        let key = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
+        let open = self.file.as_ref().map(|handle| handle.file().metadata());
+        if there.map(key) != open.transpose()?.map(key) {
+            let name = self.shown.as_ref().unwrap_or(&self.path).display();
+            return Err(Error::Io(format!("{name} was moved or replaced")));
+        }
+        Ok(())
     }
 
     /// Sync the file. When the name of the file is not safe yet, sync its

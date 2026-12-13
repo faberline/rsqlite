@@ -88,7 +88,9 @@ What exists:
   another connection stopped a part of the work of the mode: that is no error.
   The row is `1, -1, -1` when another checkpoint runs, and `0, -1, -1` outside
   WAL mode. In a transaction that has read or changed something, the result is
-  the error "database table is locked". A new read waits for the end of the
+  the error "database table is locked". Here a statement that failed, because
+  its table does not exist, is a read too (not in the reference version), and a
+  change of only temporary tables is not one. A new read waits for the end of the
   copy. With a very large `-wal` file, that read can give "database is locked".
   A commit that leaves 1000 or more frames in the `-wal` file runs a `PASSIVE`
   checkpoint. It never changes the result of the commit.
@@ -650,10 +652,16 @@ These are the differences in the features that `rsqlite` has.
     statements. So another program cannot remove the `-wal` file or leave
     WAL mode while `rsqlite` has the database open.
   - The last connection that closes copies all frames to the database file and
-    removes the `-wal` and the `-shm` file. When another connection has the
-    database open, a close changes no file. The close of a `Database` gives no
-    error: when the copy does not work, the files stay, and the next
-    connection reads them. A program that stops with no close leaves them too.
+    removes the `-wal` and the `-shm` file, also when it ran no statement. A
+    new connection gets "database is locked" until the copy ends. When another
+    connection has the database open, a close changes no file. So when two
+    connections close at the same moment, the files can stay. The close of a
+    `Database` gives no error: when the copy does not work, the files stay,
+    and the next connection reads them. A program that stops with no close
+    leaves them too.
+  - When the database file is not at its path any more, or another file is
+    there, a close leaves all files, and `PRAGMA journal_mode = delete` gives
+    an error: the `-wal` file at the path can belong to another database.
   - A process that is killed in a commit stops no other connection. When its
     frames were complete in the `-wal` file, but not yet in the index, the
     other connections do not see the commit, and the next build of the index

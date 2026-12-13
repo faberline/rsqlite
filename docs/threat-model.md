@@ -72,7 +72,11 @@ State: draft. The crate has the `Database` API (`src/db.rs`) with the file reade
   changelog say what to do before the update); (2) a link that someone changes
   after the open does not move the files (the real path is found one time),
   and a database file that is moved or replaced while it is open is not
-  handled; (3) whoever controls a link in the path controls where the side
+  handled with a rollback journal. In WAL mode, a connection keeps the files
+  that it opened, and it removes no file at the path when the database file
+  there is another one (the tests with `replaced` in `tests/it/wal_shared.rs`).
+  Between this look and the removal, another program can still replace the
+  file; (3) whoever controls a link in the path controls where the side
   files go, as in the reference program; (4) two hard links of one database
   have two journals, as in the reference program; (5) the real path is found
   with `std::fs::canonicalize` and `read_link`, and between this look and the

@@ -692,6 +692,7 @@ impl SharedWal {
         for (frame, page) in (done + 1..).zip(self.shm.pages_of(done, header.last_frame)?) {
             newest.insert(page, frame);
         }
+        database.check_writable()?;
         // The size also opens the file, so the sync has a file.
         if wal.size()? < wal_content_offset(safe, self.page_size) + u64::from(self.page_size) {
             return Err(Error::Corrupt("the WAL file is too short".into()));
