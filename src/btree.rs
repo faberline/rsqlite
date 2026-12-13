@@ -22,6 +22,9 @@ mod tests_insert;
 mod tests_property;
 #[cfg(test)]
 mod tests_reference;
+#[cfg(test)]
+mod tests_update;
+mod update;
 
 pub use cursor::TableCursor;
 pub use delete::delete_row;
@@ -39,3 +42,4 @@ pub use insert::{insert_new_row, max_rowid, next_rowid};
 pub use page::LeafCell;
 pub use page::TablePage;
 pub use table_free::free_table_tree;
+pub use update::replace_payload;

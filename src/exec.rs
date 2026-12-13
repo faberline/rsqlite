@@ -56,6 +56,8 @@ mod tests_drop;
 #[cfg(test)]
 mod tests_index;
 #[cfg(test)]
+mod tests_keys;
+#[cfg(test)]
 mod tests_lookup;
 #[cfg(test)]
 mod tests_returning;

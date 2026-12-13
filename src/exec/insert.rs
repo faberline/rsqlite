@@ -329,16 +329,14 @@ pub(super) fn stored_row(
 ) -> Result<Option<Vec<Value>>> {
     let encoding = pager.header().text_encoding;
     let mut cursor = TableCursor::new(table.root_page);
-    while let Some((found, payload)) = cursor.next_row(pager)? {
-        if found == rowid {
+    cursor.seek(pager, rowid)?;
+    match cursor.next_row(pager)? {
+        Some((found, payload)) if found == rowid => {
             let record = decode_record(&payload, encoding)?;
-            return table.row(rowid, record).map(Some);
+            table.row(rowid, record).map(Some)
         }
-        if found > rowid {
-            break;
-        }
+        _ => Ok(None),
     }
-    Ok(None)
 }
 
 /// One conflict of a new row: the rowid of the other row, the columns of the
@@ -572,7 +570,8 @@ fn place_row(
     // The rowid is free now, so the write cannot find it in the table.
     insert_new_row(pager, table.root_page, rowid, &encode_record(&record))?;
     if !table.indexes.is_empty() {
-        insert_keys(pager, table, &row, rowid)?;
+        // `conflicts` found each conflict and `resolve_conflicts` removed it.
+        insert_keys(pager, table, &row, rowid, true)?;
     }
     let mut stored = record;
     if let Some(alias) = table.rowid_alias {
