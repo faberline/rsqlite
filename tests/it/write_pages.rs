@@ -155,3 +155,19 @@ fn an_update_and_a_delete_write_one_path_of_each_tree() {
         assert!(count <= LIMIT, "{change}: {count} page reads");
     }
 }
+
+/// An `UPDATE` that keeps the rowid reads one path of the table for each row.
+/// To remove the row and add it again reads two paths.
+#[test]
+fn an_update_of_all_rows_reads_one_path_for_each_row() {
+    let dir = TempDir::new("write-pages-update-all");
+    let db = setup(&dir);
+    let mut database = Database::open(&db).unwrap();
+    let rows = 20_000;
+    let count = reads(&mut database, "UPDATE plain SET a = a + 1");
+    // A tree of 20,000 rows of 200 bytes has three levels or less.
+    assert!(
+        count < 4 * rows,
+        "{count} page reads for {rows} rows: more than one path for each row"
+    );
+}

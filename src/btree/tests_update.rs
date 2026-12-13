@@ -63,6 +63,21 @@ fn a_row_gets_a_new_payload_in_its_leaf() {
     assert_eq!(rows(&mut pager), want);
 }
 
+/// Also the last row of each leaf: its rowid is the key in the parent.
+#[test]
+fn each_row_of_the_table_is_found() {
+    let mut pager = filled();
+    for rowid in 1..=600 {
+        let new = payload(rowid + 1, 40);
+        assert!(
+            replace_payload(&mut pager, 2, rowid, &new).unwrap(),
+            "{rowid}"
+        );
+    }
+    let want: Vec<_> = (1..=600).map(|r| (r, payload(r + 1, 40))).collect();
+    assert_eq!(rows(&mut pager), want);
+}
+
 #[test]
 fn a_row_that_is_not_there_or_does_not_fit_changes_nothing() {
     let mut pager = filled();
