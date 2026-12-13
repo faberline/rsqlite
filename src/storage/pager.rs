@@ -721,16 +721,17 @@ impl Pager {
             return self.storage.lock_exclusive();
         }
         self.storage.make()?;
-        let locked = self.storage.lock_exclusive().and_then(|()| {
-            let appeared = self.storage.size()? > 0;
-            (!appeared).then_some(()).ok_or_else(busy)
-        });
-        if locked.is_err() {
-            // The transaction had no lock before this call. A lock that stays
-            // can stop another commit of a new database, which stops this one.
-            self.storage.unlock();
+        // A busy result keeps the lock of before. With no lock before, none
+        // stays: it can stop another commit of a new database, which stops
+        // this one.
+        self.storage.lock_exclusive()?;
+        match self.storage.size() {
+            Ok(0) => Ok(()),
+            other => {
+                self.storage.unlock();
+                Err(other.err().unwrap_or_else(busy))
+            }
         }
-        locked
     }
 
     /// Take the write lock of the shared WAL, with the newest state.

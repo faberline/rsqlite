@@ -190,14 +190,20 @@ impl Locked {
         if self.level >= want {
             return Ok(());
         }
-        if self.level == Level::None {
+        let before = self.level;
+        if before == Level::None {
             self.take_shared()?;
         }
-        match want {
+        let result = match want {
             Level::Reserved => self.take_reserved(),
             Level::Exclusive => self.take_exclusive(),
             _ => Ok(()),
+        };
+        if result.is_err() {
+            // A SHARED lock of this call does not stay.
+            self.unlock(before);
         }
+        result
     }
 
     fn take_shared(&mut self) -> Result<()> {
