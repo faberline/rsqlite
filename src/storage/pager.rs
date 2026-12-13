@@ -717,15 +717,20 @@ impl Pager {
     /// [`Error::Busy`]: the commit would write over it.
     fn lock_for_commit(&mut self) -> Result<()> {
         let no_content = self.disk_pages == 0;
-        if no_content {
-            self.storage.make()?;
+        if !no_content {
+            return self.storage.lock_exclusive();
         }
-        self.storage.lock_exclusive()?;
-        if no_content && self.storage.size()? > 0 {
+        self.storage.make()?;
+        let locked = self.storage.lock_exclusive().and_then(|()| {
+            let appeared = self.storage.size()? > 0;
+            (!appeared).then_some(()).ok_or_else(busy)
+        });
+        if locked.is_err() {
+            // The transaction had no lock before this call. A lock that stays
+            // can stop another commit of a new database, which stops this one.
             self.storage.unlock();
-            return Err(busy());
         }
-        Ok(())
+        locked
     }
 
     /// Take the write lock of the shared WAL, with the newest state.

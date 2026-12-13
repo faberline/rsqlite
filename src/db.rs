@@ -164,12 +164,12 @@ impl Database {
         params: &[Value],
         each: &mut dyn FnMut(QueryResult),
     ) -> Result<()> {
-        self.pager.begin_read()?;
         let mut from = 0;
         while let Some((statement, next)) = parse_statement_with(sql, from, params)? {
-            if from > 0 || self.explicit {
-                // Each statement is a read of its own, and a transaction is
-                // one read from its first look at a page.
+            // Each statement is a read of its own, and a transaction is one
+            // read from its first look at a page. The end of a transaction
+            // reads nothing, so a lock of another program does not stop it.
+            if !matches!(statement, Statement::Commit | Statement::Rollback) {
                 self.pager.renew_read(self.explicit)?;
             }
             from = next;
