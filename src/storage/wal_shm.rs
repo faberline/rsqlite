@@ -136,8 +136,10 @@ impl ShmIo for ShmFile {
     }
 
     fn grow(&mut self, size: u64) -> Result<()> {
+        // One zero byte at the end: this never makes the file smaller, also
+        // when another program made it longer after the size was read.
         if self.size()? < size {
-            self.locked.file().set_len(size)?;
+            self.write_at(size - 1, &[0])?;
         }
         Ok(())
     }
@@ -474,8 +476,11 @@ impl<S: ShmIo> WalShm<S> {
     }
 
     /// Add the frames `first_frame`, `first_frame + 1` and so on, with the
-    /// page numbers `pages`. The page numbers go first, then each hash
-    /// entry. The file grows as far as the frames need. The header is not
+    /// page numbers `pages`. In each block, the entries of the old frames at
+    /// these places and after them are removed first, then the page numbers
+    /// go in, then each hash entry. So the caller needs no call to clean the
+    /// index, also after a restart of the WAL. The file grows as far as the
+    /// frames need. The header is not
     /// written: the caller writes it after the call. The caller has the
     /// write lock.
     pub(super) fn add_frames(&mut self, first_frame: u32, pages: &[u32]) -> Result<()> {
@@ -494,25 +499,46 @@ impl<S: ShmIo> WalShm<S> {
             return Ok(());
         }
         self.grow_to(locate(end - 1).0 + 1)?;
-        let mut done = 0;
-        while done < pages.len() {
-            let (block, rel) = locate(first_frame + done as u32);
+        let (mut next, mut rest) = (first_frame, pages);
+        while !rest.is_empty() {
+            let (block, rel) = locate(next);
+            // A block has room for at least one frame at `rel`: each step
+            // takes at least one page, so the loop ends.
             let room = (capacity(block) - rel + 1) as usize;
-            let part = &pages[done..pages.len().min(done + room)];
+            let (part, tail) = rest.split_at(room.clamp(1, rest.len()));
             self.add_to_block(block, rel, part)?;
-            done += part.len();
+            next += part.len() as u32;
+            rest = tail;
         }
         self.io.fence();
         Ok(())
     }
 
-    /// Add `pages` to a block from the place `rel`.
+    /// Add `pages` to a block from the place `rel`. First the entries of
+    /// the places `rel` and after are removed: they belong to an older WAL
+    /// or to a writer that stopped. They are the newest entries of their
+    /// chains, so the chains of the older places stay whole, and a reader
+    /// with a snapshot before `rel` finds the same frames at each step. For
+    /// the place 1 the whole table is cleared with one write.
     fn add_to_block(&mut self, block: u64, rel: u32, pages: &[u32]) -> Result<()> {
+        let mut table = vec![0u8; 2 * SLOTS as usize];
+        self.io.read_at(hash_place(block), &mut table)?;
+        if rel == 1 {
+            table.fill(0);
+            self.io.write_at(hash_place(block), &table)?;
+        } else {
+            for (slot, entry) in table.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                if u32::from(u16::from_ne_bytes(*entry)) >= rel {
+                    *entry = [0, 0];
+                    self.io
+                        .write_at(hash_place(block) + 2 * slot as u64, &[0, 0])?;
+                }
+            }
+        }
+        self.io.fence();
         let numbers: Vec<u8> = pages.iter().flat_map(|p| p.to_ne_bytes()).collect();
         self.io.write_at(page_place(block, rel), &numbers)?;
         self.io.fence();
-        let mut table = vec![0u8; 2 * SLOTS as usize];
-        self.io.read_at(hash_place(block), &mut table)?;
         for (k, page) in pages.iter().enumerate() {
             let mut slot = first_slot(*page);
             let mut tries = 0;
@@ -537,36 +563,13 @@ impl<S: ShmIo> WalShm<S> {
         Ok(())
     }
 
-    /// Remove the entries of the frames after `last_frame` from the hash
-    /// tables: a writer stopped before its commit. The newest entries are
-    /// the last ones in their chains, so the chains of the others stay.
-    pub(super) fn remove_after(&mut self, last_frame: u32) -> Result<()> {
-        let blocks = self.blocks()?;
-        let (top, limit) = if last_frame == 0 {
-            (0, 0)
-        } else {
-            locate(last_frame)
-        };
-        for block in top..blocks {
-            let limit = if block == top { limit } else { 0 };
-            let mut table = vec![0u8; 2 * SLOTS as usize];
-            self.io.read_at(hash_place(block), &mut table)?;
-            for (slot, entry) in table.as_chunks::<2>().0.iter().enumerate() {
-                if u32::from(u16::from_ne_bytes([entry[0], entry[1]])) > limit {
-                    let at = hash_place(block) + 2 * slot as u64;
-                    self.io.write_at(at, &[0, 0])?;
-                }
-            }
-        }
-        self.io.fence();
-        Ok(())
-    }
-
     /// Make the index from the WAL file, as the first program does after a
     /// crash: the caller has the recover lock and the other locks that
     /// stop all readers and writers. All frames up to the last commit frame
-    /// get an entry. The checkpoint data starts again, because the old
-    /// values may not fit this WAL. Returns the new header, which is
+    /// get an entry; `add_frames` removes the old entries of the blocks that
+    /// the new frames use. The work depends on the number of frames, not on
+    /// the size of the file. The checkpoint data starts again, because the
+    /// old values may not fit this WAL. Returns the new header, which is
     /// written.
     pub(super) fn build(&mut self, wal: &mut dyn Storage, page_size: u32) -> Result<ShmHeader> {
         let change = self.word(8)?.wrapping_add(1);
@@ -582,10 +585,6 @@ impl<S: ShmIo> WalShm<S> {
         let head = head?;
         pages.truncate(committed.0);
 
-        for block in 0..self.blocks()? {
-            self.io
-                .write_at(hash_place(block), &vec![0u8; 2 * SLOTS as usize])?;
-        }
         self.set_backfill(0)?;
         self.set_backfill_attempted(0)?;
         self.set_read_mark(0, 0)?;

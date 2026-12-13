@@ -35,6 +35,8 @@ struct MemShm {
     ops: Vec<Op>,
     /// The number of writes that still work. `None` for no limit.
     writes_left: Option<usize>,
+    /// Do not record the reads and the fences: for tests with many reads.
+    quiet: bool,
 }
 
 impl MemShm {
@@ -57,7 +59,9 @@ impl ShmIo for MemShm {
     }
 
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
-        self.ops.push(Op::Read(offset, buf.len()));
+        if !self.quiet {
+            self.ops.push(Op::Read(offset, buf.len()));
+        }
         for (k, byte) in buf.iter_mut().enumerate() {
             *byte = self.bytes.get(offset as usize + k).copied().unwrap_or(0);
         }
@@ -88,7 +92,30 @@ impl ShmIo for MemShm {
     }
 
     fn fence(&mut self) {
-        self.ops.push(Op::Fence);
+        if !self.quiet {
+            self.ops.push(Op::Fence);
+        }
+    }
+}
+
+/// A file that says it has 1 TiB, with no byte there: a sparse file.
+struct Sparse(MemShm);
+
+impl ShmIo for Sparse {
+    fn size(&mut self) -> Result<u64> {
+        Ok(1 << 40)
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.0.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
+        self.0.write_at(offset, bytes)
+    }
+
+    fn grow(&mut self, _size: u64) -> Result<()> {
+        Ok(())
     }
 }
 
@@ -201,6 +228,29 @@ fn a_header_that_is_not_good_is_not_used() {
     // The control: the same bytes with a correct checksum are used.
     let mut shm = WalShm::new(MemShm::with(good));
     assert_eq!(shm.read_header().unwrap(), Some(header(5)));
+}
+
+#[test]
+fn two_good_copies_that_are_not_equal_are_not_used() {
+    let mut shm = mem();
+    shm.write_header(&header(5)).unwrap();
+    let mut bytes = shm.io().bytes.clone();
+    // The first copy has another change counter, with a correct checksum.
+    bytes[8] ^= 1;
+    fix_sums(&mut bytes);
+    // Control: the copies are equal, and the header is used.
+    let mut same = WalShm::new(MemShm::with(bytes.clone()));
+    let mut both = bytes.clone();
+    both.copy_within(0..48, 48);
+    assert!(WalShm::new(MemShm::with(both))
+        .read_header()
+        .unwrap()
+        .is_some());
+    // The copies are not equal: not used.
+    bytes[48 + 8] ^= 2;
+    fix_sums(&mut bytes);
+    same.io().bytes = bytes;
+    assert_eq!(same.read_header().unwrap(), None);
 }
 
 #[test]
@@ -381,7 +431,6 @@ fn an_index_with_no_frames_finds_nothing() {
     let mut shm = mem();
     shm.write_header(&header(0)).unwrap();
     assert_eq!(shm.find(0, 5).unwrap(), None);
-    shm.remove_after(0).unwrap();
 }
 
 #[test]
@@ -401,26 +450,44 @@ fn a_frame_number_that_does_not_fit_is_an_error() {
 }
 
 #[test]
-fn the_page_numbers_and_then_the_hash_entries_are_written() {
+fn the_old_entries_then_the_page_numbers_then_the_hash_entries_are_written() {
+    // One frame in a new file: read the table, clear it with one write,
+    // a fence, the page number, a fence, the hash entry, a fence.
+    let table = 16384;
+    let slot = |page: u32| 2 * u64::from(page * 383 % 8192);
+    let mut shm = mem();
+    shm.add_frames(1, &[7]).unwrap();
+    assert_eq!(
+        shm.io().ops,
+        [
+            Op::Read(table, 16384),
+            Op::Write(table, 16384),
+            Op::Fence,
+            Op::Write(136, 4),
+            Op::Fence,
+            Op::Write(table + slot(7), 2),
+            Op::Fence,
+        ]
+    );
+
+    // Frames over two blocks: the first block is entered at a place after 1,
+    // so no entry is removed in a new file; the second block starts at 1 and
+    // is cleared with one write.
     let mut shm = mem();
     shm.add_frames(4060, &[7, 8, 9, 10]).unwrap();
     let ops = shm.io().ops.clone();
-    // The page numbers of the first block (3 frames), the hash entries of
-    // these frames, then the same for the second block, and a fence at the
-    // end. Each group of page numbers is before the hash entries.
-    let table = 16384;
-    let slot = |page: u32| 2 * u64::from(page * 383 % 8192);
     let no_fence: Vec<Op> = ops.iter().filter(|op| **op != Op::Fence).cloned().collect();
     assert_eq!(
         no_fence,
         [
-            Op::Write(136 + 4 * 4059, 12),
             Op::Read(table, 16384),
+            Op::Write(136 + 4 * 4059, 12),
             Op::Write(table + slot(7), 2),
             Op::Write(table + slot(8), 2),
             Op::Write(table + slot(9), 2),
-            Op::Write(32768, 4),
             Op::Read(32768 + table, 16384),
+            Op::Write(32768 + table, 16384),
+            Op::Write(32768, 4),
             Op::Write(32768 + table + slot(10), 2),
         ]
     );
@@ -429,35 +496,235 @@ fn the_page_numbers_and_then_the_hash_entries_are_written() {
     for (frame, page) in [(4060, 7), (4061, 8), (4062, 9), (4063, 10)] {
         assert_eq!(shm.find(4063, page).unwrap(), Some(frame));
     }
+
+    // Entries at the place of the new frame and after it are removed, one
+    // write for each, before the fence that comes before the page numbers.
+    let mut shm = mem();
+    shm.add_frames(1, &[7, 8, 9]).unwrap();
+    shm.io().ops.clear();
+    shm.add_frames(2, &[11]).unwrap();
+    assert_eq!(
+        shm.io().ops,
+        [
+            Op::Read(table, 16384),
+            Op::Write(table + slot(8), 2),
+            Op::Write(table + slot(9), 2),
+            Op::Fence,
+            Op::Write(140, 4),
+            Op::Fence,
+            Op::Write(table + slot(11), 2),
+            Op::Fence,
+        ]
+    );
+}
+
+/// The pages of the model tests: three with the same first place in a hash
+/// table, three with the next place, and some others.
+fn few_pages() -> Vec<u32> {
+    let mut pages = Vec::new();
+    for m in 0..3 {
+        pages.push(5 + m * 8192);
+        pages.push(6 + m * 8192);
+    }
+    pages.extend([9, 10, 11, 12]);
+    pages
+}
+
+/// Check the search of an index against the model, for all the pages of
+/// [`few_pages`] and one that is not in the frames, at some last frames.
+fn assert_model(shm: &mut WalShm<MemShm>, pages: &[u32], at: &[u32], context: &str) {
+    let mut all = few_pages();
+    all.push(3);
+    for last in at
+        .iter()
+        .copied()
+        .filter(|last| *last <= pages.len() as u32)
+    {
+        for page in &all {
+            let found = shm.find(last, *page).unwrap();
+            assert_eq!(
+                found,
+                model(pages, last, *page),
+                "{context}: last {last}, page {page}"
+            );
+        }
+    }
 }
 
 #[test]
-fn the_entries_after_a_frame_are_removed() {
-    // The pages of 40 values with one first place: the chains are long, so
-    // a removal that makes a hole in a chain would show.
-    let page = |k: u32| 1 + (k % 20) * 8192 + if k.is_multiple_of(3) { 8192 * 20 } else { 0 };
-    let (mut shm, pages) = index_of(9000, page);
-    for last in [8159, 8158, 5000, 4063, 4062, 100, 1, 0] {
-        shm.remove_after(last).unwrap();
-        for at in [last, last / 2, 1].into_iter().filter(|at| *at <= last) {
-            for m in 0..41 {
-                let page = 1 + m * 8192;
-                assert_eq!(
-                    shm.find(at, page).unwrap(),
-                    model(&pages, at, page),
-                    "last {last}, at {at}, page {page}"
-                );
+fn frames_that_are_added_again_replace_the_old_entries() {
+    // The same places get new pages, from any place of any block, with
+    // chains that are long: an old entry must not stay, and a removal must
+    // not leave a hole in a chain.
+    let set = few_pages();
+    for case in 0..25u64 {
+        let mut rng = Rng::from_seed(case + 100);
+        let mut shm = mem();
+        shm.io().quiet = true;
+        let mut pages: Vec<u32> = (0..rng.below(9001))
+            .map(|_| set[rng.below(set.len())])
+            .collect();
+        shm.add_frames(1, &pages).unwrap();
+        for round in 0..3 {
+            let start = 1 + rng.below(pages.len() + 1);
+            let new: Vec<u32> = (0..rng.below(4000))
+                .map(|_| set[rng.below(set.len())])
+                .collect();
+            shm.add_frames(start as u32, &new).unwrap();
+            if !new.is_empty() {
+                pages.truncate(start - 1);
+                pages.extend(&new);
             }
-        }
-        // The frames after `last` have no entry: a search with the last
-        // frame of the full index finds only older frames.
-        if last > 0 {
-            for m in 0..41 {
-                let page = 1 + m * 8192;
-                assert_eq!(shm.find(8160, page).unwrap(), model(&pages, last, page));
-            }
+            let n = pages.len() as u32;
+            let at = [n, n / 2, start as u32, start as u32 - 1, 4062.min(n), 1];
+            assert_model(
+                &mut shm,
+                &pages,
+                &at,
+                &format!("case {case}, round {round}"),
+            );
         }
     }
+}
+
+#[test]
+fn a_restart_with_a_full_block_leaves_no_old_entry() {
+    // 8158 frames fill two blocks. After a restart, the same number of new
+    // frames have other pages: with the old entries the tables are full.
+    let mut shm = mem();
+    shm.io().quiet = true;
+    let old: Vec<u32> = (1..=8158).map(|k| k + 1000).collect();
+    shm.add_frames(1, &old).unwrap();
+    let new: Vec<u32> = (1..=8158).map(|k| k + 20000).collect();
+    shm.add_frames(1, &new).unwrap();
+    for frame in [1, 2, 4062, 4063, 4064, 8157, 8158] {
+        let page = frame + 20000;
+        assert_eq!(shm.find(8158, page).unwrap(), Some(frame), "frame {frame}");
+    }
+    // An old page is not there, and a page that was never there is not.
+    for page in [1001, 1005, 5000, 9158, 5] {
+        assert_eq!(shm.find(8158, page).unwrap(), None, "page {page}");
+    }
+    // Entries: exactly one for each new frame.
+    let bytes = &shm.io().bytes;
+    for block in 0..2 {
+        let table = &bytes[block * 32768 + 16384..(block + 1) * 32768];
+        let used = table
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|e| **e != [0, 0])
+            .count();
+        assert_eq!(used, if block == 0 { 4062 } else { 4096 });
+    }
+}
+
+#[test]
+fn an_old_entry_before_a_new_entry_of_the_same_hash_is_gone() {
+    // 5, 5 + 8192 and 5 + 16384 have the same first place.
+    let (a, b, c) = (5, 5 + 8192, 5 + 16384);
+    let mut shm = mem();
+    shm.add_frames(1, &[a, b]).unwrap();
+    // A restart: the old entry of `a` is in the first place of the chain.
+    shm.add_frames(1, &[c, a]).unwrap();
+    assert_eq!(shm.find(2, a).unwrap(), Some(2));
+    assert_eq!(shm.find(1, a).unwrap(), None);
+    assert_eq!(shm.find(2, b).unwrap(), None);
+    assert_eq!(shm.find(1, c).unwrap(), Some(1));
+    // A writer that stopped: frames 2 and 3 are added again from place 2.
+    let mut shm = mem();
+    shm.add_frames(1, &[a, b, c]).unwrap();
+    shm.add_frames(2, &[a]).unwrap();
+    assert_eq!(shm.find(3, a).unwrap(), Some(2));
+    assert_eq!(shm.find(1, a).unwrap(), Some(1));
+    assert_eq!(shm.find(3, b).unwrap(), None);
+    assert_eq!(shm.find(3, c).unwrap(), None);
+}
+
+#[test]
+fn a_stop_in_add_frames_never_changes_what_an_older_snapshot_finds() {
+    // The base has 4100 frames in two blocks. A writer adds 200 frames from
+    // the place `start` and stops after n writes. A reader with the last
+    // frame before `start` finds the same frames at each step.
+    let set = few_pages();
+    let mut rng = Rng::from_seed(7);
+    let base: Vec<u32> = (0..4100).map(|_| set[rng.below(set.len())]).collect();
+    let mut first = mem();
+    first.io().quiet = true;
+    first.add_frames(1, &base).unwrap();
+    let image = first.io().bytes.clone();
+    let new: Vec<u32> = (0..200).map(|_| set[rng.below(set.len())]).collect();
+    // From place 50, the writer removes about 4000 entries: a stop at every
+    // 53rd write is enough there.
+    for (start, step) in [(50u32, 53), (4000, 1), (4063, 1)] {
+        let mut stops = 0;
+        for n in (0..).step_by(step) {
+            let mut shm = WalShm::new(MemShm::with(image.clone()));
+            shm.io().quiet = true;
+            shm.io().writes_left = Some(n);
+            let result = shm.add_frames(start, &new);
+            shm.io().writes_left = None;
+            stops += usize::from(result.is_err());
+            let old = &base[..start as usize - 1];
+            assert_model(
+                &mut shm,
+                old,
+                &[start - 1],
+                &format!("start {start}, n {n}"),
+            );
+            // Another try from the same file gives the whole index.
+            shm.add_frames(start, &new).unwrap();
+            let mut all = old.to_vec();
+            all.extend(&new);
+            let last = all.len() as u32;
+            assert_model(
+                &mut shm,
+                &all,
+                &[last],
+                &format!("again, start {start}, n {n}"),
+            );
+            if result.is_ok() {
+                break;
+            }
+        }
+        assert!(stops > 50, "{stops}");
+    }
+}
+
+#[test]
+fn the_search_takes_the_highest_place_of_the_chain_in_any_order() {
+    // A file of another program can have the entries of a chain in another
+    // order: here the places 4, 5 and 3, and the page of each is the same.
+    let page = 9u32;
+    let mut bytes = vec![0u8; 32768];
+    for frame in [3u32, 4, 5] {
+        let at = 136 + 4 * (frame as usize - 1);
+        bytes[at..at + 4].copy_from_slice(&page.to_ne_bytes());
+    }
+    let first = 16384 + 2 * (page as usize * 383 % 8192);
+    for (k, entry) in [4u16, 5, 3].into_iter().enumerate() {
+        bytes[first + 2 * k..first + 2 * k + 2].copy_from_slice(&entry.to_ne_bytes());
+    }
+    let mut shm = WalShm::new(MemShm::with(bytes));
+    assert_eq!(shm.find(10, page).unwrap(), Some(5));
+    assert_eq!(shm.find(5, page).unwrap(), Some(5));
+    assert_eq!(shm.find(4, page).unwrap(), Some(4));
+    assert_eq!(shm.find(3, page).unwrap(), Some(3));
+    assert_eq!(shm.find(2, page).unwrap(), None);
+}
+
+#[test]
+fn a_file_that_is_not_a_whole_number_of_blocks_has_its_last_part() {
+    // The second block is cut: the search reads zeros there, and the last
+    // frame is in the second block, so it is no error.
+    let mut shm = WalShm::new(MemShm::with(vec![0; 32768 + 100]));
+    assert_eq!(shm.find(4063, 5).unwrap(), None);
+    // The first block is cut too.
+    let mut shm = WalShm::new(MemShm::with(vec![0; 100]));
+    assert_eq!(shm.find(3, 5).unwrap(), None);
+    // The frame is in the third block: this file has two.
+    let mut shm = WalShm::new(MemShm::with(vec![0; 32768 + 100]));
+    assert!(matches!(shm.find(8159, 5), Err(Error::Corrupt(_))));
 }
 
 #[test]
@@ -486,8 +753,8 @@ fn a_hash_table_that_is_full_or_wrong_is_an_error() {
 
 #[test]
 fn a_stopped_write_leaves_an_index_that_the_next_writer_can_use() {
-    // A writer stops in `add_frames` after n writes. The next writer
-    // removes the entries after the last commit and adds its frames again.
+    // A writer stops in `add_frames` after n writes. The next writer adds
+    // its frames again from the same place.
     let first: Vec<u32> = (0..50).map(|k| 100 + k % 9).collect();
     let second: Vec<u32> = (0..60).map(|k| 100 + k % 4).collect();
     let mut all = first.clone();
@@ -505,7 +772,6 @@ fn a_stopped_write_leaves_an_index_that_the_next_writer_can_use() {
             let found = shm.find(50, page).unwrap();
             assert_eq!(found, model(&first, 50, page), "n {n}");
         }
-        shm.remove_after(50).unwrap();
         shm.add_frames(51, &second).unwrap();
         for page in 100..110 {
             let found = shm.find(110, page).unwrap();
@@ -653,10 +919,69 @@ fn the_build_starts_the_checkpoint_data_again_and_clears_old_entries() {
     for mark in 1..MARKS {
         assert_eq!(shm.read_mark(mark).unwrap(), MARK_FREE);
     }
-    // The old entries of the second block are gone.
+    // The old entries of the first block are gone: the table has 20 entries.
     assert_eq!(shm.find(20, 500).unwrap(), None);
-    assert_eq!(shm.io().bytes[32768 + 16384..65536], vec![0u8; 16384]);
+    let table = &shm.io().bytes[16384..32768];
+    let used = table
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|e| **e != [0, 0])
+        .count();
+    assert_eq!(used, 20);
     assert_eq!(shm.find(20, 7).unwrap(), Some(7));
+}
+
+#[test]
+fn the_build_leaves_no_entry_after_the_last_frame() {
+    // Five valid frames, and the last commit is frame 3.
+    let frames = [
+        frame(2, 0, 1),
+        frame(3, 0, 2),
+        frame(4, 3, 3),
+        frame(5, 0, 4),
+        frame(6, 0, 5),
+    ];
+    let mut shm = mem();
+    let header = shm
+        .build(&mut MemStorage::new(wal(false, &frames)), PAGE)
+        .unwrap();
+    assert_eq!(header.last_frame, 3);
+    let bytes = shm.io().bytes.clone();
+    let table = &bytes[16384..32768];
+    let entries: Vec<u16> = table
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|e| u16::from_ne_bytes(*e))
+        .filter(|e| *e != 0)
+        .collect();
+    assert_eq!(entries.len(), 3);
+    assert!(entries.iter().all(|e| *e <= 3), "{entries:?}");
+    // No page number of a frame after the last one.
+    assert_eq!(bytes[136 + 12..136 + 20], [0; 8]);
+    for page in [5, 6] {
+        assert_eq!(shm.find(5, page).unwrap(), None);
+    }
+}
+
+#[test]
+fn the_work_of_the_build_does_not_depend_on_the_size_of_the_file() {
+    let wal = wal_of(4100, |k| k % 300 + 1, 9);
+    let mut small = mem();
+    small.io().quiet = true;
+    let want = small
+        .build(&mut MemStorage::new(wal.clone()), PAGE)
+        .unwrap();
+    let mut sparse = WalShm::new(Sparse(MemShm {
+        quiet: true,
+        ..MemShm::default()
+    }));
+    let got = sparse.build(&mut MemStorage::new(wal), PAGE).unwrap();
+    assert_eq!(got, want);
+    // The same number of writes, for a file of 1 TiB.
+    assert_eq!(sparse.io().size().unwrap(), 1 << 40);
+    assert_eq!(sparse.io().0.writes(), small.io().writes());
 }
 
 #[test]
@@ -743,9 +1068,6 @@ fn random_bytes_give_a_result_or_an_error() {
         let _ = shm.backfill();
         let _ = shm.read_mark(rng.below(5));
         // The writer functions run on the same bytes.
-        if rng.chance(30) {
-            let _ = shm.remove_after(rng.below(9000) as u32);
-        }
         if rng.chance(30) {
             let _ = shm.add_frames(1 + rng.below(9000) as u32, &[rng.below(50) as u32 + 1; 20]);
         }
@@ -1068,6 +1390,11 @@ fn the_module_reads_the_index_while_sqlite3_commits() {
         if finished {
             break;
         }
+        // A thread that ends before it sets the flag has panicked.
+        assert!(
+            done.load(Ordering::SeqCst) || !writer.is_finished(),
+            "the thread of the program stopped"
+        );
         assert!(start.elapsed() < Duration::from_secs(300), "too slow");
     }
     let other = writer.join().unwrap();
